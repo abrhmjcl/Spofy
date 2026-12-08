@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LoomPlay"
+rootProject.name = "Spofy"
 include(":app")

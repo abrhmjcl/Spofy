@@ -13,7 +13,7 @@
     <application
         android:name=".LoomPlayApplication"
         android:allowBackup="false"
-        android:label="LoomPlay"
+        android:label="Spofy"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false">

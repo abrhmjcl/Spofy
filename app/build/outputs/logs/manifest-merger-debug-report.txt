@@ -127,7 +127,7 @@ MERGED from [androidx.versionedparcelable:versionedparcelable:1.1.1] C:\Users\LE
 	android:supportsRtl
 		ADDED from C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:17:9-35
 	android:label
-		ADDED from C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:16:9-33
+		ADDED from C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:16:9-30
 	android:allowBackup
 		ADDED from C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:15:9-36
 	android:theme

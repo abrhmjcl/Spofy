@@ -60,8 +60,8 @@
 32-->[androidx.core:core:1.15.0] C:\Users\LENOVO\.gradle\caches\8.14.3\transforms\69f80acae140018f465552a8d67cf1d5\transformed\core-1.15.0\AndroidManifest.xml:28:18-86
 33        android:debuggable="true"
 34        android:extractNativeLibs="false"
-35        android:label="LoomPlay"
-35-->C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:16:9-33
+35        android:label="Spofy"
+35-->C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:16:9-30
 36        android:supportsRtl="true"
 36-->C:\Communicate\Custom Software\loomplay-android\app\src\main\AndroidManifest.xml:17:9-35
 37        android:theme="@android:style/Theme.Material.NoActionBar"
