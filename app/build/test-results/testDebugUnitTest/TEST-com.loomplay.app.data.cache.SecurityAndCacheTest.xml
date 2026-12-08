@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.loomplay.app.data.cache.SecurityAndCacheTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-08T14:39:51.798Z" hostname="LAPTOP-YNTKTS" time="0.32">
+  <properties/>
+  <testcase name="sql LIKE wildcards are escaped" classname="com.loomplay.app.data.cache.SecurityAndCacheTest" time="0.001"/>
+  <testcase name="path traversal and illegal characters are rejected with 422_INVALID_FILENAME" classname="com.loomplay.app.data.cache.SecurityAndCacheTest" time="0.002"/>
+  <testcase name="two-level hex cache directory matches librespot structure" classname="com.loomplay.app.data.cache.SecurityAndCacheTest" time="0.031"/>
+  <testcase name="lrc parser handles elrc word sync and rejects over 512 KB" classname="com.loomplay.app.data.cache.SecurityAndCacheTest" time="0.022"/>
+  <testcase name="chunked range data source sends 512 KB Range header" classname="com.loomplay.app.data.cache.SecurityAndCacheTest" time="0.262"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

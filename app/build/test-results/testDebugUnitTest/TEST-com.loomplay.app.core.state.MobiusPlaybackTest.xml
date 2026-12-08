@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.loomplay.app.core.state.MobiusPlaybackTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-08T14:39:51.779Z" hostname="LAPTOP-YNTKTS" time="0.017">
+  <properties/>
+  <testcase name="happy path IDLE to BUFFERING to PLAYING to PAUSED" classname="com.loomplay.app.core.state.MobiusPlaybackTest" time="0.016"/>
+  <testcase name="forbidden transitions IDLE to PLAYING and ENDED to PAUSED are blocked" classname="com.loomplay.app.core.state.MobiusPlaybackTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

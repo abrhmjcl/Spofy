@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.loomplay.app.audio.dsp.DspMathEngineTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-08T14:39:51.736Z" hostname="LAPTOP-YNTKTS" time="0.04">
+  <properties/>
+  <testcase name="automix caps blend duration at 25 percent of shortest track and disables beatmatch out of bounds" classname="com.loomplay.app.audio.dsp.DspMathEngineTest" time="0.01"/>
+  <testcase name="cuepoint analyzer downmixes to 22050 Hz mono and estimates BPM" classname="com.loomplay.app.audio.dsp.DspMathEngineTest" time="0.027"/>
+  <testcase name="equal power crossfade preserves constant energy" classname="com.loomplay.app.audio.dsp.DspMathEngineTest" time="0.001"/>
+  <testcase name="mono track bypasses mid-side vocal attenuation" classname="com.loomplay.app.audio.dsp.DspMathEngineTest" time="0.0"/>
+  <testcase name="soft limiter caps worst-case dual-deck sum at -0_3 dBFS" classname="com.loomplay.app.audio.dsp.DspMathEngineTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,77 @@
+package com.loomplay.app.audio.dsp
+
+import com.loomplay.app.audio.analysis.CuepointBeatAnalyzer
+import com.loomplay.app.data.db.CrossfadeCurve
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.sin
+
+class DspMathEngineTest {
+    @Test
+    fun `equal power crossfade preserves constant energy`() {
+        for (i in 0..10) {
+            val p = i / 10f
+            val (gA, gB) = DspMathEngine.equalPowerGains(p)
+            val energy = gA * gA + gB * gB
+            assertEquals(1.0f, energy, 1e-4f)
+        }
+    }
+
+    @Test
+    fun `soft limiter caps worst-case dual-deck sum at -0_3 dBFS`() {
+        val (outL, outR) = DspMathEngine.mixStereoPair(
+            aL = 1.5f, aR = -1.5f,
+            bL = 1.5f, bR = -1.5f,
+            crossfaderPos = 0.5f,
+            curve = CrossfadeCurve.EQUAL_POWER
+        )
+        assertTrue(kotlin.math.abs(outL) <= DspMathEngine.SOFT_LIMITER_CEILING)
+        assertTrue(kotlin.math.abs(outR) <= DspMathEngine.SOFT_LIMITER_CEILING)
+    }
+
+    @Test
+    fun `automix caps blend duration at 25 percent of shortest track and disables beatmatch out of bounds`() {
+        val decision = DspMathEngine.computeAutomixDecision(
+            requestedBlendSec = 16,
+            trackADurationMs = 40_000L,
+            trackBDurationMs = 190_000L,
+            bpmA = 110f,
+            bpmB = 145f // 110/145 = 0.758 < 0.85
+        )
+        assertEquals(10_000L, decision.effectiveBlendMs)
+        assertFalse(decision.beatmatchActive)
+        assertEquals(1.0f, decision.deckBTempoRatio, 1e-4f)
+    }
+
+    @Test
+    fun `mono track bypasses mid-side vocal attenuation`() {
+        val (l, r) = DspMathEngine.applyMidSideVocalAttenuation(
+            left = 0.5f,
+            right = 0.5f,
+            reductionLevel = 1.0f,
+            channels = 1
+        )
+        assertEquals(0.5f, l, 1e-5f)
+        assertEquals(0.5f, r, 1e-5f)
+    }
+
+    @Test
+    fun `cuepoint analyzer downmixes to 22050 Hz mono and estimates BPM`() {
+        val sr = 44_100
+        val seconds = 4
+        val stereo = FloatArray(sr * seconds * 2) { idx ->
+            val frame = idx / 2
+            val t = frame.toFloat() / sr
+            // 120 BPM = 2 Hz pulse
+            val env = if ((frame % (sr / 2)) < 2000) 0.9f else 0.05f
+            env * sin(2.0 * PI * 440.0 * t).toFloat()
+        }
+        val mono = CuepointBeatAnalyzer.downmixToMono22050(stereo, sr)
+        assertEquals(22_050 * seconds, mono.size)
+        val result = CuepointBeatAnalyzer.analyze(mono, seconds * 1000L)
+        assertTrue(result.estimatedBpmTenths in 700..1750)
+    }
+}

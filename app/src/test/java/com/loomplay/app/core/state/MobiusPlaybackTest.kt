@@ -1,0 +1,34 @@
+package com.loomplay.app.core.state
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MobiusPlaybackTest {
+    @Test
+    fun `happy path IDLE to BUFFERING to PLAYING to PAUSED`() {
+        val s0 = PlaybackSessionModel()
+        val n1 = PlaybackSessionUpdate.update(s0, PlaybackEvent.SelectTrackAndPlay("trk-1", 180_000L))
+        assertEquals(PlaybackLifecycleState.BUFFERING, n1.model.state)
+        assertTrue(n1.effects.contains(PlaybackEffect.PrepareAudioSource("trk-1")))
+
+        val n2 = PlaybackSessionUpdate.update(n1.model, PlaybackEvent.DecoderReady)
+        assertEquals(PlaybackLifecycleState.PLAYING, n2.model.state)
+
+        val n3 = PlaybackSessionUpdate.update(n2.model, PlaybackEvent.Pause)
+        assertEquals(PlaybackLifecycleState.PAUSED, n3.model.state)
+    }
+
+    @Test
+    fun `forbidden transitions IDLE to PLAYING and ENDED to PAUSED are blocked`() {
+        val idle = PlaybackSessionModel(state = PlaybackLifecycleState.IDLE)
+        val afterDecoder = PlaybackSessionUpdate.update(idle, PlaybackEvent.DecoderReady)
+        assertEquals(PlaybackLifecycleState.IDLE, afterDecoder.model.state)
+        assertTrue(afterDecoder.effects.isEmpty())
+
+        val ended = PlaybackSessionModel(state = PlaybackLifecycleState.ENDED, activeTrackId = "trk-1")
+        val afterPause = PlaybackSessionUpdate.update(ended, PlaybackEvent.Pause)
+        assertEquals(PlaybackLifecycleState.ENDED, afterPause.model.state)
+        assertTrue(afterPause.effects.isEmpty())
+    }
+}
