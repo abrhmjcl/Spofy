@@ -63,47 +63,63 @@ val LightSpofyPalette = SpofyPalette(
     surfaceMuted = Color(0xFFE8E8EF),
     textPrimary = Color(0xFF18181D),
     textSecondary = Color(0xFF545460),
-    accentPrimary = Color(0xFFC21D32),
+    accentPrimary = Color(0xFF0F7B34),
     onAccent = Color(0xFFFFFFFF),
-    accentTint = Color(0xFFFDECEF),
-    onAccentTint = Color(0xFF9E1426),
+    accentTint = Color(0xFF1ED760),
+    onAccentTint = Color(0xFF000000),
     divider = Color(0xFFD4D4DF),
     errorContainer = Color(0xFFFEECEE),
     onError = Color(0xFFB42318),
     errorPrimary = Color(0xFFB42318),
     onErrorPrimary = Color(0xFFFFFFFF),
     successContainer = Color(0xFFE8FAEE),
-    onSuccess = Color(0xFF116632),
+    onSuccess = Color(0xFF0A5C27),
     glassContainerTint = Color(0xB8FFFFFF),
-    glassContainerFallback = Color(0xF0F9F9FC),
-    glassSpecularStart = Color(0xBFFFFFFF),
-    glassSpecularEnd = Color(0x73C8C8D6),
-    glassTextScrim = Color(0x8CFFFFFF)
+    glassContainerFallback = Color(0xEEFAFBFD),
+    glassSpecularStart = Color(0xCCFFFFFF),
+    glassSpecularEnd = Color(0x4D1ED760),
+    glassTextScrim = Color(0x99FFFFFF)
 )
 
 val DarkOledSpofyPalette = SpofyPalette(
-    background = Color(0xFF050508),
-    surface = Color(0xFF121218),
-    surfaceMuted = Color(0xFF1D1D26),
-    textPrimary = Color(0xFFF5F5F8),
-    textSecondary = Color(0xFFA6A6B4),
-    accentPrimary = Color(0xFFFF6477),
-    onAccent = Color(0xFF260309),
-    accentTint = Color(0xFF2E1218),
-    onAccentTint = Color(0xFFFF9EAA),
-    divider = Color(0xFF2A2A36),
-    errorContainer = Color(0xFF261014),
-    onError = Color(0xFFFCA5A5),
-    errorPrimary = Color(0xFFC83228),
+    background = Color(0xFF121212),
+    surface = Color(0xFF181818),
+    surfaceMuted = Color(0xFF2A2A2A),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFFB3B3B3),
+    accentPrimary = Color(0xFF1ED760),
+    onAccent = Color(0xFF000000),
+    accentTint = Color(0xFF1ED760),
+    onAccentTint = Color(0xFF000000),
+    divider = Color(0xFF2E2E2E),
+    errorContainer = Color(0xFF4F1D24),
+    onError = Color(0xFFFFD9DE),
+    errorPrimary = Color(0xFFE94D5C),
     onErrorPrimary = Color(0xFFFFFFFF),
-    successContainer = Color(0xFF0E2419),
-    onSuccess = Color(0xFF86EFAC),
-    glassContainerTint = Color(0xB8181820),
-    glassContainerFallback = Color(0xF016161E),
-    glassSpecularStart = Color(0x38FFFFFF),
-    glassSpecularEnd = Color(0x1F4A4A5C),
-    glassTextScrim = Color(0x99050508)
+    successContainer = Color(0xFF163D25),
+    onSuccess = Color(0xFFB8F5CC),
+    glassContainerTint = Color(0xBA1E1E24),
+    glassContainerFallback = Color(0xEB222026),
+    glassSpecularStart = Color(0x52FFFFFF),
+    glassSpecularEnd = Color(0x2E1ED760),
+    glassTextScrim = Color(0xCC0D0D10)
 )
+
+object SpofyBrandAccents {
+    val DrawerSurface = Color(0xFF1F1F1F)
+    val NavBarBase = Color(0xFF080808)
+    val LikedGradientColors = listOf(
+        Color(0xFF450AF5),
+        Color(0xFF8986E1),
+        Color(0xFFC4EFD9)
+    )
+    val TileMagenta = Color(0xFFC0147B)
+    val TileTeal = Color(0xFF016450)
+    val TileIndigo = Color(0xFF283EA3)
+    val TilePurple = Color(0xFF7B0AD9)
+    val TileSlateBlue = Color(0xFF1E3264)
+    val TileCharcoal = Color(0xFF282828)
+}
 
 val LocalSpofyColors = staticCompositionLocalOf { LightSpofyPalette }
 val LocalReduceMotion = staticCompositionLocalOf { false }

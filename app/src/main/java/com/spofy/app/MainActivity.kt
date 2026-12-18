@@ -1,39 +1,35 @@
 package com.spofy.app
 
-import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -41,206 +37,490 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.spofy.app.audio.dsp.DspMathEngine
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
-import com.spofy.app.core.design.SpofyPalette
+import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.core.design.SpofyTheme
-import com.spofy.app.core.design.supportsNativeGlassBlur
-import kotlin.math.roundToInt
-
-class SpofyApplication : Application()
+import com.spofy.app.core.state.PlaybackLifecycleState
+import com.spofy.app.core.state.PlaybackSessionModel
+import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.ui.HomeFilterMode
+import com.spofy.app.ui.LyricsUiState
+import com.spofy.app.ui.SpofyViewModel
+import com.spofy.app.ui.components.ProfileAvatarButton
+import com.spofy.app.ui.components.liquidGlassContainer
+import com.spofy.app.ui.components.rememberEffectivePlaybackMs
+import com.spofy.app.ui.components.resolveActiveLyricIndex
+import com.spofy.app.ui.components.tactileClickable
+import com.spofy.app.ui.screens.DiagnosticsAndEqSheetContent
+import com.spofy.app.ui.screens.HomeScreen
+import com.spofy.app.ui.screens.LibraryScreen
+import com.spofy.app.ui.screens.NowPlayingPane
+import com.spofy.app.ui.screens.SearchScreen
+import com.spofy.app.ui.screens.SettingsSheetContent
+import com.spofy.app.ui.screens.StudioScreen
+import com.spofy.app.ui.screens.TrackActionsSheetContent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            var darkTheme by remember { mutableStateOf(true) }
-            SpofyTheme(darkTheme = darkTheme) {
-                SpofyResponsiveShell(
-                    darkTheme = darkTheme,
-                    onToggleTheme = { darkTheme = !darkTheme }
-                )
+            val spofyViewModel: SpofyViewModel = viewModel()
+            val prefs by spofyViewModel.userPrefs.collectAsStateWithLifecycle()
+
+            SpofyTheme(darkTheme = prefs.darkTheme) {
+                SpofyAppShell(viewModel = spofyViewModel)
             }
         }
     }
 }
 
-private enum class SpofyDestination(
-    val label: String,
-    val icon: ImageVector
-) {
-    HOME("Home", Icons.Rounded.Home),
-    SEARCH("Search", Icons.Rounded.Search),
-    LIBRARY("Library", Icons.Rounded.LibraryMusic),
-    STUDIO("Studio", Icons.Rounded.Equalizer)
+private enum class SpofyTab(val title: String, val navLabel: String, val icon: ImageVector) {
+    HOME("Spofy", "Home", Icons.Rounded.Home),
+    SEARCH("Cari", "Cari", Icons.Rounded.Search),
+    LIBRARY("Koleksi Kamu", "Koleksi", Icons.Rounded.LibraryMusic),
+    STUDIO("Studio", "Studio", Icons.Rounded.GraphicEq)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SpofyResponsiveShell(
-    darkTheme: Boolean,
-    onToggleTheme: () -> Unit
-) {
+private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val colors = LocalSpofyColors.current
     val reduceMotion = LocalReduceMotion.current
-    val destinations = SpofyDestination.entries
+    val scope = rememberCoroutineScope()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var showDiagnosticsSheet by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableIntStateOf(0) }
-    var eqBandsDb by remember { mutableStateOf(FloatArray(5) { 0f }) }
-    var loudnessNormEnabled by remember { mutableStateOf(true) }
-    var bluetoothOffsetMs by remember { mutableFloatStateOf(0f) }
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val queue by viewModel.queue.collectAsStateWithLifecycle()
+    val activeTrack by viewModel.activeTrack.collectAsStateWithLifecycle()
+    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+    val bluetoothOffsetMs by viewModel.bluetoothOffsetMs.collectAsStateWithLifecycle()
+    val signalPath by viewModel.signalPath.collectAsStateWithLifecycle()
+    val outputRoute by viewModel.outputRoute.collectAsStateWithLifecycle()
+    val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
+    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val localScanRunning by viewModel.localScanRunning.collectAsStateWithLifecycle()
+    val mixRenderStatus by viewModel.mixRenderStatus.collectAsStateWithLifecycle()
+    val mixRenderError by viewModel.mixRenderError.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val selectedPlaylistId by viewModel.selectedPlaylistId.collectAsStateWithLifecycle()
+    val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
+    val offlineAssets by viewModel.offlineAssets.collectAsStateWithLifecycle()
+    val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
+    val mixExports by viewModel.mixExports.collectAsStateWithLifecycle()
+    val studioState by viewModel.studioState.collectAsStateWithLifecycle()
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-    ) {
-        val isCompact = maxWidth < 600.dp
-        val isWide = maxWidth >= 840.dp
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val selectedTab = SpofyTab.entries.getOrElse(selectedTabIndex) { SpofyTab.HOME }
+    var libraryInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var libraryCreateTrigger by rememberSaveable { mutableIntStateOf(0) }
 
-        if (isCompact) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.statusBars)
+    var showNowPlayingSheet by rememberSaveable { mutableStateOf(false) }
+    var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var actionTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(4_000L)
+            viewModel.dismissBanner()
+        }
+    }
+
+    val availableStudioTracks = remember(queue, homeState.tracks, localTracks, mixExports) {
+        (queue + localTracks + mixExports + homeState.tracks).distinctBy { it.id }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = if (prefs.darkTheme) SpofyBrandAccents.DrawerSurface else colors.surface,
+                drawerContentColor = colors.textPrimary,
+                modifier = Modifier.fillMaxWidth(0.82f)
             ) {
-                WorkspaceContentPane(
-                    destination = destinations[selectedTab],
-                    darkTheme = darkTheme,
-                    onToggleTheme = onToggleTheme,
-                    onOpenDiagnostics = { showDiagnosticsSheet = true },
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    selectedFilter = selectedFilter,
-                    onSelectFilter = { selectedFilter = it },
-                    reduceMotion = reduceMotion,
-                    bottomReserve = 148.dp,
-                    modifier = Modifier.fillMaxSize()
+                SpofyDrawerContent(
+                    darkTheme = prefs.darkTheme,
+                    routeLabel = if (outputRoute.isBluetooth) {
+                        "${outputRoute.displayName} (${bluetoothOffsetMs} ms)"
+                    } else {
+                        outputRoute.displayName
+                    },
+                    dspBypass = prefs.dspBypass,
+                    onRecentPlayed = {
+                        scope.launch { drawerState.close() }
+                        viewModel.setHomeFilter(HomeFilterMode.PERSONAL_TOP)
+                        selectedTabIndex = SpofyTab.HOME.ordinal
+                    },
+                    onOpenDiagnostics = {
+                        scope.launch { drawerState.close() }
+                        showDiagnosticsSheet = true
+                    },
+                    onOpenLocalLibrary = {
+                        scope.launch { drawerState.close() }
+                        libraryInitialSubTab = 2
+                        selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                    },
+                    onOpenStudio = {
+                        scope.launch { drawerState.close() }
+                        selectedTabIndex = SpofyTab.STUDIO.ordinal
+                    },
+                    onToggleTheme = {
+                        viewModel.setDarkTheme(!prefs.darkTheme)
+                    },
+                    onOpenSettings = {
+                        scope.launch { drawerState.close() }
+                        showSettingsSheet = true
+                    }
                 )
+            }
+        }
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+        ) {
+            val isTabletRail = maxWidth >= 600.dp && maxWidth < 840.dp
+            val isDesktopTwoPane = maxWidth >= 840.dp
+            val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane
+            val bottomReserve = when {
+                isDesktopTwoPane -> 24.dp
+                isTabletRail -> if (hasMiniPlayer) 104.dp else 24.dp
+                else -> if (hasMiniPlayer) 178.dp else 100.dp
+            }
 
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FloatingGlassMiniPlayerDock(
-                        colors = colors,
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (isTabletRail || isDesktopTwoPane) {
+                    SpofyNavigationRail(
+                        selectedTab = selectedTab,
                         reduceMotion = reduceMotion,
-                        onOpenDiagnostics = { showDiagnosticsSheet = true }
-                    )
-                    FloatingLiquidGlassBottomBar(
-                        destinations = destinations,
-                        selectedIndex = selectedTab,
-                        onSelect = { selectedTab = it },
-                        colors = colors,
-                        reduceMotion = reduceMotion
+                        onSelectTab = { selectedTabIndex = it.ordinal },
+                        onOpenDiagnostics = { showDiagnosticsSheet = true },
+                        onOpenSettings = { showSettingsSheet = true }
                     )
                 }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                FloatingLiquidGlassRail(
-                    destinations = destinations,
-                    selectedIndex = selectedTab,
-                    onSelect = { selectedTab = it },
-                    colors = colors,
-                    reduceMotion = reduceMotion
-                )
 
-                WorkspaceContentPane(
-                    destination = destinations[selectedTab],
-                    darkTheme = darkTheme,
-                    onToggleTheme = onToggleTheme,
-                    onOpenDiagnostics = { showDiagnosticsSheet = true },
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    selectedFilter = selectedFilter,
-                    onSelectFilter = { selectedFilter = it },
-                    reduceMotion = reduceMotion,
-                    bottomReserve = 24.dp,
-                    modifier = Modifier.weight(if (isWide) 1.08f else 1f)
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(if (isDesktopTwoPane) 0.62f else 1f)
+                        .fillMaxHeight()
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        SpofyTopHeader(
+                            selectedTab = selectedTab,
+                            dspActive = !prefs.dspBypass,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenDiagnostics = { showDiagnosticsSheet = true },
+                            onQuickSearch = { selectedTabIndex = SpofyTab.SEARCH.ordinal },
+                            onQuickCreatePlaylist = { libraryCreateTrigger++ }
+                        )
 
-                if (isWide) {
-                    WideNowPlayingAndLyricsPane(
-                        colors = colors,
-                        bluetoothOffsetMs = bluetoothOffsetMs.roundToInt(),
-                        onOpenDiagnostics = { showDiagnosticsSheet = true },
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                } else {
+                                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                }
+                            },
+                            label = "MainTabTransition",
+                            modifier = Modifier.weight(1f)
+                        ) { tab ->
+                            when (tab) {
+                                SpofyTab.HOME -> HomeScreen(
+                                    homeState = homeState,
+                                    chartRegion = prefs.chartRegion,
+                                    activeTrackId = activeTrack?.id,
+                                    reduceMotion = reduceMotion,
+                                    bottomReserve = bottomReserve,
+                                    onSelectFilter = viewModel::setHomeFilter,
+                                    onSelectRegion = viewModel::setChartRegion,
+                                    onRefresh = { viewModel.loadHomeCharts(forceRefresh = true) },
+                                    onPlayTrack = viewModel::playTrack,
+                                    onOpenTrackActions = { actionTargetTrack = it },
+                                    onOpenOfflineLibrary = {
+                                        libraryInitialSubTab = 1
+                                        selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                                    }
+                                )
+
+                                SpofyTab.SEARCH -> SearchScreen(
+                                    state = searchState,
+                                    activeTrackId = activeTrack?.id,
+                                    reduceMotion = reduceMotion,
+                                    bottomReserve = bottomReserve,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onSelectFilter = viewModel::updateSearchFilter,
+                                    onToggleLosslessLocal = viewModel::toggleLosslessLocalOnly,
+                                    onOpenAlbum = viewModel::openAlbumDetail,
+                                    onOpenArtist = viewModel::openArtistDetail,
+                                    onCloseDetail = viewModel::closeSearchDetail,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onOpenTrackActions = { actionTargetTrack = it }
+                                )
+
+                                SpofyTab.LIBRARY -> LibraryScreen(
+                                    playlists = playlists,
+                                    selectedPlaylistId = selectedPlaylistId,
+                                    selectedPlaylistTracks = selectedPlaylistTracks,
+                                    offlineAssets = offlineAssets,
+                                    localTracks = localTracks,
+                                    mixExports = mixExports,
+                                    cacheQuotaBytes = prefs.cacheQuotaBytes,
+                                    localScanRunning = localScanRunning,
+                                    activeTrackId = activeTrack?.id,
+                                    reduceMotion = reduceMotion,
+                                    bottomReserve = bottomReserve,
+                                    onCreatePlaylist = viewModel::createPlaylist,
+                                    onSelectPlaylist = viewModel::selectPlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onMovePlaylistTrack = viewModel::movePlaylistEntry,
+                                    onRemovePlaylistTrack = viewModel::removePlaylistEntry,
+                                    onDeleteOfflineAsset = viewModel::unpinOrDeleteOffline,
+                                    onClearUnpinnedCache = viewModel::clearUnpinnedCache,
+                                    onScanMediaStore = viewModel::scanDeviceMediaStore,
+                                    onScanSafTree = viewModel::scanSafFolder,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onOpenTrackActions = { actionTargetTrack = it },
+                                    initialSubTab = libraryInitialSubTab,
+                                    createDialogSignal = libraryCreateTrigger
+                                )
+
+                                SpofyTab.STUDIO -> StudioScreen(
+                                    studioState = studioState,
+                                    availableTracks = availableStudioTracks,
+                                    reduceMotion = reduceMotion,
+                                    bottomReserve = bottomReserve,
+                                    mixRenderStatus = mixRenderStatus,
+                                    mixRenderError = mixRenderError,
+                                    onLoadDeck = viewModel::loadStudioDeck,
+                                    onSelectPreset = viewModel.studioEngine::applyPreset,
+                                    onCycleBars = viewModel.studioEngine::cycleTransitionBars,
+                                    onCycleVolumeStyle = viewModel.studioEngine::cycleVolumeStyle,
+                                    onCycleEqStyle = viewModel.studioEngine::cycleEqStyle,
+                                    onCycleEffectStyle = viewModel.studioEngine::cycleEffectStyle,
+                                    onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
+                                    onResetTransition = viewModel.studioEngine::resetTransition,
+                                    onTogglePlay = viewModel.studioEngine::togglePlayPause,
+                                    onExportMix = viewModel::exportStudioMix
+                                )
+                            }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = statusBanner != null,
+                        enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+                        exit = fadeOut(tween(150)) + slideOutVertically { it / 2 },
                         modifier = Modifier
-                            .weight(0.92f)
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = when {
+                                    isDesktopTwoPane -> 16.dp
+                                    isTabletRail -> if (hasMiniPlayer) 96.dp else 16.dp
+                                    else -> if (hasMiniPlayer) 168.dp else 90.dp
+                                }
+                            )
+                    ) {
+                        statusBanner?.let { msg ->
+                            StatusBannerPill(
+                                message = msg,
+                                onDismiss = viewModel::dismissBanner
+                            )
+                        }
+                    }
+
+                    if (!isDesktopTwoPane) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.00f to Color.Transparent,
+                                            0.18f to colors.background.copy(alpha = 0.94f),
+                                            1.00f to colors.background
+                                        )
+                                    )
+                                )
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .padding(start = 10.dp, end = 10.dp, top = 22.dp, bottom = 8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                activeTrack?.let { track ->
+                                    FloatingMiniPlayerDock(
+                                        track = track,
+                                        playbackState = playbackState,
+                                        lyricsState = lyricsState,
+                                        bluetoothOffsetMs = bluetoothOffsetMs,
+                                        reduceMotion = reduceMotion,
+                                        onOpenNowPlaying = { showNowPlayingSheet = true },
+                                        onTogglePlayPause = viewModel::togglePlayPause
+                                    )
+                                }
+
+                                if (!isTabletRail) {
+                                    FloatingGlassBottomNavBar(
+                                        selectedTab = selectedTab,
+                                        reduceMotion = reduceMotion,
+                                        onSelectTab = { selectedTabIndex = it.ordinal }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isDesktopTwoPane) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.5.dp)
+                            .fillMaxHeight()
+                            .background(colors.divider)
+                    )
+                    NowPlayingPane(
+                        track = activeTrack,
+                        playbackState = playbackState,
+                        lyricsState = lyricsState,
+                        bluetoothOffsetMs = bluetoothOffsetMs,
+                        queue = queue,
+                        reduceMotion = reduceMotion,
+                        showDismissHandle = false,
+                        onDismiss = {},
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSeek = viewModel::seekTo,
+                        onSkipNext = viewModel::skipNext,
+                        onSkipPrev = viewModel::skipPrevious,
+                        onCycleMode = viewModel::cyclePlaybackMode,
+                        onPinOffline = viewModel::pinTrackOffline,
+                        onOpenDiagnostics = { showDiagnosticsSheet = true },
+                        onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
+                        onPlayQueueTrack = { viewModel.playTrack(it, queue) },
+                        onMoveQueueItem = viewModel::moveQueueItem,
+                        onRemoveQueueItem = viewModel::removeFromQueue,
+                        modifier = Modifier
+                            .weight(0.38f)
                             .fillMaxHeight()
                     )
                 }
             }
+        }
+    }
+
+    if (showNowPlayingSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showNowPlayingSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.surface,
+            dragHandle = null
+        ) {
+            NowPlayingPane(
+                track = activeTrack,
+                playbackState = playbackState,
+                lyricsState = lyricsState,
+                bluetoothOffsetMs = bluetoothOffsetMs,
+                queue = queue,
+                reduceMotion = reduceMotion,
+                showDismissHandle = true,
+                onDismiss = { showNowPlayingSheet = false },
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSeek = viewModel::seekTo,
+                onSkipNext = viewModel::skipNext,
+                onSkipPrev = viewModel::skipPrevious,
+                onCycleMode = viewModel::cyclePlaybackMode,
+                onPinOffline = viewModel::pinTrackOffline,
+                onOpenDiagnostics = {
+                    showNowPlayingSheet = false
+                    showDiagnosticsSheet = true
+                },
+                onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
+                onPlayQueueTrack = { viewModel.playTrack(it, queue) },
+                onMoveQueueItem = viewModel::moveQueueItem,
+                onRemoveQueueItem = viewModel::removeFromQueue,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.95f)
+            )
         }
     }
 
@@ -249,181 +529,222 @@ fun SpofyResponsiveShell(
         ModalBottomSheet(
             onDismissRequest = { showDiagnosticsSheet = false },
             sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            containerColor = colors.surface
         ) {
             DiagnosticsAndEqSheetContent(
-                colors = colors,
-                eqBandsDb = eqBandsDb,
-                onBandChange = { idx, value ->
-                    val updated = eqBandsDb.copyOf()
-                    updated[idx] = value
-                    eqBandsDb = DspMathEngine.clampEqBands(updated)
-                },
-                loudnessNormEnabled = loudnessNormEnabled,
-                onLoudnessToggle = { loudnessNormEnabled = it },
+                prefs = prefs,
+                signalPath = signalPath,
+                outputRoute = outputRoute,
                 bluetoothOffsetMs = bluetoothOffsetMs,
-                onBluetoothOffsetChange = { bluetoothOffsetMs = it },
+                onBandChange = viewModel::setEqBand,
+                onResetEq = viewModel::resetEqBands,
+                onLoudnessToggle = viewModel::setLoudnessNorm,
+                onBypassToggle = viewModel::setDspBypass,
+                onVocalReductionChange = viewModel::setVocalReduction,
+                onBluetoothOffsetChange = viewModel::updateBluetoothOffset,
                 onClose = { showDiagnosticsSheet = false }
+            )
+        }
+    }
+
+    if (showSettingsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.surface
+        ) {
+            SettingsSheetContent(
+                prefs = prefs,
+                onDarkThemeToggle = viewModel::setDarkTheme,
+                onCacheQuotaSelect = viewModel::setCacheQuota,
+                onResetBluetoothOffsets = viewModel::resetBluetoothOffsets,
+                onClose = { showSettingsSheet = false }
+            )
+        }
+    }
+
+    actionTargetTrack?.let { target ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { actionTargetTrack = null },
+            sheetState = sheetState,
+            containerColor = colors.surface
+        ) {
+            TrackActionsSheetContent(
+                track = target,
+                playlists = playlists,
+                onPlayNow = { viewModel.playTrack(target) },
+                onAddToQueue = { viewModel.addToQueue(target) },
+                onAddToPlaylist = { playlistId -> viewModel.addTrackToPlaylist(playlistId, target) },
+                onPinOffline = { viewModel.pinTrackOffline(target) },
+                onLoadToDeckA = {
+                    viewModel.loadStudioDeck(isDeckA = true, track = target)
+                    viewModel.showBanner("\"${target.title}\" dimuat ke Studio Deck A")
+                },
+                onLoadToDeckB = {
+                    viewModel.loadStudioDeck(isDeckA = false, track = target)
+                    viewModel.showBanner("\"${target.title}\" dimuat ke Studio Deck B")
+                },
+                onClose = { actionTargetTrack = null }
             )
         }
     }
 }
 
 @Composable
-private fun WorkspaceContentPane(
-    destination: SpofyDestination,
+private fun SpofyDrawerContent(
     darkTheme: Boolean,
-    onToggleTheme: () -> Unit,
+    routeLabel: String,
+    dspBypass: Boolean,
+    onRecentPlayed: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
-    selectedFilter: Int,
-    onSelectFilter: (Int) -> Unit,
-    reduceMotion: Boolean,
-    bottomReserve: Dp,
-    modifier: Modifier = Modifier
+    onOpenLocalLibrary: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(vertical = 8.dp)
+        ) {
+            ProfileAvatarButton(onClick = {})
+            Column {
+                Text(
+                    text = "Spofy Personal",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "YouTube Music + Lokal • Offline Siap",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        Spacer(modifier = Modifier.height(4.dp))
+
+        DrawerActionRow(Icons.Rounded.History, "Baru Diputar & Top Songs", onRecentPlayed)
+        DrawerActionRow(
+            Icons.Rounded.Equalizer,
+            if (dspBypass) "Equalizer Bypass · $routeLabel" else "Equalizer Aktif · $routeLabel",
+            onOpenDiagnostics
+        )
+        DrawerActionRow(Icons.Rounded.FolderOpen, "Pindai Audio Lokal & SAF", onOpenLocalLibrary)
+        DrawerActionRow(Icons.Rounded.GraphicEq, "Studio Dual-Deck Mixer", onOpenStudio)
+        DrawerActionRow(
+            if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+            if (darkTheme) "Ganti ke Cool Quartz Light" else "Ganti ke Spotify Obsidian Dark",
+            onToggleTheme
+        )
+        DrawerActionRow(Icons.Rounded.Settings, "Pengaturan & Kuota Cache", onOpenSettings)
+    }
+}
+
+@Composable
+private fun DrawerActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.textPrimary
+        )
+    }
+}
+
+@Composable
+private fun SpofyTopHeader(
+    selectedTab: SpofyTab,
+    dspActive: Boolean,
+    onOpenDrawer: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onQuickSearch: () -> Unit,
+    onQuickCreatePlaylist: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
 
-    Column(modifier = modifier) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = destination.label,
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.textPrimary,
-                modifier = Modifier.semantics { heading() }
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                ProfileAvatarButton(onClick = onOpenDrawer)
+                Text(
+                    text = selectedTab.title,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    modifier = Modifier.semantics { heading() }
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selectedTab == SpofyTab.LIBRARY) {
+                    IconButton(onClick = onQuickSearch, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Cari lagu",
+                            tint = colors.textPrimary
+                        )
+                    }
+                    IconButton(onClick = onQuickCreatePlaylist, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Buat playlist baru",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "EQ and Signal Path",
-                        tint = colors.textPrimary
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = "Buka Equalizer dan Sinyal Audio",
+                        tint = if (dspActive) colors.accentPrimary else colors.textPrimary
                     )
-                }
-                IconButton(
-                    onClick = onToggleTheme,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                        contentDescription = if (darkTheme) "Switch to Light Theme" else "Switch to OLED Dark Theme",
-                        tint = colors.accentPrimary
-                    )
-                }
-            }
-        }
-
-        AnimatedContent(
-            targetState = destination,
-            transitionSpec = {
-                if (reduceMotion) {
-                    fadeIn(tween(120)) togetherWith fadeOut(tween(120))
-                } else {
-                    (fadeIn(tween(240)) + scaleIn(initialScale = 0.985f, animationSpec = tween(240))) togetherWith
-                        fadeOut(tween(160))
-                }
-            },
-            label = "tabContent"
-        ) { activeTab ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .imePadding(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 4.dp,
-                    bottom = bottomReserve
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                when (activeTab) {
-                    SpofyDestination.HOME -> {
-                        item(key = "home-filter") {
-                            val filters = listOf("Songs Only", "Albums", "Include Videos")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                filters.forEachIndexed { idx, label ->
-                                    FilterChip(
-                                        selected = selectedFilter == idx,
-                                        onClick = { onSelectFilter(idx) },
-                                        label = { Text(label) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.accentTint,
-                                            selectedLabelColor = colors.onAccentTint
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                        item(key = "home-card") {
-                            SectionSurfaceCard(
-                                title = "YouTube Music Catalog (Phase 2)",
-                                subtitle = "InnerTube / NewPipeExtractor client will populate official Songs, Albums, and Charts here.",
-                                badgeText = "Phase 1 Shell",
-                                colors = colors
-                            )
-                        }
-                    }
-
-                    SpofyDestination.SEARCH -> {
-                        item(key = "search-input") {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = onSearchQueryChange,
-                                singleLine = true,
-                                label = { Text("Search artists, songs, or local tracks") },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item(key = "search-state") {
-                            val stateMessage = if (searchQuery.isBlank()) {
-                                "Enter an artist or song title. Local Room search escapes SQL wildcards automatically."
-                            } else {
-                                "Query prepared for \"$searchQuery\" (YouTube Music + Local Room connectors arrive in Phase 2)."
-                            }
-                            SectionSurfaceCard(
-                                title = "Unified Search",
-                                subtitle = stateMessage,
-                                badgeText = "320 ms Debounce",
-                                colors = colors
-                            )
-                        }
-                    }
-
-                    SpofyDestination.LIBRARY -> {
-                        item(key = "library-card") {
-                            SectionSurfaceCard(
-                                title = "Local SAF & 2-Level Hex Cache",
-                                subtitle = "MediaStore/SAF scanner and pinned offline downloads store verified tracks without altering original files.",
-                                badgeText = "Non-Destructive",
-                                colors = colors
-                            )
-                        }
-                    }
-
-                    SpofyDestination.STUDIO -> {
-                        item(key = "studio-card") {
-                            SectionSurfaceCard(
-                                title = "Dual-Deck Mixer & Vocal Reducer (Phase 3)",
-                                subtitle = "Non-DRM Opus/AAC and local tracks route to Deck A + Deck B with Equal-Power / EQ Bass-Swap and -0.3 dBFS soft limiter.",
-                                badgeText = "Coming in Phase 3",
-                                colors = colors
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -431,519 +752,368 @@ private fun WorkspaceContentPane(
 }
 
 @Composable
-private fun SectionSurfaceCard(
-    title: String,
-    subtitle: String,
-    badgeText: String,
-    colors: SpofyPalette
-) {
-    Surface(
-        color = colors.surface,
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.accentTint)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onAccentTint
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary
-            )
-        }
-    }
-}
-
-@Composable
-private fun FloatingGlassMiniPlayerDock(
-    colors: SpofyPalette,
+private fun FloatingGlassBottomNavBar(
+    selectedTab: SpofyTab,
     reduceMotion: Boolean,
-    onOpenDiagnostics: () -> Unit
+    onSelectTab: (SpofyTab) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(22.dp))
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenDiagnostics)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.accentTint),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = colors.onAccentTint
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "No track playing",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "Tap to inspect EQ & Bluetooth sync",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = Icons.Rounded.Tune,
-            contentDescription = "Audio settings",
-            tint = colors.accentPrimary,
-            modifier = Modifier.size(22.dp)
-        )
-    }
-}
+    val colors = LocalSpofyColors.current
+    val tabs = SpofyTab.entries
 
-@Composable
-private fun FloatingLiquidGlassBottomBar(
-    destinations: List<SpofyDestination>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    colors: SpofyPalette,
-    reduceMotion: Boolean
-) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
+            .height(62.dp)
             .liquidGlassContainer(colors = colors, shape = CircleShape)
-            .padding(6.dp)
+            .padding(horizontal = 6.dp, vertical = 5.dp)
     ) {
-        val tabWidth = maxWidth / destinations.size
+        val segmentWidth = maxWidth / tabs.size
         val indicatorOffset by animateDpAsState(
-            targetValue = tabWidth * selectedIndex,
-            animationSpec = if (reduceMotion) {
-                tween(120)
-            } else {
-                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-            },
-            label = "pillOffset"
+            targetValue = segmentWidth * selectedTab.ordinal,
+            animationSpec = if (reduceMotion) tween(1) else spring(
+                dampingRatio = 0.8f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "NavIndicatorOffset"
         )
 
         Box(
             modifier = Modifier
                 .offset(x = indicatorOffset)
-                .width(tabWidth)
-                .height(48.dp)
+                .width(segmentWidth)
+                .fillMaxHeight()
                 .clip(CircleShape)
-                .background(colors.accentTint)
-                .border(0.75.dp, colors.accentPrimary.copy(alpha = 0.45f), CircleShape)
+                .background(colors.accentPrimary.copy(alpha = 0.20f))
         )
 
-        Row(modifier = Modifier.fillMaxWidth()) {
-            destinations.forEachIndexed { idx, dest ->
-                val isSelected = selectedIndex == idx
-                Box(
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { tab ->
+                val isSelected = tab == selectedTab
+                val iconTint = if (isSelected) colors.accentPrimary else colors.textSecondary
+                val labelColor = if (isSelected) colors.textPrimary else colors.textSecondary
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .fillMaxHeight()
                         .clip(CircleShape)
+                        .tactileClickable(reduceMotion = reduceMotion) { onSelectTab(tab) }
                         .semantics {
                             role = Role.Tab
                             selected = isSelected
                         }
-                        .tactileClickable(reduceMotion = reduceMotion, onClick = { onSelect(idx) }),
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.navLabel,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = tab.navLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingMiniPlayerDock(
+    track: TrackEntity,
+    playbackState: PlaybackSessionModel,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    reduceMotion: Boolean,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val shape = RoundedCornerShape(14.dp)
+    val duration = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val progress = (playbackState.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
+    val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
+    val isError = playbackState.state == PlaybackLifecycleState.ERROR
+
+    val effectivePosMs by rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs)
+    val activeIdx = remember(effectivePosMs, lyricsState.parsed.lines, lyricsState.parsed.tier) {
+        resolveActiveLyricIndex(lyricsState, effectivePosMs)
+    }
+    val liveLyricText = if (activeIdx >= 0) {
+        lyricsState.parsed.lines.getOrNull(activeIdx)?.text
+    } else {
+        lyricsState.parsed.lines.firstOrNull()?.text
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassContainer(colors = colors, shape = shape)
+            .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.surfaceMuted),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = dest.icon,
-                            contentDescription = dest.label,
-                            tint = if (isSelected) colors.onAccentTint else colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                    if (!track.artworkUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = track.artworkUri,
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        if (isSelected) {
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    when {
+                        isBuffering -> {
                             Text(
-                                text = dest.label,
+                                text = "Memuat stream YouTube Music...",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.onAccentTint,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        isError -> {
+                            Text(
+                                text = "Gagal memutar · Ketuk untuk coba ulang",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.errorPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        !liveLyricText.isNullOrBlank() -> {
+                            Text(
+                                text = "♪ $liveLyricText",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-@Composable
-private fun FloatingLiquidGlassRail(
-    destinations: List<SpofyDestination>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    colors: SpofyPalette,
-    reduceMotion: Boolean
-) {
-    Column(
-        modifier = Modifier
-            .width(84.dp)
-            .fillMaxHeight()
-            .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(28.dp))
-            .padding(vertical = 14.dp, horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        destinations.forEachIndexed { idx, dest ->
-            val isSelected = selectedIndex == idx
-            Column(
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    when {
+                        isBuffering -> CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = colors.accentPrimary,
+                            strokeWidth = 2.5.dp
+                        )
+                        isPlaying -> Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = "Jeda",
+                            tint = colors.textPrimary
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (isSelected) colors.accentTint else Color.Transparent)
-                    .then(
-                        if (isSelected) {
-                            Modifier.border(
-                                0.75.dp,
-                                colors.accentPrimary.copy(alpha = 0.45f),
-                                RoundedCornerShape(18.dp)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .semantics {
-                        role = Role.Tab
-                        selected = isSelected
-                    }
-                    .tactileClickable(reduceMotion = reduceMotion, onClick = { onSelect(idx) }),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = dest.icon,
-                    contentDescription = dest.label,
-                    tint = if (isSelected) colors.onAccentTint else colors.textSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = dest.label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isSelected) colors.onAccentTint else colors.textSecondary,
-                    maxLines = 1
-                )
-            }
+                    .height(2.5.dp),
+                color = colors.accentPrimary,
+                trackColor = colors.surfaceMuted
+            )
         }
     }
 }
 
 @Composable
-private fun WideNowPlayingAndLyricsPane(
-    colors: SpofyPalette,
-    bluetoothOffsetMs: Int,
+private fun SpofyNavigationRail(
+    selectedTab: SpofyTab,
+    reduceMotion: Boolean,
+    onSelectTab: (SpofyTab) -> Unit,
     onOpenDiagnostics: () -> Unit,
-    modifier: Modifier = Modifier
+    onOpenSettings: () -> Unit
 ) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(colors.surface)
-    ) {
-        val backdropModifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(colors.accentTint.copy(alpha = 0.65f), colors.surface)
-                )
-            )
-            .let { if (supportsNativeGlassBlur()) it.blur(28.dp) else it }
+    val colors = LocalSpofyColors.current
 
-        Box(modifier = backdropModifier)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.glassTextScrim.copy(alpha = 0.35f))
-        )
-
+    Row(modifier = Modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
+                .width(80.dp)
+                .fillMaxHeight()
+                .background(colors.surface)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Now Playing & Karaoke",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Synced GPU lyrics and Media3 session controls appear here when a track is selected.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SpofyTab.entries.forEach { tab ->
+                    val isSelected = tab == selectedTab
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (isSelected) colors.accentPrimary.copy(alpha = 0.20f) else Color.Transparent
+                            )
+                            .tactileClickable(reduceMotion = reduceMotion) { onSelectTab(tab) }
+                            .semantics {
+                                role = Role.Tab
+                                selected = isSelected
+                            }
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.navLabel,
+                            tint = if (isSelected) colors.accentPrimary else colors.textSecondary
+                        )
+                        Text(
+                            text = tab.navLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(22.dp))
-                    .tactileClickable(reduceMotion = LocalReduceMotion.current, onClick = onOpenDiagnostics)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                IconButton(
+                    onClick = onOpenDiagnostics,
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = null,
-                        tint = colors.accentPrimary
-                    )
-                    Text(
-                        text = "BT Offset: ${bluetoothOffsetMs} ms",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.textPrimary
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = "Equalizer",
+                        tint = colors.textPrimary
                     )
                 }
-                Text(
-                    text = "Calibrate",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.accentPrimary
-                )
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Pengaturan",
+                        tint = colors.textPrimary
+                    )
+                }
             }
         }
+
+        Box(
+            modifier = Modifier
+                .width(0.5.dp)
+                .fillMaxHeight()
+                .background(colors.divider)
+        )
     }
 }
 
 @Composable
-private fun DiagnosticsAndEqSheetContent(
-    colors: SpofyPalette,
-    eqBandsDb: FloatArray,
-    onBandChange: (Int, Float) -> Unit,
-    loudnessNormEnabled: Boolean,
-    onLoudnessToggle: (Boolean) -> Unit,
-    bluetoothOffsetMs: Float,
-    onBluetoothOffsetChange: (Float) -> Unit,
-    onClose: () -> Unit
+private fun StatusBannerPill(
+    message: String,
+    onDismiss: () -> Unit
 ) {
-    val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    val colors = LocalSpofyColors.current
+
+    Surface(
+        color = colors.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, colors.divider),
+        shadowElevation = 6.dp,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "EQ, Signal Path & Sync",
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.textPrimary
-            )
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.accentPrimary
-                )
-            }
-        }
-
-        Surface(
-            color = colors.surfaceMuted,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Signal Path",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Idle -> Float32 AudioProcessor Ready -> Device Output",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "ReplayGain (-14.0 LUFS)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Clamped to -1.0 dBTP headroom",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-            }
-            Switch(
-                checked = loudnessNormEnabled,
-                onCheckedChange = onLoudnessToggle
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(48.dp)
             ) {
-                Text(
-                    text = "Bluetooth Audio Offset",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "${bluetoothOffsetMs.roundToInt()} ms",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.accentPrimary
-                )
-            }
-            Slider(
-                value = bluetoothOffsetMs,
-                onValueChange = onBluetoothOffsetChange,
-                valueRange = 0f..600f,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.accentPrimary,
-                    activeTrackColor = colors.accentPrimary
-                )
-            )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        bandLabels.forEachIndexed { idx, freq ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = freq,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                    modifier = Modifier.width(56.dp)
-                )
-                Slider(
-                    value = eqBandsDb[idx],
-                    onValueChange = { onBandChange(idx, it) },
-                    valueRange = -12f..12f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.accentPrimary,
-                        activeTrackColor = colors.accentPrimary
-                    )
-                )
-                Text(
-                    text = "${eqBandsDb[idx].roundToInt()} dB",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textPrimary,
-                    modifier = Modifier.width(46.dp)
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Tutup pemberitahuan",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
     }
-}
-
-private fun Modifier.liquidGlassContainer(
-    colors: SpofyPalette,
-    shape: Shape
-): Modifier {
-    val fill = if (supportsNativeGlassBlur()) {
-        colors.glassContainerTint
-    } else {
-        colors.glassContainerFallback
-    }
-    val specularBorder = BorderStroke(
-        width = 0.75.dp,
-        brush = Brush.linearGradient(
-            listOf(colors.glassSpecularStart, colors.glassSpecularEnd)
-        )
-    )
-    return this
-        .shadow(elevation = 8.dp, shape = shape, clip = false)
-        .clip(shape)
-        .background(fill)
-        .border(specularBorder, shape)
-}
-
-private fun Modifier.tactileClickable(
-    reduceMotion: Boolean,
-    onClick: () -> Unit
-): Modifier = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.97f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-        label = "pressScale"
-    )
-    val alpha by animateFloatAsState(
-        targetValue = if (pressed) 0.72f else 1.0f,
-        animationSpec = tween(110),
-        label = "pressAlpha"
-    )
-    this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            this.alpha = alpha
-        }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick
-        )
 }

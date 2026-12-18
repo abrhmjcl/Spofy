@@ -1,0 +1,63 @@
+package com.spofy.app.data.remote
+
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import okhttp3.Request as OkHttpRequest
+
+/**
+ * OkHttp-backed Downloader for NewPipeExtractor (YouTube Music / InnerTube).
+ */
+class NewPipeDownloaderImpl(
+    private val client: OkHttpClient
+) : Downloader() {
+
+    override fun execute(request: Request): Response {
+        val httpMethod = request.httpMethod()
+        val dataToSend = request.dataToSend()
+
+        val reqBuilder = OkHttpRequest.Builder()
+            .url(request.url())
+            .header("User-Agent", USER_AGENT)
+
+        request.headers().forEach { (headerName, headerValues) ->
+            reqBuilder.removeHeader(headerName)
+            headerValues.forEach { value ->
+                reqBuilder.addHeader(headerName, value)
+            }
+        }
+
+        val requestBody = if (dataToSend != null) {
+            dataToSend.toRequestBody(null)
+        } else if (httpMethod.equals("POST", ignoreCase = true)) {
+            ByteArray(0).toRequestBody(null)
+        } else {
+            null
+        }
+
+        reqBuilder.method(httpMethod, requestBody)
+
+        client.newCall(reqBuilder.build()).execute().use { response ->
+            if (response.code == 429) {
+                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+            }
+            val bodyString = response.body?.string().orEmpty()
+            val latestUrl = response.request.url.toString()
+            return Response(
+                response.code,
+                response.message,
+                response.headers.toMultimap(),
+                bodyString,
+                latestUrl
+            )
+        }
+    }
+
+    companion object {
+        const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+    }
+}

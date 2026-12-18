@@ -1,0 +1,1148 @@
+package com.spofy.app.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.google.common.util.concurrent.ListenableFuture
+import com.spofy.app.SpofyApplication
+import com.spofy.app.audio.dsp.DspMathEngine
+import com.spofy.app.audio.service.OutputRouteInfo
+import com.spofy.app.audio.service.SpofyMediaSessionService
+import com.spofy.app.audio.studio.MixRenderWorker
+import com.spofy.app.audio.studio.StudioUiState
+import com.spofy.app.core.state.EffectHandler
+import com.spofy.app.core.state.MobiusStore
+import com.spofy.app.core.state.PlaybackEffect
+import com.spofy.app.core.state.PlaybackEvent
+import com.spofy.app.core.state.PlaybackLifecycleState
+import com.spofy.app.core.state.PlaybackMode
+import com.spofy.app.core.state.PlaybackSessionModel
+import com.spofy.app.core.state.PlaybackSessionUpdate
+import com.spofy.app.data.cache.DownloadResult
+import com.spofy.app.data.cache.FilenameValidationResult
+import com.spofy.app.data.cache.OfflineCacheManager
+import com.spofy.app.data.db.BluetoothOffsetEntity
+import com.spofy.app.data.db.CrossfadeCurve
+import com.spofy.app.data.db.LyricDocumentEntity
+import com.spofy.app.data.db.LyricOrigin
+import com.spofy.app.data.db.OfflineAssetRow
+import com.spofy.app.data.db.OfflineStatus
+import com.spofy.app.data.db.PersonalTopRow
+import com.spofy.app.data.db.PlaybackHistoryEntity
+import com.spofy.app.data.db.PlaylistEntity
+import com.spofy.app.data.db.PlaylistTrackEntity
+import com.spofy.app.data.db.PlaylistTrackRow
+import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.SyncTier
+import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.db.escapeSqlLike
+import com.spofy.app.data.preferences.UserPreferences
+import com.spofy.app.data.remote.AlbumSummary
+import com.spofy.app.data.remote.ArtistSummary
+import com.spofy.app.data.remote.SearchFilterMode
+import com.spofy.app.ui.lyrics.LrcParser
+import com.spofy.app.ui.lyrics.ParsedLyrics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+enum class HomeFilterMode {
+    SONGS_ONLY, PERSONAL_TOP, VIDEOS_REMIX
+}
+
+data class HomeUiState(
+    val isLoading: Boolean = false,
+    val tracks: List<TrackEntity> = emptyList(),
+    val personalTop: List<PersonalTopRow> = emptyList(),
+    val filterMode: HomeFilterMode = HomeFilterMode.SONGS_ONLY,
+    val isOfflineFallback: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val filterMode: SearchFilterMode = SearchFilterMode.SONGS,
+    val losslessLocalOnly: Boolean = false,
+    val isLoading: Boolean = false,
+    val localResults: List<TrackEntity> = emptyList(),
+    val onlineTracks: List<TrackEntity> = emptyList(),
+    val albums: List<AlbumSummary> = emptyList(),
+    val artists: List<ArtistSummary> = emptyList(),
+    val errorMessage: String? = null,
+    val detailTitle: String? = null,
+    val detailTracks: List<TrackEntity> = emptyList(),
+    val detailLoading: Boolean = false
+)
+
+data class LyricsUiState(
+    val isLoading: Boolean = false,
+    val parsed: ParsedLyrics = ParsedLyrics(SyncTier.NONE, emptyList()),
+    val origin: LyricOrigin? = null,
+    val trackOffsetMs: Int = 0,
+    val errorMessage: String? = null
+)
+
+data class SignalPathUiState(
+    val sourceCodec: String = "-",
+    val sourceSampleRateHz: Int = 0,
+    val sourceBitrateKbps: Int = 0,
+    val dspStage: String = "Float32 EQ + Limiter",
+    val outputHardware: String = "Device Speaker"
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SpofyViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val container = (application as SpofyApplication).container
+    private val dao = container.dao
+    private val prefsRepo = container.preferences
+    private val ytClient = container.ytMusicClient
+    private val lrclibClient = container.lrclibClient
+    private val localScanner = container.localScanner
+    private val offlineDownloads = container.offlineDownloads
+    val audioProcessor = container.audioProcessor
+    private val routeMonitor = container.routeMonitor
+    val studioEngine = container.studioEngine
+
+    private val _homeState = MutableStateFlow(HomeUiState(isLoading = true))
+    val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    private val _searchFilter = MutableStateFlow(SearchFilterMode.SONGS)
+    private val _losslessLocalOnly = MutableStateFlow(false)
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _queue = MutableStateFlow<List<TrackEntity>>(emptyList())
+    val queue: StateFlow<List<TrackEntity>> = _queue.asStateFlow()
+
+    private val _activeTrack = MutableStateFlow<TrackEntity?>(null)
+    val activeTrack: StateFlow<TrackEntity?> = _activeTrack.asStateFlow()
+
+    private val _lyricsState = MutableStateFlow(LyricsUiState())
+    val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+
+    private val _bluetoothOffsetMs = MutableStateFlow(0)
+    val bluetoothOffsetMs: StateFlow<Int> = _bluetoothOffsetMs.asStateFlow()
+
+    private val _signalPath = MutableStateFlow(SignalPathUiState())
+    val signalPath: StateFlow<SignalPathUiState> = _signalPath.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _localScanRunning = MutableStateFlow(false)
+    val localScanRunning: StateFlow<Boolean> = _localScanRunning.asStateFlow()
+
+    private val _mixRenderStatus = MutableStateFlow<String?>(null)
+    val mixRenderStatus: StateFlow<String?> = _mixRenderStatus.asStateFlow()
+
+    private val _mixRenderError = MutableStateFlow<String?>(null)
+    val mixRenderError: StateFlow<String?> = _mixRenderError.asStateFlow()
+
+    private val _selectedPlaylistId = MutableStateFlow<String?>(null)
+    val selectedPlaylistId: StateFlow<String?> = _selectedPlaylistId.asStateFlow()
+
+    val userPrefs: StateFlow<UserPreferences> = prefsRepo.preferences.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        UserPreferences()
+    )
+
+    val outputRoute: StateFlow<OutputRouteInfo> = routeMonitor.currentRoute
+
+    val localTracks: StateFlow<List<TrackEntity>> = dao.observeTracksBySource(SourceType.LOCAL_SAF)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val mixExports: StateFlow<List<TrackEntity>> = dao.observeTracksBySource(SourceType.MIX_EXPORT)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val playlists: StateFlow<List<PlaylistEntity>> = dao.observePlaylists()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val offlineAssets: StateFlow<List<OfflineAssetRow>> = dao.observeOfflineAssets()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val selectedPlaylistTracks: StateFlow<List<PlaylistTrackRow>> = _selectedPlaylistId
+        .flatMapLatest { id ->
+            if (id == null) flow { emit(emptyList()) } else dao.observePlaylistTracks(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val studioState: StateFlow<StudioUiState> = studioEngine.state
+
+    private val playbackRequestSeq = AtomicLong(0L)
+    private var prepareJob: Job? = null
+    private var lyricJob: Job? = null
+    private var progressJob: Job? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var autoRecoveredTrackId: String? = null
+    private var pendingResumePositionMs: Long? = null
+
+    private val playbackEffectHandler = EffectHandler<PlaybackEffect, PlaybackEvent> { effect, dispatch ->
+        when (effect) {
+            is PlaybackEffect.PrepareAudioSource -> {
+                val seq = playbackRequestSeq.incrementAndGet()
+                prepareJob?.cancel()
+                prepareJob = viewModelScope.launch {
+                    prepareAndLoadTrack(effect.trackId, seq, dispatch)
+                }
+            }
+            is PlaybackEffect.StartPlayback -> {
+                viewModelScope.launch(Dispatchers.Main) {
+                    mediaController?.play()
+                    startProgressPolling()
+                }
+            }
+            PlaybackEffect.PausePlayback -> {
+                viewModelScope.launch(Dispatchers.Main) {
+                    mediaController?.pause()
+                }
+            }
+            is PlaybackEffect.SeekPlayback -> {
+                viewModelScope.launch(Dispatchers.Main) {
+                    mediaController?.seekTo(effect.positionMs)
+                }
+            }
+            is PlaybackEffect.RecordHistoryIfValid -> {
+                val thresholdMs = minOf(30_000L, effect.durationMs / 2L)
+                if (effect.durationMs > 0L && effect.listenedMs >= thresholdMs) {
+                    dao.insertHistory(
+                        PlaybackHistoryEntity(
+                            id = UUID.randomUUID().toString(),
+                            trackId = effect.trackId,
+                            playedAtMs = System.currentTimeMillis(),
+                            listenDurationMs = effect.listenedMs,
+                            completedFlag = true
+                        )
+                    )
+                }
+            }
+            PlaybackEffect.StopForegroundService -> {
+                viewModelScope.launch(Dispatchers.Main) {
+                    mediaController?.pause()
+                }
+            }
+        }
+    }
+
+    val playbackStore = MobiusStore(
+        initialModel = PlaybackSessionModel(),
+        update = PlaybackSessionUpdate,
+        effectHandler = playbackEffectHandler,
+        scope = viewModelScope
+    )
+
+    val playbackState: StateFlow<PlaybackSessionModel> = playbackStore.model
+
+    init {
+        connectMediaController()
+        observePreferences()
+        observeOutputRoute()
+        observePersonalTop()
+        observeSearchPipeline()
+        loadHomeCharts(forceRefresh = false)
+    }
+
+    private fun connectMediaController() {
+        val app = getApplication<Application>()
+        val token = SessionToken(app, ComponentName(app, SpofyMediaSessionService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                val ctrl = runCatching { future.get() }.getOrNull() ?: return@addListener
+                mediaController = ctrl
+                ctrl.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        when (state) {
+                            Player.STATE_READY -> {
+                                val resumeMs = pendingResumePositionMs
+                                if (resumeMs != null && resumeMs > 1_500L) {
+                                    pendingResumePositionMs = null
+                                    ctrl.seekTo(resumeMs)
+                                }
+                                val model = playbackStore.model.value
+                                if (model.state == PlaybackLifecycleState.BUFFERING) {
+                                    playbackStore.dispatch(PlaybackEvent.DecoderReady)
+                                }
+                                refreshSignalPath()
+                            }
+                            Player.STATE_ENDED -> {
+                                advanceToNextTrack(fromCompletion = true)
+                            }
+                        }
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        val current = playbackStore.model.value.state
+                        if (isPlaying && current == PlaybackLifecycleState.PAUSED) {
+                            playbackStore.dispatch(PlaybackEvent.Resume)
+                        } else if (!isPlaying && current == PlaybackLifecycleState.PLAYING) {
+                            val ctrlState = ctrl.playbackState
+                            if (ctrlState != Player.STATE_ENDED && ctrlState != Player.STATE_IDLE) {
+                                playbackStore.dispatch(PlaybackEvent.Pause)
+                            }
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val active = _activeTrack.value
+                        val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
+                        if (active != null &&
+                            active.sourceType == SourceType.YT_MUSIC &&
+                            autoRecoveredTrackId != active.id
+                        ) {
+                            autoRecoveredTrackId = active.id
+                            pendingResumePositionMs = resumePos
+                            viewModelScope.launch {
+                                val cleared = active.copy(
+                                    streamExpiresAtMs = 0L,
+                                    streamOrUri = "https://music.youtube.com/watch?v=${active.externalId}"
+                                )
+                                _activeTrack.value = cleared
+                                dao.upsertTracks(listOf(cleared))
+                                playbackStore.dispatch(
+                                    PlaybackEvent.SelectTrackAndPlay(cleared.id, cleared.durationMs)
+                                )
+                            }
+                            return
+                        }
+                        pendingResumePositionMs = null
+                        val msg = "Stream gagal diputar: ${error.localizedMessage ?: "coba putar ulang"}"
+                        playbackStore.dispatch(
+                            PlaybackEvent.PlaybackFailed(
+                                code = "PLAYBACK_ERR_${error.errorCode}",
+                                message = msg
+                            )
+                        )
+                        showBanner(msg)
+                    }
+                })
+            },
+            ContextCompat.getMainExecutor(app)
+        )
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            prefsRepo.preferences.collectLatest { prefs ->
+                audioProcessor.updateSettings(
+                    eqTenthsDb = prefs.eqBandsTenthsDb,
+                    loudnessNorm = prefs.loudnessNormEnabled,
+                    dspBypass = prefs.dspBypass,
+                    vocalReductionPct = prefs.vocalReductionLevel
+                )
+                refreshSignalPath()
+            }
+        }
+    }
+
+    private fun observeOutputRoute() {
+        viewModelScope.launch {
+            routeMonitor.currentRoute.collectLatest { route ->
+                val saved = dao.getBluetoothOffset(route.deviceKey)
+                _bluetoothOffsetMs.value = saved?.latencyOffsetMs ?: 0
+                refreshSignalPath()
+            }
+        }
+    }
+
+    private fun observePersonalTop() {
+        viewModelScope.launch {
+            val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 3600L * 1000L
+            dao.observePersonalTopSongs(thirtyDaysAgo).collectLatest { rows ->
+                _homeState.value = _homeState.value.copy(personalTop = rows)
+            }
+        }
+    }
+
+    private fun observeSearchPipeline() {
+        viewModelScope.launch {
+            combine(_searchQuery, _searchFilter, _losslessLocalOnly) { q, f, lossless ->
+                Triple(q, f, lossless)
+            }
+                .debounce(320L)
+                .distinctUntilChanged()
+                .collectLatest { (query, filter, lossless) ->
+                    val trimmed = query.trim()
+                    if (trimmed.isBlank()) {
+                        _searchState.value = _searchState.value.copy(
+                            query = query,
+                            filterMode = filter,
+                            losslessLocalOnly = lossless,
+                            isLoading = false,
+                            localResults = emptyList(),
+                            onlineTracks = emptyList(),
+                            albums = emptyList(),
+                            artists = emptyList(),
+                            errorMessage = null
+                        )
+                        return@collectLatest
+                    }
+
+                    _searchState.value = _searchState.value.copy(
+                        query = query,
+                        filterMode = filter,
+                        losslessLocalOnly = lossless,
+                        isLoading = true,
+                        errorMessage = null
+                    )
+
+                    val localMatches = runCatching {
+                        dao.searchLocalTracksRaw(escapeSqlLike(trimmed), lossless)
+                    }.getOrDefault(emptyList())
+
+                    _searchState.value = _searchState.value.copy(localResults = localMatches)
+
+                    val region = userPrefs.value.chartRegion
+                    runCatching {
+                        ytClient.search(trimmed, filter, region)
+                    }.onSuccess { bundle ->
+                        if (bundle.tracks.isNotEmpty()) {
+                            dao.upsertTracks(bundle.tracks)
+                        }
+                        _searchState.value = _searchState.value.copy(
+                            isLoading = false,
+                            onlineTracks = bundle.tracks,
+                            albums = bundle.albums,
+                            artists = bundle.artists,
+                            errorMessage = null
+                        )
+                    }.onFailure { err ->
+                        _searchState.value = _searchState.value.copy(
+                            isLoading = false,
+                            errorMessage = "Pencarian online gagal (${err.message ?: "offline"}). Menampilkan hasil lokal."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun loadHomeCharts(forceRefresh: Boolean = true) {
+        viewModelScope.launch {
+            val cached = dao.observeTracksBySource(SourceType.YT_MUSIC)
+            // Read snapshot once via dao query or first flow emission
+            val region = userPrefs.value.chartRegion
+            _homeState.value = _homeState.value.copy(isLoading = true, errorMessage = null)
+
+            val localSeed = runCatching {
+                dao.searchLocalTracksRaw("", false)
+            }.getOrDefault(emptyList()).filter { it.sourceType == SourceType.YT_MUSIC }
+
+            if (localSeed.isNotEmpty() && !forceRefresh) {
+                _homeState.value = _homeState.value.copy(tracks = localSeed)
+            }
+
+            runCatching {
+                ytClient.fetchChartsAndHome(region)
+            }.onSuccess { fetched ->
+                if (fetched.isNotEmpty()) {
+                    dao.upsertTracks(fetched)
+                    _homeState.value = _homeState.value.copy(
+                        isLoading = false,
+                        tracks = fetched,
+                        isOfflineFallback = false,
+                        errorMessage = null
+                    )
+                } else {
+                    _homeState.value = _homeState.value.copy(
+                        isLoading = false,
+                        tracks = localSeed,
+                        isOfflineFallback = localSeed.isNotEmpty(),
+                        errorMessage = if (localSeed.isEmpty()) "Katalog chart belum tersedia. Coba cari lagu langsung di tab Search." else null
+                    )
+                }
+            }.onFailure { err ->
+                _homeState.value = _homeState.value.copy(
+                    isLoading = false,
+                    tracks = localSeed,
+                    isOfflineFallback = localSeed.isNotEmpty(),
+                    errorMessage = if (localSeed.isEmpty()) {
+                        "Tidak dapat memuat YouTube Music (${err.message ?: "periksa koneksi"})."
+                    } else {
+                        null
+                    }
+                )
+            }
+        }
+    }
+
+    fun setHomeFilter(mode: HomeFilterMode) {
+        _homeState.value = _homeState.value.copy(filterMode = mode)
+    }
+
+    fun setChartRegion(region: String) {
+        viewModelScope.launch {
+            prefsRepo.setChartRegion(region)
+            loadHomeCharts(forceRefresh = true)
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        val safe = query.take(120)
+        _searchQuery.value = safe
+        _searchState.value = _searchState.value.copy(query = safe)
+    }
+
+    fun updateSearchFilter(mode: SearchFilterMode) {
+        _searchFilter.value = mode
+        _searchState.value = _searchState.value.copy(filterMode = mode)
+    }
+
+    fun toggleLosslessLocalOnly() {
+        val next = !_losslessLocalOnly.value
+        _losslessLocalOnly.value = next
+        _searchState.value = _searchState.value.copy(losslessLocalOnly = next)
+    }
+
+    fun openAlbumDetail(album: AlbumSummary) {
+        viewModelScope.launch {
+            _searchState.value = _searchState.value.copy(
+                detailTitle = "${album.title} - ${album.artist}",
+                detailTracks = emptyList(),
+                detailLoading = true
+            )
+            runCatching {
+                ytClient.fetchAlbumOrPlaylistTracks(album.url, userPrefs.value.chartRegion)
+            }.onSuccess { tracks ->
+                if (tracks.isNotEmpty()) dao.upsertTracks(tracks)
+                _searchState.value = _searchState.value.copy(
+                    detailTracks = tracks,
+                    detailLoading = false
+                )
+            }.onFailure {
+                _searchState.value = _searchState.value.copy(detailLoading = false)
+                showBanner("Gagal memuat daftar lagu album.")
+            }
+        }
+    }
+
+    fun openArtistDetail(artist: ArtistSummary) {
+        viewModelScope.launch {
+            _searchState.value = _searchState.value.copy(
+                detailTitle = artist.name,
+                detailTracks = emptyList(),
+                detailLoading = true
+            )
+            runCatching {
+                ytClient.fetchArtistTracks(artist.url, artist.name, userPrefs.value.chartRegion)
+            }.onSuccess { tracks ->
+                if (tracks.isNotEmpty()) dao.upsertTracks(tracks)
+                _searchState.value = _searchState.value.copy(
+                    detailTracks = tracks,
+                    detailLoading = false
+                )
+            }.onFailure {
+                _searchState.value = _searchState.value.copy(detailLoading = false)
+                showBanner("Gagal memuat lagu artis.")
+            }
+        }
+    }
+
+    fun closeSearchDetail() {
+        _searchState.value = _searchState.value.copy(
+            detailTitle = null,
+            detailTracks = emptyList(),
+            detailLoading = false
+        )
+    }
+
+    fun playTrack(track: TrackEntity, queueContext: List<TrackEntity> = emptyList()) {
+        pendingResumePositionMs = null
+        if (track.id != autoRecoveredTrackId) {
+            autoRecoveredTrackId = null
+        }
+        viewModelScope.launch {
+            dao.upsertTracks(listOf(track))
+            val nextQueue = if (queueContext.isNotEmpty()) {
+                queueContext
+            } else {
+                val existing = _queue.value
+                if (existing.any { it.id == track.id }) existing else existing + track
+            }
+            _queue.value = nextQueue
+            _activeTrack.value = track
+            playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(track.id, track.durationMs))
+            loadLyricsForTrack(track)
+        }
+    }
+
+    fun addToQueue(track: TrackEntity) {
+        viewModelScope.launch {
+            dao.upsertTracks(listOf(track))
+            val current = _queue.value.toMutableList()
+            if (current.none { it.id == track.id }) {
+                current.add(track)
+                _queue.value = current
+                showBanner("\"${track.title}\" ditambahkan ke antrean.")
+            } else {
+                showBanner("\"${track.title}\" sudah ada di antrean.")
+            }
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _queue.value.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val item = current.removeAt(fromIndex)
+        current.add(toIndex, item)
+        _queue.value = current
+    }
+
+    fun removeFromQueue(trackId: String) {
+        _queue.value = _queue.value.filterNot { it.id == trackId }
+    }
+
+    fun togglePlayPause() {
+        val state = playbackStore.model.value.state
+        when (state) {
+            PlaybackLifecycleState.PLAYING -> playbackStore.dispatch(PlaybackEvent.Pause)
+            PlaybackLifecycleState.PAUSED -> playbackStore.dispatch(PlaybackEvent.Resume)
+            PlaybackLifecycleState.ERROR, PlaybackLifecycleState.ENDED -> {
+                _activeTrack.value?.let { playTrack(it, _queue.value) }
+            }
+            else -> Unit
+        }
+    }
+
+    fun seekTo(targetMs: Long) {
+        playbackStore.dispatch(PlaybackEvent.Seek(targetMs))
+    }
+
+    fun cyclePlaybackMode() {
+        val modes = PlaybackMode.entries
+        val cur = playbackStore.model.value.playbackMode
+        val next = modes[(modes.indexOf(cur) + 1) % modes.size]
+        playbackStore.dispatch(PlaybackEvent.SetPlaybackMode(next))
+    }
+
+    fun skipNext() = advanceToNextTrack(fromCompletion = false)
+
+    fun skipPrevious() {
+        val q = _queue.value
+        val cur = _activeTrack.value ?: return
+        if (playbackStore.model.value.positionMs > 4_000L) {
+            seekTo(0L)
+            return
+        }
+        val idx = q.indexOfFirst { it.id == cur.id }
+        val prevIdx = if (idx > 0) idx - 1 else q.lastIndex.coerceAtLeast(0)
+        q.getOrNull(prevIdx)?.let { playTrack(it, q) }
+    }
+
+    private fun advanceToNextTrack(fromCompletion: Boolean) {
+        val q = _queue.value
+        val cur = _activeTrack.value
+        if (q.isEmpty() || cur == null) {
+            if (fromCompletion) playbackStore.dispatch(PlaybackEvent.EndOfTrack(null, 0L))
+            return
+        }
+        val curIdx = q.indexOfFirst { it.id == cur.id }
+        val mode = playbackStore.model.value.playbackMode
+        val nextTrack = when (mode) {
+            PlaybackMode.REPEAT_ONE -> cur
+            PlaybackMode.SHUFFLE -> q.filter { it.id != cur.id }.randomOrNull() ?: cur
+            PlaybackMode.REPEAT_ALL -> q[(curIdx + 1) % q.size]
+            PlaybackMode.SEQUENTIAL -> q.getOrNull(curIdx + 1)
+        }
+        if (nextTrack != null) {
+            _activeTrack.value = nextTrack
+            loadLyricsForTrack(nextTrack)
+            if (fromCompletion) {
+                playbackStore.dispatch(PlaybackEvent.EndOfTrack(nextTrack.id, nextTrack.durationMs))
+            } else {
+                playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(nextTrack.id, nextTrack.durationMs))
+            }
+        } else if (fromCompletion) {
+            playbackStore.dispatch(PlaybackEvent.EndOfTrack(null, 0L))
+        }
+    }
+
+    private suspend fun prepareAndLoadTrack(
+        trackId: String,
+        requestSeq: Long,
+        dispatch: (PlaybackEvent) -> Unit
+    ) {
+        val track: TrackEntity = dao.getTrackById(trackId)
+            ?: _activeTrack.value?.takeIf { it.id == trackId }
+            ?: run {
+                dispatch(PlaybackEvent.PlaybackFailed("404_TRACK_NOT_FOUND", "Track tidak ditemukan."))
+                return
+            }
+
+        val cachedAsset = dao.getOfflineAsset(track.id)
+        var resolvedUri: String? = null
+        var updatedTrack: TrackEntity = track
+
+        if (cachedAsset != null && cachedAsset.status == OfflineStatus.CACHED_VERIFIED &&
+            File(cachedAsset.localCachePath).exists()
+        ) {
+            resolvedUri = Uri.fromFile(File(cachedAsset.localCachePath)).toString()
+            dao.upsertOfflineAsset(cachedAsset.copy(lastAccessedMs = System.currentTimeMillis()))
+        } else if (track.sourceType != SourceType.YT_MUSIC) {
+            resolvedUri = track.streamOrUri
+        } else {
+            val now = System.currentTimeMillis()
+            val canReuse = track.streamOrUri.startsWith("https://") &&
+                !track.streamOrUri.contains("music.youtube.com/watch") &&
+                (track.streamExpiresAtMs ?: 0L) > now + 60_000L
+
+            if (canReuse) {
+                resolvedUri = track.streamOrUri
+            } else {
+                val streamResult = runCatching {
+                    ytClient.resolveAudioStream(track.externalId, userPrefs.value.chartRegion)
+                }
+                val stream = streamResult.getOrNull()
+                if (stream == null) {
+                    val err = streamResult.exceptionOrNull()
+                    if (playbackRequestSeq.get() == requestSeq) {
+                        dispatch(
+                            PlaybackEvent.PlaybackFailed(
+                                "403_STREAM_RESOLVE",
+                                "Gagal mengambil stream YouTube Music: ${err?.message ?: "coba lagi"}"
+                            )
+                        )
+                    }
+                    return
+                }
+                resolvedUri = stream.streamUrl
+                updatedTrack = track.copy(
+                    codec = stream.codec,
+                    bitrateKbps = stream.bitrateKbps,
+                    sampleRateHz = stream.sampleRateHz,
+                    streamOrUri = stream.streamUrl,
+                    streamExpiresAtMs = stream.expiresAtMs
+                )
+                dao.upsertTracks(listOf(updatedTrack))
+            }
+        }
+
+        if (playbackRequestSeq.get() != requestSeq || resolvedUri.isNullOrBlank()) return
+
+        _activeTrack.value = updatedTrack
+        refreshSignalPath(updatedTrack)
+
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(updatedTrack.id)
+            .setUri(resolvedUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(updatedTrack.title)
+                    .setArtist(updatedTrack.artist)
+                    .setAlbumTitle(updatedTrack.album)
+                    .setArtworkUri(updatedTrack.artworkUri?.let { Uri.parse(it) })
+                    .build()
+            )
+            .build()
+
+        viewModelScope.launch(Dispatchers.Main) {
+            if (playbackRequestSeq.get() != requestSeq) return@launch
+            val ctrl = mediaController
+            if (ctrl == null) {
+                dispatch(PlaybackEvent.PlaybackFailed("MEDIA_CTRL_NULL", "Layanan audio belum siap."))
+                return@launch
+            }
+            ctrl.setMediaItem(mediaItem)
+            ctrl.prepare()
+            ctrl.playWhenReady = true
+        }
+    }
+
+    private fun startProgressPolling() {
+        if (progressJob?.isActive == true) return
+        progressJob = viewModelScope.launch(Dispatchers.Main) {
+            while (isActive) {
+                val ctrl = mediaController
+                val model = playbackStore.model.value
+                if (ctrl != null && model.state == PlaybackLifecycleState.PLAYING) {
+                    val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                    val dur = ctrl.duration.takeIf { it > 0L } ?: model.durationMs
+                    if (dur != model.durationMs && _activeTrack.value != null) {
+                        _activeTrack.value = _activeTrack.value?.copy(durationMs = dur)
+                    }
+                    playbackStore.dispatch(PlaybackEvent.ProgressTick(pos, dur))
+                } else if (model.state != PlaybackLifecycleState.PLAYING &&
+                    model.state != PlaybackLifecycleState.BUFFERING
+                ) {
+                    break
+                }
+                delay(100L)
+            }
+        }
+    }
+
+    private fun loadLyricsForTrack(track: TrackEntity) {
+        lyricJob?.cancel()
+        lyricJob = viewModelScope.launch {
+            _lyricsState.value = LyricsUiState(isLoading = true)
+            val cached = dao.getLyric(track.id)
+            if (cached != null) {
+                val parsed = runCatching { LrcParser.parse(cached.rawLrcContent) }
+                    .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                _lyricsState.value = LyricsUiState(
+                    isLoading = false,
+                    parsed = parsed,
+                    origin = cached.sourceOrigin,
+                    trackOffsetMs = cached.syncOffsetMs
+                )
+                if (parsed.tier == SyncTier.LINE || parsed.tier == SyncTier.WORD) {
+                    return@launch
+                }
+            }
+
+            // Try YouTube Music built-in lyrics first for YT_MUSIC, then LRCLIB fallback
+            val fromYt = if (track.sourceType == SourceType.YT_MUSIC) {
+                runCatching {
+                    ytClient.fetchYouTubeMusicLyrics(track.externalId, userPrefs.value.chartRegion)
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            val remote = if (fromYt != null && fromYt.syncTier == SyncTier.LINE) {
+                fromYt
+            } else {
+                lrclibClient.fetchLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs
+                ) ?: fromYt
+            }
+
+            if (remote != null) {
+                val parsed = runCatching { LrcParser.parse(remote.rawContent) }
+                    .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                dao.upsertLyric(
+                    LyricDocumentEntity(
+                        trackId = track.id,
+                        syncTier = parsed.tier,
+                        rawLrcContent = remote.rawContent,
+                        sourceOrigin = remote.origin,
+                        syncOffsetMs = 0,
+                        fetchedAtMs = System.currentTimeMillis()
+                    )
+                )
+                _lyricsState.value = LyricsUiState(
+                    isLoading = false,
+                    parsed = parsed,
+                    origin = remote.origin,
+                    trackOffsetMs = 0
+                )
+            } else {
+                _lyricsState.value = LyricsUiState(
+                    isLoading = false,
+                    parsed = ParsedLyrics(SyncTier.NONE, emptyList()),
+                    origin = null,
+                    errorMessage = "Lirik tidak tersedia untuk lagu ini."
+                )
+            }
+        }
+    }
+
+    fun adjustTrackLyricOffset(deltaMs: Int) {
+        val track = _activeTrack.value ?: return
+        val nextOffset = (_lyricsState.value.trackOffsetMs + deltaMs).coerceIn(-5000, 5000)
+        _lyricsState.value = _lyricsState.value.copy(trackOffsetMs = nextOffset)
+        viewModelScope.launch {
+            val existing = dao.getLyric(track.id) ?: return@launch
+            dao.upsertLyric(existing.copy(syncOffsetMs = nextOffset))
+        }
+    }
+
+    fun updateBluetoothOffset(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(0, 600)
+        _bluetoothOffsetMs.value = clamped
+        val route = routeMonitor.currentRoute.value
+        viewModelScope.launch {
+            dao.upsertBluetoothOffset(
+                BluetoothOffsetEntity(
+                    deviceKey = route.deviceKey,
+                    deviceName = route.displayName,
+                    latencyOffsetMs = clamped,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun resetBluetoothOffsets() {
+        _bluetoothOffsetMs.value = 0
+        viewModelScope.launch {
+            dao.clearBluetoothOffsets()
+            showBanner("Kalibrasi delay Bluetooth direset.")
+        }
+    }
+
+    fun refreshSignalPath(trackOverride: TrackEntity? = null) {
+        val t = trackOverride ?: _activeTrack.value
+        val prefs = userPrefs.value
+        val route = routeMonitor.currentRoute.value
+        val dspDesc = when {
+            prefs.dspBypass -> "Bypass (Direct AudioSink)"
+            prefs.vocalReductionLevel > 0 -> "Float32 EQ + ReplayGain + Mid-Side"
+            else -> "Float32 EQ (${audioProcessor.activeEncodingName})"
+        }
+        _signalPath.value = SignalPathUiState(
+            sourceCodec = t?.codec ?: "-",
+            sourceSampleRateHz = t?.sampleRateHz ?: 0,
+            sourceBitrateKbps = t?.bitrateKbps ?: 0,
+            dspStage = dspDesc,
+            outputHardware = route.displayName
+        )
+    }
+
+    // Preferences & EQ
+    fun setDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setDarkTheme(enabled) }
+    }
+
+    fun setEqBand(index: Int, tenthsDb: Int) {
+        viewModelScope.launch { prefsRepo.setEqBandTenthsDb(index, tenthsDb) }
+    }
+
+    fun resetEqBands() {
+        viewModelScope.launch { prefsRepo.resetEqBands() }
+    }
+
+    fun setLoudnessNorm(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setLoudnessNorm(enabled) }
+    }
+
+    fun setDspBypass(bypass: Boolean) {
+        viewModelScope.launch { prefsRepo.setDspBypass(bypass) }
+    }
+
+    fun setVocalReduction(percent: Int) {
+        viewModelScope.launch { prefsRepo.setVocalReductionPercent(percent) }
+    }
+
+    fun setCacheQuota(bytes: Long) {
+        viewModelScope.launch { prefsRepo.setCacheQuotaBytes(bytes) }
+    }
+
+    // Local MediaStore & SAF scanning
+    fun scanDeviceMediaStore() {
+        if (_localScanRunning.value) return
+        viewModelScope.launch {
+            _localScanRunning.value = true
+            runCatching { localScanner.scanMediaStore() }
+                .onSuccess { count -> showBanner("Ditemukan $count file audio lokal di perangkat.") }
+                .onFailure { showBanner("Gagal memindai audio lokal.") }
+            _localScanRunning.value = false
+        }
+    }
+
+    fun scanSafFolder(treeUri: Uri) {
+        if (_localScanRunning.value) return
+        viewModelScope.launch {
+            _localScanRunning.value = true
+            runCatching { localScanner.scanSafTree(treeUri) }
+                .onSuccess { count -> showBanner("Diimpor $count lagu dari folder SAF.") }
+                .onFailure { showBanner("Gagal membaca folder SAF.") }
+            _localScanRunning.value = false
+        }
+    }
+
+    // Offline cache & pinning
+    fun pinTrackOffline(track: TrackEntity) {
+        if (track.sourceType != SourceType.YT_MUSIC) {
+            showBanner("Lagu lokal sudah tersedia offline.")
+            return
+        }
+        viewModelScope.launch {
+            showBanner("Mengunduh \"${track.title}\" untuk offline...")
+            when (val res = offlineDownloads.downloadAndPinTrack(track, userPrefs.value.cacheQuotaBytes, isPinned = true)) {
+                is DownloadResult.Success -> showBanner("\"${track.title}\" tersimpan offline.")
+                is DownloadResult.Failure -> showBanner(res.message)
+            }
+        }
+    }
+
+    fun unpinOrDeleteOffline(trackId: String) {
+        viewModelScope.launch {
+            offlineDownloads.deleteCachedAsset(trackId)
+            showBanner("Cache offline dihapus.")
+        }
+    }
+
+    fun clearUnpinnedCache() {
+        viewModelScope.launch {
+            offlineDownloads.clearUnpinnedCache()
+            showBanner("Cache non-pinned dibersihkan.")
+        }
+    }
+
+    // Playlists
+    fun createPlaylist(rawName: String) {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty() || trimmed.length > 80) {
+            showBanner("Nama playlist wajib 1-80 karakter.")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val id = "pl:${UUID.randomUUID()}"
+        viewModelScope.launch {
+            dao.upsertPlaylist(
+                PlaylistEntity(
+                    id = id,
+                    name = trimmed,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+            )
+            showBanner("Playlist \"$trimmed\" dibuat.")
+        }
+    }
+
+    fun selectPlaylist(playlistId: String?) {
+        _selectedPlaylistId.value = playlistId
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: TrackEntity) {
+        viewModelScope.launch {
+            dao.upsertTracks(listOf(track))
+            val nextOrder = dao.getNextPlaylistSortOrder(playlistId)
+            dao.insertPlaylistTrack(
+                PlaylistTrackEntity(
+                    id = UUID.randomUUID().toString(),
+                    playlistId = playlistId,
+                    trackId = track.id,
+                    sortOrder = nextOrder,
+                    addedAtMs = System.currentTimeMillis()
+                )
+            )
+            showBanner("\"${track.title}\" ditambahkan ke playlist.")
+        }
+    }
+
+    fun movePlaylistEntry(rows: List<PlaylistTrackRow>, fromIdx: Int, toIdx: Int) {
+        if (fromIdx !in rows.indices || toIdx !in rows.indices || fromIdx == toIdx) return
+        val reordered = rows.toMutableList()
+        val moved = reordered.removeAt(fromIdx)
+        reordered.add(toIdx, moved)
+        viewModelScope.launch {
+            dao.reorderPlaylistAtomic(reordered.map { it.entryId })
+        }
+    }
+
+    fun removePlaylistEntry(entryId: String) {
+        viewModelScope.launch { dao.deletePlaylistTrack(entryId) }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            dao.deletePlaylist(playlistId)
+            if (_selectedPlaylistId.value == playlistId) {
+                _selectedPlaylistId.value = null
+            }
+            showBanner("Playlist dihapus. File asli tetap aman.")
+        }
+    }
+
+    // Studio Mixer (P1)
+    fun loadStudioDeck(isDeckA: Boolean, track: TrackEntity) {
+        viewModelScope.launch {
+            dao.upsertTracks(listOf(track))
+            studioEngine.loadTrackToDeck(isDeckA, track)
+        }
+    }
+
+    fun exportStudioMix(rawTitle: String) {
+        val validation = OfflineCacheManager.validateExportFilename(rawTitle)
+        if (validation is FilenameValidationResult.Invalid) {
+            _mixRenderError.value = "${validation.code}: ${validation.message}"
+            return
+        }
+        val cleanName = (validation as FilenameValidationResult.Valid).sanitizedName
+        _mixRenderError.value = null
+
+        val workRequest = OneTimeWorkRequestBuilder<MixRenderWorker>()
+            .setInputData(workDataOf(MixRenderWorker.KEY_EXPORT_FILENAME to cleanName))
+            .build()
+
+        val wm = WorkManager.getInstance(getApplication())
+        wm.enqueueUniqueWork("spofy_mix_render", ExistingWorkPolicy.KEEP, workRequest)
+        _mixRenderStatus.value = "Merender \"$cleanName.wav\" ke Music/Spofy..."
+
+        viewModelScope.launch {
+            wm.getWorkInfoByIdFlow(workRequest.id).collectLatest { info ->
+                if (info == null) return@collectLatest
+                when (info.state) {
+                    WorkInfo.State.SUCCEEDED -> {
+                        _mixRenderStatus.value = "Mix \"$cleanName.wav\" tersimpan di Music/Spofy/."
+                    }
+                    WorkInfo.State.FAILED -> {
+                        _mixRenderStatus.value = null
+                        _mixRenderError.value = info.outputData.getString(MixRenderWorker.KEY_ERROR)
+                            ?: "Render mix gagal."
+                    }
+                    WorkInfo.State.CANCELLED -> {
+                        _mixRenderStatus.value = null
+                    }
+                    WorkInfo.State.RUNNING -> {
+                        val pct = info.progress.getInt(MixRenderWorker.KEY_PROGRESS, 0)
+                        _mixRenderStatus.value = "Merender \"$cleanName.wav\" ($pct%)..."
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun clearMixMessages() {
+        _mixRenderError.value = null
+        _mixRenderStatus.value = null
+    }
+
+    fun showBanner(msg: String) {
+        _statusBanner.value = msg
+    }
+
+    fun dismissBanner() {
+        _statusBanner.value = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        progressJob?.cancel()
+        studioEngine.stopPlayback()
+        routeMonitor.release()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+    }
+}

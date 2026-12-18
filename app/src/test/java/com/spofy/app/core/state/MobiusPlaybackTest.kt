@@ -33,4 +33,19 @@ class MobiusPlaybackTest {
         assertEquals(PlaybackLifecycleState.ENDED, afterPause.model.state)
         assertTrue(afterPause.effects.isEmpty())
     }
+
+    @Test
+    fun `progress tick preserves position even when chart initial duration was zero`() {
+        val playingZeroDur = PlaybackSessionModel(
+            state = PlaybackLifecycleState.PLAYING,
+            activeTrackId = "ytm:test",
+            durationMs = 0L
+        )
+        val afterTick = PlaybackSessionUpdate.update(
+            playingZeroDur,
+            PlaybackEvent.ProgressTick(positionMs = 14_500L, durationMs = 212_000L)
+        )
+        assertEquals(14_500L, afterTick.model.positionMs)
+        assertEquals(212_000L, afterTick.model.durationMs)
+    }
 }

@@ -70,8 +70,9 @@ sealed interface PlaybackEvent {
     data object Pause : PlaybackEvent
     data object Resume : PlaybackEvent
     data class Seek(val targetMs: Long) : PlaybackEvent
-    data class ProgressTick(val positionMs: Long) : PlaybackEvent
+    data class ProgressTick(val positionMs: Long, val durationMs: Long = 0L) : PlaybackEvent
     data class EndOfTrack(val nextTrackId: String?, val nextDurationMs: Long) : PlaybackEvent
+    data class SetPlaybackMode(val mode: PlaybackMode) : PlaybackEvent
 }
 
 sealed interface PlaybackEffect {
@@ -170,7 +171,13 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
 
         is PlaybackEvent.ProgressTick -> {
             if (model.state == PlaybackLifecycleState.PLAYING) {
-                Next(model.copy(positionMs = event.positionMs.coerceIn(0L, model.durationMs.coerceAtLeast(0L))))
+                val nextDuration = maxOf(model.durationMs, event.durationMs)
+                val clampedPos = if (nextDuration > 0L) {
+                    event.positionMs.coerceIn(0L, nextDuration)
+                } else {
+                    event.positionMs.coerceAtLeast(0L)
+                }
+                Next(model.copy(positionMs = clampedPos, durationMs = nextDuration))
             } else {
                 Next(model)
             }
@@ -202,5 +209,7 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
                 }
             }
         }
+
+        is PlaybackEvent.SetPlaybackMode -> Next(model.copy(playbackMode = event.mode))
     }
 }

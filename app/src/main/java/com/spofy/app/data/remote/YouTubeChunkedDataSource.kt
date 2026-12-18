@@ -1,0 +1,468 @@
+package com.spofy.app.data.remote
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.math.min
+
+/**
+ * YouTube CDN (`googlevideo.com`) with `c=VISIONOS` rejects open-ended downloads and out-of-order
+ * forward Range jumps with HTTP 403, while continuous sequential chunk reads succeed to EOF.
+ *
+ * - For downloads/Studio: [YouTubeChunkedDownloader] streams sequentially with adaptive chunk size.
+ * - For Media3 playback: [YouTubeChunkedDataSource] reads via [RollingGoogleVideoBuffer], which
+ *   downloads strictly sequentially `0 -> EOF` in a background worker into a small LRU temp cache
+ *   so ExoPlayer's pause/resume, load-control re-opens, and random seeks never trigger forward-jump 403s.
+ */
+object YouTubeChunkedDownloader {
+    const val CHUNK_SIZE_BYTES = 262_144L // 256 KiB
+    val ADAPTIVE_CHUNK_SIZES = longArrayOf(262_144L, 131_072L, 65_536L)
+
+    fun isGoogleVideoUri(uriString: String): Boolean {
+        val host = runCatching { Uri.parse(uriString).host?.lowercase() }.getOrNull().orEmpty()
+        return host.endsWith("googlevideo.com")
+    }
+
+    fun parseClenParam(uriString: String): Long? = runCatching {
+        Uri.parse(uriString).getQueryParameter("clen")?.toLongOrNull()?.takeIf { it > 0L }
+    }.getOrNull()
+
+    fun parseContentRangeTotal(contentRange: String?): Long? {
+        if (contentRange.isNullOrBlank()) return null
+        val slashIdx = contentRange.lastIndexOf('/')
+        if (slashIdx < 0 || slashIdx >= contentRange.lastIndex) return null
+        return contentRange.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    fun fetchAdaptiveChunk(
+        okHttpClient: OkHttpClient,
+        url: String,
+        offset: Long,
+        totalBytesKnown: Long?
+    ): Pair<ByteArray, Long?> {
+        var lastCode = 0
+        for (chunkSize in ADAPTIVE_CHUNK_SIZES) {
+            val endInclusive = if (totalBytesKnown != null) {
+                min(offset + chunkSize - 1L, totalBytesKnown - 1L)
+            } else {
+                offset + chunkSize - 1L
+            }
+            val req = Request.Builder()
+                .url(url)
+                .header("Range", "bytes=$offset-$endInclusive")
+                .build()
+
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 206) {
+                    val learnedTotal = totalBytesKnown ?: parseContentRangeTotal(resp.header("Content-Range"))
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    Log.i(
+                        "SpofyStream",
+                        "OK off=$offset req=$chunkSize got=${bytes.size} code=${resp.code} proto=${resp.protocol} total=$learnedTotal"
+                    )
+                    return bytes to learnedTotal
+                }
+                lastCode = resp.code
+                Log.w("SpofyStream", "FAIL off=$offset req=$chunkSize code=${resp.code} proto=${resp.protocol}")
+                if (resp.code != 403) {
+                    throw IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                }
+            }
+        }
+        throw IOException("GoogleVideo chunk HTTP $lastCode at $offset")
+    }
+
+    fun tryCopyCachedBuffer(url: String, outFile: File): Boolean {
+        return RollingStreamManager.tryCopyCompletedBuffer(url, outFile)
+    }
+
+    fun downloadToFile(okHttpClient: OkHttpClient, url: String, outFile: File) {
+        val knownTotal = parseClenParam(url)
+        val isGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+
+        if (!isGoogleVideo) {
+            val req = Request.Builder().url(url).build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val stream = resp.body?.byteStream() ?: error("Empty response body")
+                FileOutputStream(outFile).use { out -> stream.copyTo(out, 32 * 1024) }
+            }
+            return
+        }
+
+        var offset = 0L
+        var totalBytes = knownTotal
+        FileOutputStream(outFile).use { out ->
+            while (totalBytes == null || offset < totalBytes) {
+                val (bytes, learnedTotal) = fetchAdaptiveChunk(okHttpClient, url, offset, totalBytes)
+                if (totalBytes == null && learnedTotal != null) {
+                    totalBytes = learnedTotal
+                }
+                if (bytes.isEmpty()) {
+                    if (totalBytes == null) break
+                    throw EOFException("Unexpected empty chunk at offset $offset")
+                }
+                out.write(bytes)
+                offset += bytes.size.toLong()
+                if (totalBytes == null && bytes.size.toLong() < CHUNK_SIZE_BYTES) {
+                    break
+                }
+            }
+        }
+    }
+}
+
+private class RollingStreamSession(
+    val key: String,
+    private val url: String,
+    val file: File,
+    private val okHttpClient: OkHttpClient
+) {
+    private val lock = Object()
+
+    @Volatile
+    var totalLength: Long? = YouTubeChunkedDownloader.parseClenParam(url)
+        private set
+
+    @Volatile
+    var downloadedBytes: Long = 0L
+        private set
+
+    @Volatile
+    var completed: Boolean = false
+        private set
+
+    @Volatile
+    var cancelled: Boolean = false
+        private set
+
+    @Volatile
+    var failure: IOException? = null
+        private set
+
+    @Volatile
+    var failedAtMs: Long = 0L
+        private set
+
+    @Volatile
+    private var started: Boolean = false
+
+    fun ensureStarted() {
+        synchronized(lock) {
+            if (started) return
+            started = true
+        }
+        executor.submit { runSequentialDownload() }
+    }
+
+    private fun runSequentialDownload() {
+        var raf: RandomAccessFile? = null
+        try {
+            file.parentFile?.mkdirs()
+            raf = RandomAccessFile(file, "rw")
+            raf.setLength(0L)
+            var offset = 0L
+
+            while (!cancelled) {
+                val knownTotal = totalLength
+                if (knownTotal != null && offset >= knownTotal) {
+                    synchronized(lock) {
+                        completed = true
+                        lock.notifyAll()
+                    }
+                    break
+                }
+
+                val (bytes, learnedTotal) = YouTubeChunkedDownloader.fetchAdaptiveChunk(
+                    okHttpClient = okHttpClient,
+                    url = url,
+                    offset = offset,
+                    totalBytesKnown = totalLength
+                )
+                if (bytes.isEmpty()) {
+                    synchronized(lock) {
+                        if (totalLength == null && learnedTotal != null) {
+                            totalLength = learnedTotal
+                        } else if (totalLength == null) {
+                            totalLength = offset
+                        }
+                        completed = true
+                        lock.notifyAll()
+                    }
+                    break
+                }
+
+                raf.write(bytes)
+                offset += bytes.size.toLong()
+
+                synchronized(lock) {
+                    if (totalLength == null && learnedTotal != null) {
+                        totalLength = learnedTotal
+                    }
+                    downloadedBytes = offset
+                    val tot = totalLength
+                    if (tot != null && offset >= tot) {
+                        completed = true
+                    }
+                    lock.notifyAll()
+                }
+
+                if (completed) break
+            }
+        } catch (t: Throwable) {
+            synchronized(lock) {
+                if (!cancelled) {
+                    failure = (t as? IOException) ?: IOException(t.message ?: "Stream error", t)
+                    failedAtMs = System.currentTimeMillis()
+                }
+                lock.notifyAll()
+            }
+        } finally {
+            runCatching { raf?.close() }
+        }
+    }
+
+    fun awaitOffsetAvailable(targetOffset: Long, readerClosed: () -> Boolean) {
+        synchronized(lock) {
+            while (!cancelled && !readerClosed()) {
+                val err = failure
+                if (downloadedBytes > targetOffset) return
+                if (completed) return
+                if (err != null) throw err
+                lock.wait(250L)
+            }
+        }
+    }
+
+    fun snapshotState(): Triple<Long, Long?, Boolean> = synchronized(lock) {
+        Triple(downloadedBytes, totalLength, completed)
+    }
+
+    fun cancelAndDelete() {
+        cancelled = true
+        synchronized(lock) { lock.notifyAll() }
+        runCatching { file.delete() }
+    }
+
+    private companion object {
+        val executor = Executors.newCachedThreadPool()
+    }
+}
+
+private object RollingStreamManager {
+    private const val MAX_SESSIONS = 3
+    private val sessions = ConcurrentHashMap<String, RollingStreamSession>()
+    private val lruOrder = ArrayDeque<String>()
+
+    fun tryCopyCompletedBuffer(url: String, destFile: File): Boolean {
+        val key = sha256Hex(url)
+        val existing = sessions[key] ?: return false
+        val (_, totalLen, completed) = existing.snapshotState()
+        if (!completed || existing.cancelled || existing.failure != null || !existing.file.exists()) {
+            return false
+        }
+        val actualLen = existing.file.length()
+        if (actualLen <= 0L || (totalLen != null && actualLen < totalLen)) {
+            return false
+        }
+        return runCatching {
+            existing.file.copyTo(destFile, overwrite = true)
+            destFile.length() == actualLen
+        }.getOrDefault(false)
+    }
+
+    fun acquire(context: Context, url: String, okHttpClient: OkHttpClient): RollingStreamSession {
+        val key = sha256Hex(url)
+        val cacheDir = File(context.cacheDir, "yt_stream_buf").apply { mkdirs() }
+
+        synchronized(lruOrder) {
+            val existing = sessions[key]
+            if (existing != null && !existing.cancelled && existing.file.exists()) {
+                val activeFailure = existing.failure
+                val recentlyFailed = activeFailure != null &&
+                    (System.currentTimeMillis() - existing.failedAtMs) < 15_000L
+                if (activeFailure == null || recentlyFailed) {
+                    lruOrder.remove(key)
+                    lruOrder.addLast(key)
+                    if (activeFailure == null) existing.ensureStarted()
+                    return existing
+                }
+            }
+            existing?.cancelAndDelete()
+
+            while (lruOrder.size >= MAX_SESSIONS) {
+                val oldestKey = lruOrder.removeFirst()
+                sessions.remove(oldestKey)?.cancelAndDelete()
+            }
+
+            val file = File(cacheDir, "$key.buf")
+            val created = RollingStreamSession(key, url, file, okHttpClient)
+            sessions[key] = created
+            lruOrder.addLast(key)
+            created.ensureStarted()
+            return created
+        }
+    }
+
+    private fun sha256Hex(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+}
+
+@OptIn(UnstableApi::class)
+class YouTubeChunkedDataSourceFactory(
+    private val context: Context,
+    private val okHttpClient: OkHttpClient
+) : DataSource.Factory {
+    private val defaultFactory = DefaultDataSource.Factory(context)
+
+    override fun createDataSource(): DataSource {
+        return YouTubeChunkedDataSource(
+            context = context.applicationContext,
+            okHttpClient = okHttpClient,
+            delegate = defaultFactory.createDataSource()
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class YouTubeChunkedDataSource(
+    private val context: Context,
+    private val okHttpClient: OkHttpClient,
+    private val delegate: DataSource
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    private var activeDelegate: DataSource? = null
+    private var session: RollingStreamSession? = null
+    private var raf: RandomAccessFile? = null
+    private var currentUri: Uri? = null
+    private var opened = false
+
+    @Volatile
+    private var closed = false
+
+    private var readPosition = 0L
+    private var bytesRemaining = C.LENGTH_UNSET.toLong()
+
+    override fun open(dataSpec: DataSpec): Long {
+        val uri = dataSpec.uri
+        val host = uri.host?.lowercase().orEmpty()
+        val isRemoteGoogleVideo = (uri.scheme == "https" || uri.scheme == "http") &&
+            host.endsWith("googlevideo.com")
+
+        if (!isRemoteGoogleVideo) {
+            activeDelegate = delegate
+            opened = true
+            return delegate.open(dataSpec)
+        }
+
+        closed = false
+        activeDelegate = null
+        currentUri = uri
+        readPosition = dataSpec.position.coerceAtLeast(0L)
+
+        transferInitializing(dataSpec)
+        val activeSession = RollingStreamManager.acquire(context, uri.toString(), okHttpClient)
+        session = activeSession
+
+        activeSession.awaitOffsetAvailable(readPosition) { closed }
+        if (closed) {
+            throw IOException("DataSource closed while opening stream")
+        }
+
+        raf = RandomAccessFile(activeSession.file, "r")
+        raf?.seek(readPosition)
+        opened = true
+        transferStarted(dataSpec)
+
+        val (_, totalLen, _) = activeSession.snapshotState()
+        bytesRemaining = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
+            totalLen != null -> (totalLen - readPosition).coerceAtLeast(0L)
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        return bytesRemaining
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val dlg = activeDelegate
+        if (dlg != null) {
+            return dlg.read(buffer, offset, length)
+        }
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+
+        val activeSession = session ?: return C.RESULT_END_OF_INPUT
+        val reader = raf ?: return C.RESULT_END_OF_INPUT
+
+        activeSession.awaitOffsetAvailable(readPosition) { closed }
+        if (closed) return C.RESULT_END_OF_INPUT
+
+        val (availBytes, _, isDone) = activeSession.snapshotState()
+        val unread = availBytes - readPosition
+        if (unread <= 0L) {
+            if (isDone) return C.RESULT_END_OF_INPUT
+            val err = activeSession.failure
+            if (err != null) throw err
+            return C.RESULT_END_OF_INPUT
+        }
+
+        val maxWanted = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+            min(length.toLong(), unread).toInt()
+        } else {
+            min(min(length.toLong(), unread), bytesRemaining).toInt()
+        }
+        if (maxWanted <= 0) return C.RESULT_END_OF_INPUT
+
+        val bytesRead = reader.read(buffer, offset, maxWanted)
+        if (bytesRead <= 0) return C.RESULT_END_OF_INPUT
+
+        readPosition += bytesRead
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining -= bytesRead.toLong()
+        }
+        bytesTransferred(bytesRead)
+        return bytesRead
+    }
+
+    override fun getUri(): Uri? = activeDelegate?.uri ?: currentUri
+
+    override fun close() {
+        closed = true
+        val dlg = activeDelegate
+        if (dlg != null) {
+            activeDelegate = null
+            if (opened) {
+                opened = false
+                dlg.close()
+            }
+            return
+        }
+        runCatching { raf?.close() }
+        raf = null
+        session = null
+        currentUri = null
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
+    }
+}

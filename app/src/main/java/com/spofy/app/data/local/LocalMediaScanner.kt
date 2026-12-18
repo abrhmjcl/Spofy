@@ -1,0 +1,243 @@
+package com.spofy.app.data.local
+
+import android.content.ContentUris
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.SpofyDao
+import com.spofy.app.data.db.TrackEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+
+class LocalMediaScanner(
+    private val context: Context,
+    private val dao: SpofyDao
+) {
+    suspend fun scanMediaStore(): Int = withContext(Dispatchers.IO) {
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.ALBUM_ID
+        )
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val batch = mutableListOf<TrackEntity>()
+        var total = 0
+        val now = System.currentTimeMillis()
+
+        context.contentResolver.query(
+            collection,
+            projection,
+            selection,
+            null,
+            "${MediaStore.Audio.Media.TITLE} ASC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val uri = ContentUris.withAppendedId(collection, id)
+                val durationMs = cursor.getLong(durCol).coerceAtLeast(0L)
+                if (durationMs < 3_000L) continue
+
+                val mime = cursor.getString(mimeCol).orEmpty()
+                val probe = probeAudioFormat(uri, mime)
+                val albumId = cursor.getLong(albumIdCol)
+                val artworkUri = if (albumId > 0L) {
+                    "content://media/external/audio/albumart/$albumId"
+                } else {
+                    null
+                }
+                val externalId = sha256Short(uri.toString())
+
+                batch.add(
+                    TrackEntity(
+                        id = "local:$externalId",
+                        sourceType = SourceType.LOCAL_SAF,
+                        externalId = externalId,
+                        title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Unknown Title",
+                        artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" }
+                            ?: "Unknown Artist",
+                        album = cursor.getString(albumCol).orEmpty(),
+                        durationMs = durationMs,
+                        codec = probe.codec,
+                        sampleRateHz = probe.sampleRateHz,
+                        bitDepth = probe.bitDepth,
+                        bitrateKbps = probe.bitrateKbps,
+                        isLossless = probe.isLossless,
+                        streamOrUri = uri.toString(),
+                        artworkUri = artworkUri,
+                        updatedAtMs = now
+                    )
+                )
+                total++
+                if (batch.size >= 50) {
+                    dao.upsertTracks(batch.toList())
+                    batch.clear()
+                }
+            }
+        }
+        if (batch.isNotEmpty()) {
+            dao.upsertTracks(batch.toList())
+        }
+        total
+    }
+
+    suspend fun scanSafTree(treeUri: Uri): Int = withContext(Dispatchers.IO) {
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext 0
+        val batch = mutableListOf<TrackEntity>()
+        var total = 0
+        val now = System.currentTimeMillis()
+
+        fun walk(dir: DocumentFile) {
+            for (file in dir.listFiles()) {
+                if (file.isDirectory) {
+                    walk(file)
+                } else if (file.isFile && isSupportedAudio(file.name.orEmpty(), file.type.orEmpty())) {
+                    val uri = file.uri
+                    val meta = extractSafMetadata(uri, file.name.orEmpty(), file.type.orEmpty(), now)
+                    if (meta != null) {
+                        batch.add(meta)
+                        total++
+                        if (batch.size >= 50) {
+                            kotlinx.coroutines.runBlocking { dao.upsertTracks(batch.toList()) }
+                            batch.clear()
+                        }
+                    }
+                }
+            }
+        }
+
+        walk(root)
+        if (batch.isNotEmpty()) {
+            dao.upsertTracks(batch.toList())
+        }
+        total
+    }
+
+    private fun extractSafMetadata(
+        uri: Uri,
+        fileName: String,
+        mime: String,
+        nowMs: Long
+    ): TrackEntity? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() }
+                ?: fileName.substringBeforeLast('.')
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val probe = probeAudioFormat(uri, mime)
+            val extId = sha256Short(uri.toString())
+            TrackEntity(
+                id = "local:$extId",
+                sourceType = SourceType.LOCAL_SAF,
+                externalId = extId,
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = durMs,
+                codec = probe.codec,
+                sampleRateHz = probe.sampleRateHz,
+                bitDepth = probe.bitDepth,
+                bitrateKbps = probe.bitrateKbps,
+                isLossless = probe.isLossless,
+                streamOrUri = uri.toString(),
+                updatedAtMs = nowMs
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private data class AudioProbe(
+        val codec: String,
+        val sampleRateHz: Int,
+        val bitDepth: Int,
+        val bitrateKbps: Int,
+        val isLossless: Boolean
+    )
+
+    private fun probeAudioFormat(uri: Uri, fallbackMime: String): AudioProbe {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    val sr = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    } else {
+                        44_100
+                    }
+                    val bps = if (fmt.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                        fmt.getInteger(MediaFormat.KEY_BIT_RATE) / 1000
+                    } else {
+                        320
+                    }
+                    val codec = mimeToCodec(mime)
+                    val lossless = codec in setOf("FLAC", "WAV", "ALAC")
+                    return AudioProbe(codec, sr, if (lossless) 24 else 16, bps, lossless)
+                }
+            }
+            fallbackProbe(fallbackMime)
+        } catch (_: Throwable) {
+            fallbackProbe(fallbackMime)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun fallbackProbe(mime: String): AudioProbe {
+        val codec = mimeToCodec(mime)
+        val lossless = codec in setOf("FLAC", "WAV", "ALAC")
+        return AudioProbe(codec, 44_100, 16, if (lossless) 900 else 320, lossless)
+    }
+
+    private fun mimeToCodec(mime: String): String = when {
+        mime.contains("flac", ignoreCase = true) -> "FLAC"
+        mime.contains("alac", ignoreCase = true) -> "ALAC"
+        mime.contains("raw", ignoreCase = true) || mime.contains("wav", ignoreCase = true) -> "WAV"
+        mime.contains("opus", ignoreCase = true) -> "OPUS"
+        mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "AAC"
+        mime.contains("mpeg", ignoreCase = true) || mime.contains("mp3", ignoreCase = true) -> "MP3"
+        mime.contains("vorbis", ignoreCase = true) -> "OGG"
+        else -> "AUDIO"
+    }
+
+    private fun isSupportedAudio(name: String, mime: String): Boolean {
+        if (mime.startsWith("audio/")) return true
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("mp3", "m4a", "aac", "opus", "ogg", "flac", "wav")
+    }
+
+    private fun sha256Short(input: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(24)
+}

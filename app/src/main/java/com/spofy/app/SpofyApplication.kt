@@ -1,0 +1,62 @@
+package com.spofy.app
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import com.spofy.app.audio.dsp.SpofyAudioProcessor
+import com.spofy.app.audio.service.AudioDeviceRouteMonitor
+import com.spofy.app.audio.studio.DualDeckStudioEngine
+import com.spofy.app.data.cache.OfflineDownloadManager
+import com.spofy.app.data.db.SpofyDatabase
+import com.spofy.app.data.local.LocalMediaScanner
+import com.spofy.app.data.preferences.PreferencesRepository
+import com.spofy.app.data.remote.LrclibClient
+import com.spofy.app.data.remote.YouTubeMusicClient
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+class SpofyContainer(context: Context) {
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    val database: SpofyDatabase = Room.databaseBuilder(
+        context.applicationContext,
+        SpofyDatabase::class.java,
+        "spofy.db"
+    )
+        .fallbackToDestructiveMigration()
+        .build()
+
+    val dao = database.dao()
+    val preferences = PreferencesRepository(context.applicationContext)
+    val ytMusicClient = YouTubeMusicClient(okHttpClient)
+    val lrclibClient = LrclibClient(okHttpClient)
+    val localScanner = LocalMediaScanner(context.applicationContext, dao)
+    val offlineDownloads = OfflineDownloadManager(
+        context.applicationContext,
+        okHttpClient,
+        dao,
+        ytMusicClient
+    )
+    val audioProcessor = SpofyAudioProcessor()
+    val routeMonitor = AudioDeviceRouteMonitor(context.applicationContext)
+    val studioEngine = DualDeckStudioEngine(
+        context.applicationContext,
+        dao,
+        okHttpClient,
+        ytMusicClient
+    )
+}
+
+class SpofyApplication : Application() {
+    lateinit var container: SpofyContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = SpofyContainer(this)
+    }
+}
