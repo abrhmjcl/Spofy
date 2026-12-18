@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <jni.h>
 
-namespace loomplay {
+namespace spofy {
 
 constexpr float kPiOver2 = 1.5707963267948966f;
 // -0.3 dBFS ceiling: 10^(-0.3/20) ~= 0.9660508
@@ -91,4 +91,4 @@ void renderDualDeckBlock(
     }
 }
 
-}  // namespace loomplay
+}  // namespace spofy

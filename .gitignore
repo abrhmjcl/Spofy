@@ -1,0 +1,21 @@
+# Gradle & Build outputs
+.gradle/
+build/
+*/build/
+app/build/
+.cxx/
+captures/
+
+# Local SDK / IDE configuration
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing & Secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+key.properties
+google-services.json

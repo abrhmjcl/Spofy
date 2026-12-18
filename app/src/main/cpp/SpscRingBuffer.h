@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace loomplay {
+namespace spofy {
 
 /**
  * Lock-free Single-Producer Single-Consumer (SPSC) ring buffer for Float32 PCM.
@@ -50,4 +50,4 @@ private:
     std::atomic<size_t> tail_{0};
 };
 
-}  // namespace loomplay
+}  // namespace spofy

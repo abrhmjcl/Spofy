@@ -1,102 +1,104 @@
 # Spofy
 
-**Spofy** is a zero-server-cost (`Rp 0`), ad-free native Android lossless music player, real-time Dual-Deck Audio Mixer, and GPU-synchronized Karaoke Lyrics companion. All audio decoding, Float32 DSP mixing, beat/cuepoint analysis, loudness normalization, and UI motion run 100% on-device.
+**Spofy** is a personal, ad-free, zero-server-cost (`Rp 0`) Android music player, GPU-synchronized karaoke lyrics companion, and Dual-Deck audio mixer designed for private sideload distribution (not published to Google Play Store). It pairs a real artist and studio track catalog from YouTube Music (via InnerTube / `NewPipeExtractor`) with your local device audio library (`MediaStore` / SAF) under a Material 3 Jetpack Compose interface inspired by Apple Liquid Glass.
+
+For the full 14-section functional, data, DSP, and UI/UX specification, see [PRD.md](PRD.md).
 
 ---
 
-## Core Philosophy & Operational Guarantees
+## Core Philosophy & Operational Scope
 
-- **Zero Server Cost (`Rp 0`):** No developer-hosted proxy servers, paid APIs, or subscription paywalls. Online catalogs come from free legal/Creative Commons APIs, while personal cloud libraries stream directly from the user's own Google Drive (`drive.readonly`) or local storage via Android Storage Access Framework (SAF).
-- **100% Free Feature Parity:** Unlimited skips, background playback (`MediaSessionService`), gapless playback, lossless FLAC/WAV/ALAC support, 5-band EQ, Dual-Deck Mixer, Automix, synced karaoke lyrics, and offline pinning are all unlocked without ads or tiers.
-- **Truthful Signal Path:** Codec badges (`FLAC 24-bit/96 kHz` vs `MP3 320 kbps`) reflect the actual verified stream and hardware output (`USB-C DAC`, `Bluetooth LDAC/AAC/aptX`, or device speaker) without misleading labels or hidden upsampling claims.
-- **Non-Destructive Library Safety:** Deleting playlists, mix projects, or offline cache entries never modifies or deletes original audio files on local storage (SAF) or Google Drive.
-
----
-
-## Key Features & Functions
-
-### 1. Discovery, Charts & Unified Search
-- **Multi-Source Top Songs (`01..50`):** Browse ranked charts across Audius Trending, Jamendo Popular (FLAC/MP3), Internet Archive Lossless, and on-device **Personal Top Songs** (counted locally when a track is played for `>= min(30s, 50% of duration)`).
-- **Unified Search:** Single debounced search bar (`320 ms`, `flatMapLatest`) querying both local Room indexes (`< 50 ms`) and online sources simultaneously, with SQL `LIKE` wildcard escaping (`%`, `_`, `\`), source filters, and a **Lossless Only** toggle.
-- **6-Hour Offline Chart Cache:** Automatically falls back to cached charts when offline without clearing the active playback queue.
-
-### 2. Lossless Playback Engine & Audio Quality Inspector
-- **Gapless Background Playback:** `MediaSessionService` (`foregroundServiceType="mediaPlayback"`) with lockscreen controls, `AudioFocus` ducking/pause handling, and `ACTION_AUDIO_BECOMING_NOISY` protection when headphones disconnect.
-- **512 KB HTTP Range Streaming:** Fetches remote FLAC/audio streams in `512 KB` byte-range chunks (`Range: bytes=start-end`) with adaptive pre-buffering and `moov` atom tail-seek support.
-- **Signal Path Inspector:** Real-time 3-stage diagnostic sheet showing `Source File/Stream` -> `DSP Stage (Bypass / EQ / Mixer Float32)` -> `Output Hardware (AudioDeviceInfo)`.
-- **5-Band Parametric/Graphic EQ & Loudness Normalization:** Biquad Float32 filters (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`, clamped `-12.0..+12.0 dB` with `15 ms` coefficient smoothing) and `-14.0 LUFS` ReplayGain normalization (`-1.0 dBTP` headroom guard), plus a bit-transparent **Bypass** mode.
-
-### 3. Real-Time Dual-Deck Audio Mixer & Automix Studio
-- **Dual-Deck Float32 Mixing (Deck A + Deck B):** Load any combination of local SAF, Google Drive, or online tracks into Deck A and Deck B and blend them into a single unified output stream.
-- **Crossfader Curves:**
-  - `EQUAL_POWER`: Constant-energy transition where $\text{gain}_A = \cos(p \cdot \frac{\pi}{2})$ and $\text{gain}_B = \sin(p \cdot \frac{\pi}{2})$, ensuring $\text{gain}_A^2 + \text{gain}_B^2 = 1.0$.
-  - `EQ_BASS_SWAP`: Swaps low-shelf bass (`0 dB <-> -24 dB`) smoothly across `p = 0.35..0.65` to prevent low-end phase mud.
-  - `LINEAR` and `HARD_CUT`.
-- **On-Device Cuepoint & Beat-Grid Analyzer:** Downmixes audio to `22,050 Hz` mono to estimate BPM (`bpm_tenths`), intro cue-in, and outro cue-out points on-device.
-- **BPM Sync & Pitch-Preserving Time-Stretch:** Bounded `0.75x..1.35x` (manual) and `0.85x..1.18x` (Automix) to avoid audio artifacts.
-- **Playlist Automix Mode:** Automatically blends track outros into intros (`4..24 s`, capped at `<= 25%` of the shortest track duration).
-- **Master Bus Safety Limiter:** Look-ahead soft limiter (`5 ms` attack, `100 ms` release) locking output peaks at `<= -0.3 dBFS` (`|y[n]| <= 0.966` in `Float32`) for zero digital clipping.
-- **Offline Mix Render & Export:** Deterministic WorkManager bounce to `FLAC_16` (default), `FLAC_24`, `WAV_PCM`, or `OPUS_256` saved to `Music/Spofy/` via `MediaStore`, with `>= 2.5x` storage pre-check and path-traversal filename validation (`422_INVALID_FILENAME`).
-
-### 4. GPU-Synchronized Karaoke Lyrics & Vocal Reduction
-- **3-Tier Lyric Hierarchy:** Automatically resolves **Word-Synced (`.elrc`)** -> **Line-Synced (`.lrc`)** -> **Plain Text** from embedded tags, local `.lrc` sidecar files (`<= 512 KB`, `<= 2000` lines), or LRCLIB, with Room DB caching.
-- **Zero-Relayout GPU Word Sweep:** Uses Compose `withFrameNanos` synced to device `AudioTimestamp` (`<= 30 ms` drift at `60/120 Hz`) and `drawWithContent` / `Canvas` GPU clip rects, plus tap-to-seek on any line.
-- **Per-Track Sync Calibration:** Adjust timing offset in `+/-100 ms` steps (`-5000..+5000 ms`) persisted per track.
-- **Mid-Side Center-Channel Vocal Attenuation:** Separates stereo `Mid = (L + R) * 0.5` and `Side = (L - R) * 0.5`, attenuating lead vocal frequencies (`250–4000 Hz`) in the `Mid` channel while preserving sub-bass (`< 200 Hz`) and stereo instruments (`Side`). Automatically disabled on Mono tracks.
-
-### 5. Library Management & 2-Level Offline Cache
-- **Local SAF & Google Drive Import:** Persistent URI directory scanning (`ACTION_OPEN_DOCUMENT_TREE`) in 50-track Room transactions and read-only Google Drive (`drive.readonly`) indexing with OAuth tokens secured in Android Keystore.
-- **Playlists & Accessible Queue Reordering:** Atomic `@Transaction` queue reordering via `48x48 dp` drag handles or keyboard/TalkBack Up/Down actions, with explicit destructive confirmation modals.
-- **2-Level Hex Offline Cache & LRU Quota:** Stores verified `.part` downloads in `<cache_dir>/<2_hex>/<rest_hex>` with FFmpeg/MediaExtractor header verification, selectable cache limits (`512 MB` to `10 GB`), `>= 1.2x` disk headroom checks, and automatic LRU eviction of unpinned tracks (`is_pinned = 0`).
+- **Personal Sideload APK (`Rp 0` Server Cost):** Built for private installation on personal Android devices (`minSdk = 26`, `targetSdk = 35`) with zero developer-hosted proxy servers, paid API keys, or subscription tiers.
+- **Real Artist & Studio Catalog (No Random Remix Clutter):** Online discovery and search query YouTube Music with music-scoped filters (`Songs`, `Albums`, `Artists`, `Charts`) so official label Art Tracks appear by default instead of uncurated user remixes or video uploads (with an explicit opt-in filter if you want videos/covers).
+- **Truthful Signal Path:** Codec and output indicators display the actual verified format (`OPUS ~160 kbps`, `AAC 128/256 kbps` from YouTube Music, or `FLAC` / `WAV` / `MP3` from local storage) alongside the active output hardware (`Speaker`, `USB-C DAC`, or `Bluetooth A2DP`).
+- **Non-Destructive Local Library:** Managing playlists, offline cache entries, or mix projects never modifies or deletes original audio files stored in local folders.
 
 ---
 
-## Architecture & Technical Specifications
+## Key Features & Architecture
 
-### System Topology
-```
-[Audius / Jamendo / Archive / LRCLIB / Google Drive / SAF]
-                         |
-         512 KB HTTP Range / DocumentFile
-                         v
-       [FFmpeg LGPL + Cuepoint 22.05 kHz Analyzer]
-                         |
-         Lock-Free SPSC Ring Buffers (Float32)
-                         v
-[C++ Oboe Audio Bus: Time-Stretch -> Crossfade/EQ -> Mid-Side -> Soft Limiter <= -0.3 dBFS]
-                         |
-        AudioTimestamp (<= 30ms) + MediaSessionService
-                         v
-[Mobius MVI StateFlow Loop -> Jetpack Compose 16-Token UI (60/120 Hz GPU)]
-```
+### 1. Discovery, Charts & Unified Search (`P0`)
+- **YouTube Music Home, Charts & Artist Pages:** Browse regional charts (`ID`, `US`, `GLOBAL`), official albums, artist discographies, and on-device **Personal Top Songs** (counted when listened for `>= min(30s, 50% of duration)`).
+- **Unified Debounced Search (`320 ms`):** Queries local Room SQLite (`< 50 ms`, with SQL `LIKE` wildcard escaping for `%`, `_`, `\`) and YouTube Music concurrently using `flatMapLatest`, separated by clear source tags (`YT MUSIC`, `LOKAL`, `OFFLINE CACHED`).
+- **6-Hour Chart Snapshot Cache:** Falls back to cached charts when offline without clearing the active playback queue.
 
-### State Management (Unidirectional MVI Loop)
-Spofy models `PlaybackSession`, `MixRenderJob`, `OfflineCacheEntry`, and `LyricSyncState` as pure `(Model, Event) -> (NextModel, Set<Effect>)` state machines (`MobiusStore` / `PlaybackSessionUpdate`), enforcing strict transition guards (e.g., blocking `IDLE -> PLAYING` without `BUFFERING`, `ERROR -> PLAYING` without re-validation, and `ENDED -> PAUSED`).
+### 2. Media3 Playback Engine & Audio DSP (`P0`)
+- **Background Playback & Hardware Integration:** Built around AndroidX Media3 (`ExoPlayer` + `MediaSessionService`, `foregroundServiceType="mediaPlayback"`) with lockscreen/Bluetooth AVRCP controls, `AudioFocus` ducking/pause handling, and `ACTION_AUDIO_BECOMING_NOISY` pause on headphone disconnect.
+- **Stream Resolution & 512 KB HTTP Range Chunking:** Resolves `Opus` / `AAC` streams with automatic URL expiry refresh, `512 KB` byte-range chunk fetching (`Range: bytes=start-end`), and multi-client fallback with exponential backoff on `403/429/503` responses.
+- **5-Band EQ & ReplayGain Normalization:** Custom Float32 `AudioProcessor` supporting 5 bands (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`, clamped `-12.0..+12.0 dB` with `15 ms` smoothing), `-14.0 LUFS` normalization (`-1.0 dBTP` headroom guard), and a DSP **Bypass** switch.
+- **3-Stage Signal Path Inspector:** Displays `Source Stream/File -> DSP Chain (Bypass / Float32 EQ / Mixer) -> Active Output Device (AudioDeviceInfo)`.
 
-### Data Governance (Room SQLite)
-- **Integer-Only Audio/Time Units:** All persistent numeric audio values use integer types to avoid floating-point drift (`tenths_db` where `-120 = -12.0 dB`, `bpm_tenths` where `1205 = 120.5 BPM`, and `ms` timestamps).
-- **Parameterized Queries:** All local search queries use Room `@Query` bindings with explicit `LIKE` wildcard escaping.
+### 3. GPU Karaoke Lyrics & Bluetooth Latency Calibration (`P0`)
+- **Multi-Source Lyric Hierarchy:** Resolves Word-Synced (`.elrc`), Line-Synced (`.lrc`), and Plain Text from embedded audio tags, local `.lrc`/`.elrc` sidecars (`<= 512 KB`, `<= 2000` lines), YouTube Music lyrics, and **LRCLIB** (with custom `User-Agent` and `429 Retry-After` backoff), cached locally in Room.
+- **Zero-Relayout GPU Highlighting:** Uses Compose `withFrameNanos` and `drawWithContent` GPU clip rects, plus tap-to-seek on any lyric line.
+- **Per-Track & Per-Bluetooth Device Sync Calibration:** Adjust per-track sync (`-5000..+5000 ms` in `100 ms` steps) and per-Bluetooth device latency offset (`0..600 ms`) to compensate for wireless A2DP codec delay.
 
----
+### 4. Local Library & 2-Level Hex Offline Cache (`P0`)
+- **Local Audio Scanning:** Indexes device music via `MediaStore` and Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) in 50-track Room transactions.
+- **2-Level Hex Cache & LRU Quota:** Saves verified `.part` downloads under `<cacheDir>/<2_hex>/<rest_hex>` with `MediaExtractor` header verification, user-selectable quotas (`512 MB` to `10 GB`), `>= 1.2x` free-disk checks, and automatic LRU eviction of unpinned tracks (`is_pinned = 0`).
+- **Accessible Queue Reordering:** Atomic `@Transaction` reordering with `48 x 48 dp` drag handles and Move Up/Down actions, plus explicit confirmation dialogs before deleting playlists or cache items.
 
-## Design System & Accessibility
-
-- **16-Token Dual Theme (`Spofy` / `LoomPlayTheme`):**
-  - **Light Theme:** `#F2F2F7` canvas, `#FFFFFF` surface, `#1C1C1E` primary text, `#006A60` Mineral Jade-Teal accent.
-  - **OLED-Deep Dark Theme:** `#050507` canvas, `#121216` surface, `#F5F5F7` primary text, `#3ED4BF` Mineral Jade-Teal accent.
-  - Synchronized `360 ms` (`FastOutSlowInEasing`) interpolation across all 16 tokens and OS system bars.
-- **WCAG Contrast & Ergonomics:** All 16 token pairs meet `>= 4.5:1` text contrast (`>= 3.0:1` non-text), `48 x 48 dp` minimum touch targets with `>= 8 dp` spacing, `tnum` tabular numerals for live counters, `200%` font scale safety, and `ANIMATOR_DURATION_SCALE == 0f` Reduce Motion support (`120 ms` color crossfade fallback).
-- **3-Breakpoint Responsive Reflow:**
-  - **Compact (`< 600 dp`):** Bottom `NavigationBar` + floating Mini-Player Dock.
-  - **Medium (`600..839 dp`):** Left `NavigationRail` + 2-column grids / side-by-side Mixer decks.
-  - **Wide (`>= 840 dp`):** Two-pane split (`1.08f` player/mixer + `0.92f` simultaneous karaoke lyrics/queue).
+### 5. Dual-Deck Audio Mixer, Automix & Vocal Reducer (`P1` - Phase 3)
+Because YouTube Music `Opus/AAC` streams and local files are free of Widevine DRM, decoded `Float32` PCM remains accessible to the mixer bus:
+- **Dual-Deck Float32 Mixing (Deck A + Deck B):** Blends online cached/streamed tracks or local files via lock-free `SpscRingBuffer` and C++ `Oboe` / `AudioBusEngine`.
+- **Crossfade Curves:** `EQUAL_POWER` ($\text{gain}_A^2 + \text{gain}_B^2 = 1.0$), `EQ_BASS_SWAP` (low-shelf `0 dB <-> -24 dB` swap across `p = 0.35..0.65`), `LINEAR`, and `HARD_CUT`.
+- **On-Device BPM/Cuepoint & Automix:** Downmixes PCM to `22,050 Hz` mono to estimate BPM (`bpm_tenths`) and intro/outro cuepoints, capping Automix transitions at `4..24 s` (`<= 25%` of the shortest track) and optional `Signalsmith Stretch` pitch-preserving beatmatch (`0.85x..1.18x` Automix, `0.75x..1.35x` manual) in Phase 4.
+- **Basic Mid-Side Vocal Reducer:** Attenuates center-panned vocal frequencies (`250..4000 Hz`) in the `Mid` channel while keeping stereo instruments (`Side`) intact, with automatic bypass on mono tracks.
+- **Master Soft Limiter & Offline Bounce:** Look-ahead limiter (`5 ms` attack, `100 ms` release) locking peaks at `<= -0.3 dBFS` (`|y[n]| <= 0.966`), plus `WorkManager` offline mix export (`OPUS_256`, `M4A_AAC`, `WAV_PCM`, `FLAC_16`) to `Music/Spofy/` with `>= 2.5x` disk headroom and path-traversal filename validation (`422_INVALID_FILENAME`).
 
 ---
 
-## Project Structure (`loomplay-android/`)
+## System Architecture
 
 ```text
-loomplay-android/
+[YouTube Music InnerTube / NewPipeExtractor]     [LRCLIB API]     [Local MediaStore / SAF]
+                    |                                 |                      |
+        Filtered Songs/Albums/Artists        LRC / eLRC / YAML         Content URI /
+        + 512 KB HTTP Range Opus/AAC         (Custom User-Agent)       DocumentFile
+                    |                                 |                      |
+                    +------------------------+--------+----------------------+
+                                             |
+                                             v
+                   [Repository Layer + Room SQLite + 2-Level Hex Cache]
+                                             |
+                                             v
+            [Media3 ExoPlayer + Custom Float32 AudioProcessor Chain (P0)]
+            (ReplayGain -14 LUFS -> 5-Band EQ -> Simple Crossfade)
+                                             |
+         (P1 Studio Mode)                    v
+         [Dual-Deck Bus / Oboe C++ SPSC: Equal-Power / Bass-Swap / Mid-Side / Limiter <= -0.3 dBFS]
+                                             |
+                                             v
+         [MediaSessionService + AudioTimestamp + Manual Bluetooth Latency Offset]
+                                             |
+                                             v
+         [Mobius MVI StateFlow Loop -> Material 3 Compose + Liquid Glass Chrome (60/120 Hz GPU)]
+```
+
+---
+
+## Design System & Apple Liquid Glass UI
+
+- **16-Token Dual Theme (`Soundtrack Ruby` + Cool Quartz / OLED Obsidian):**
+  - **Light Theme:** `#F4F4F8` canvas, `#FFFFFF` solid content surface, `#E8E8EF` muted well, `#18181D` primary text (`17.69:1`), `#545460` secondary text (`7.46:1`), `#C21D32` Soundtrack Ruby accent (`5.97:1`).
+  - **OLED Dark Theme:** `#050508` canvas, `#121218` solid content surface, `#1D1D26` muted well, `#F5F5F8` primary text (`17.15:1`), `#A6A6B4` secondary text (`7.76:1`), `#FF6477` Warm Coral-Ruby accent (`6.52:1`).
+  - Synchronized `360 ms` (`FastOutSlowInEasing`) theme interpolation across all 16 tokens, glass tints, and OS system bars.
+- **2-Layer Liquid Glass Discipline:** Translucent frost blur (`RenderEffect` on Android 12+, `94%` tonal fallback on Android 8 to 11) and `0.75 dp` specular rim borders are applied strictly to the **Floating Navigation + Mini-Player Dock** and **Now-Playing Control Capsule**, keeping scrollable track lists on solid surfaces for `>= 4.5:1` WCAG AA legibility.
+- **Smooth Motion & Accessibility:** Critically damped springs (`dampingRatio = 0.85`, `NoBouncy` container expansions) using GPU-only `graphicsLayer` transforms, `tnum` tabular numerals, `48 x 48 dp` minimum touch targets, `200%` font scale safety, and `ANIMATOR_DURATION_SCALE == 0f` Reduce Motion crossfade fallback (`120 ms`).
+- **3-Breakpoint Responsive Shell:**
+  - **Compact (`< 600 dp`):** Floating Liquid Glass Bottom Pill + Mini-Player Dock (`>= 148 dp` scroll bottom padding).
+  - **Medium (`600..839 dp`):** Floating Liquid Glass `NavigationRail` + 2-column album grids / side-by-side Mixer decks.
+  - **Wide (`>= 840 dp`):** Two-pane split (`1.08f` catalog/mixer + `0.92f` persistent Now-Playing & karaoke lyrics).
+
+---
+
+## Project Structure
+
+```text
+Spofy/
+├── .gitignore
+├── PRD.md                                    # Full 14-section PRD & Liquid Glass Design Spec
+├── README.md
 ├── build.gradle.kts
 ├── settings.gradle.kts
 └── app/
@@ -108,22 +110,22 @@ loomplay-android/
         │   │   ├── CMakeLists.txt
         │   │   ├── SpscRingBuffer.h          # Lock-free Float32 SPSC ring buffer
         │   │   └── AudioBusEngine.cpp        # Dual-deck Equal-Power, Mid-Side, Soft Limiter
-        │   └── java/com/loomplay/app/
-        │       ├── MainActivity.kt           # 3-breakpoint responsive Compose shell
+        │   └── java/com/spofy/app/
+        │       ├── MainActivity.kt           # 3-breakpoint Material 3 + Liquid Glass Compose shell
         │       ├── core/
-        │       │   ├── design/LoomPlayTheme.kt
+        │       │   ├── design/SpofyTheme.kt
         │       │   └── state/MobiusLoop.kt   # Unidirectional state machine + PlaybackSessionUpdate
         │       ├── data/
-        │       │   ├── db/Entities.kt        # Room entities (Track, Lyric, Playlist, MixProject, etc.)
-        │       │   ├── db/LoomPlayDao.kt     # DAOs + SQL LIKE escape + @Transaction reorder
+        │       │   ├── db/Entities.kt        # Room entities (Track, Lyric, Playlist, MixProject, BluetoothOffset)
+        │       │   ├── db/SpofyDao.kt        # DAOs + SQL LIKE escape + @Transaction reorder
         │       │   └── cache/OfflineCacheManager.kt
         │       ├── audio/
         │       │   ├── dsp/DspMathEngine.kt
         │       │   ├── network/ChunkedRangeDataSource.kt
         │       │   ├── analysis/CuepointBeatAnalyzer.kt
-        │       │   └── service/LoomPlayMediaSessionService.kt
+        │       │   └── service/SpofyMediaSessionService.kt
         │       └── ui/lyrics/LrcParser.kt
-        └── test/java/com/loomplay/app/
+        └── test/java/com/spofy/app/
             ├── audio/dsp/DspMathEngineTest.kt
             ├── core/state/MobiusPlaybackTest.kt
             └── data/cache/SecurityAndCacheTest.kt
@@ -135,13 +137,18 @@ loomplay-android/
 
 ### Prerequisites
 - JDK 17 or 21
-- Android SDK Platform `android-35` & Build Tools `35.0.0`
-- *(Optional for native `.so` compilation)* Android NDK + CMake `3.22.1`
+- Android SDK Platform (34/35/36) configured in `local.properties` (`sdk.dir=...`)
+- *(Optional for native `.so` compilation in Phase 3/4)* Android NDK + CMake `3.22.1`
 
 ### Run Unit Tests
 ```powershell
-cd loomplay-android
+cd D:\Spofy
 .\gradlew.bat testDebugUnitTest --no-daemon
+```
+
+### Build Debug APK
+```powershell
+.\gradlew.bat assembleDebug --no-daemon
 ```
 
 ### Build with Native C++ DSP (when NDK + CMake are installed)
@@ -149,16 +156,11 @@ cd loomplay-android
 .\gradlew.bat assembleDebug -PenableNdk=true
 ```
 
-### Verified Test Coverage
-- `DspMathEngineTest` (5 tests): Equal-Power constant energy, `-0.3 dBFS` soft limiter ceiling under worst-case dual-deck clipping, Automix `25%` short-track cap & BPM ratio bounds, Mono vocal-attenuation bypass, and `22,050 Hz` mono Cuepoint downmix/BPM estimation.
-- `MobiusPlaybackTest` (2 tests): Valid playback lifecycle transitions and rejection of forbidden transitions (`IDLE -> PLAYING`, `ENDED -> PAUSED`).
-- `SecurityAndCacheTest` (5 tests): Path-traversal filename rejection (`422_INVALID_FILENAME`), SQL `LIKE` escaping, `.elrc` parsing & `512 KB` size limit (`413_LYRIC_TOO_LARGE`), `512 KB` HTTP `Range` request header verification via `MockWebServer`, and 2-level hex cache path layout.
-
 ---
 
 ## Roadmap
 
-1. **Phase 1 (Implemented Foundation):** Gradle + NDK C++17 skeleton, Mobius state loop, Room DB schema, 16-token Light/OLED Dark theme, 3-breakpoint responsive shell.
-2. **Phase 2 (Playback, Charts & Karaoke):** Full `Oboe` + `FFmpeg` JNI decoder integration, Audius/Jamendo/Archive/LRCLIB Retrofit clients, `withFrameNanos` GPU karaoke word-sweep UI.
-3. **Phase 3 (Mixer Studio, BYOL & Offline Render):** Full `SCR-06` waveform/crossfader UI, `Signalsmith Stretch` C++ integration, SAF & Google Drive OAuth sync, WorkManager `MixRenderWorker` (`FLAC/WAV`).
-4. **Phase 4 (Hardening & QA):** 15-minute 0-underrun Oboe stress tests, `JankStats` 60/120 Hz audits, WCAG 200% font-scale & TalkBack/D-Pad verification.
+1. **Phase 1 (Implemented Foundation - Synchronized):** Clean `.gitignore`, Room DB schema (`YT_MUSIC`, `LOCAL_SAF`, `MIX_EXPORT`, `BluetoothOffsetEntity`), `MobiusLoop` unidirectional state loop, 16-token Light/OLED Dark + Liquid Glass theme tokens, 3-breakpoint Liquid Glass shell, DSP math invariants, and unit tests.
+2. **Phase 2 (Real Catalog, Media3 Playback & GPU Lyrics - `P0`):** YouTube Music InnerTube / `NewPipeExtractor` client filtered to official `Songs`/`Albums`/`Artists`, `Media3 ExoPlayer` playback + 5-band EQ/ReplayGain `AudioProcessor`, `MediaStore`/SAF scanner, `YouTube Music + LRCLIB` lyrics + `withFrameNanos` GPU sweep + Bluetooth offset UI, and full Liquid Glass screens (`SCR-01`..`SCR-05`, `SCR-07`, `SCR-08`).
+3. **Phase 3 (Dual-Deck Mixer Studio & Offline Export - `P1`):** Full `SCR-06` mixer UI, `Oboe` C++ JNI integration with biquad `EQ_BASS_SWAP`, `250..4000 Hz` Mid-Side vocal reduction, `CuepointBeatAnalyzer` Automix wiring, and `WorkManager` `MixRenderWorker`.
+4. **Phase 4 (Hardening & Personal APK Release - `P2`):** Optional `Signalsmith Stretch` C++ integration (`-O3`), `JankStats` 60/120 Hz frame audits, 200% font-scale & TalkBack/Reduce Motion QA, and minified release APK signing for personal sideloading.
