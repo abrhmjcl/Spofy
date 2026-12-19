@@ -133,9 +133,11 @@ import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.core.design.SpofyTheme
 import com.spofy.app.core.state.PlaybackLifecycleState
 import com.spofy.app.core.state.PlaybackSessionModel
+import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.HomeFilterMode
 import com.spofy.app.ui.LyricsUiState
+import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.SpofyViewModel
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SoftLiquidDroplet
@@ -266,6 +268,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val studioState by viewModel.studioState.collectAsStateWithLifecycle()
     val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
     val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
+    val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
+    val playlistRecommendationsLoading by viewModel.playlistRecommendationsLoading.collectAsStateWithLifecycle()
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val homeListState = rememberLazyListState()
@@ -301,6 +305,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var actionTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var actionPlaylistContext by remember { mutableStateOf<Triple<String, String, String>?>(null) } // entryId, trackTitle, playlistName
+    var lastRemoveActionMs by remember { mutableStateOf(0L) }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -455,7 +461,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                                 selectedTabIndex = SpofyTab.SEARCH.ordinal
                                             }
                                         },
-                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        onOpenTrackActions = {
+                                            actionPlaylistContext = null
+                                            actionTargetTrack = it
+                                        },
                                         onOpenPlaylist = { plId ->
                                             libraryInitialSubTab = 0
                                             selectedTabIndex = SpofyTab.LIBRARY.ordinal
@@ -492,7 +501,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onRemoveRecentEntry = viewModel::removeRecentSearch,
                                         onCloseDetail = viewModel::closeSearchDetail,
                                         onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
-                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        onOpenTrackActions = {
+                                            actionPlaylistContext = null
+                                            actionTargetTrack = it
+                                        },
                                         hostDetailSheetExternally = true
                                     )
 
@@ -525,7 +537,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onScanMediaStore = viewModel::scanDeviceMediaStore,
                                         onScanSafTree = viewModel::scanSafFolder,
                                         onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
-                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        onOpenTrackActions = {
+                                            actionPlaylistContext = null
+                                            actionTargetTrack = it
+                                        },
                                         onOpenArtist = viewModel::openArtistByName,
                                         onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                                         availableAddTracks = availableStudioTracks,
@@ -626,7 +641,20 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 transitionsMap = selectedPlaylistTransitions,
                                 onlineAddResults = studioSearchResults,
                                 onlineAddLoading = studioSearchLoading,
+                                recommendedTracks = playlistRecommendations,
+                                recommendedLoading = playlistRecommendationsLoading,
                                 onSearchOnlineForAdd = viewModel::searchTracksForStudio,
+                                onClearOnlineSearch = {
+                                    viewModel.clearStudioSearch()
+                                    viewModel.clearPlaylistRecommendations()
+                                },
+                                onLoadRecommendations = { forceRefresh ->
+                                    viewModel.loadPlaylistRecommendations(
+                                        playlistId = renderPlaylistId,
+                                        currentTracks = selectedPlaylistTracks.map { it.track },
+                                        refresh = forceRefresh
+                                    )
+                                },
                                 onToggleMixMode = viewModel::togglePlaylistMixMode,
                                 onSortByBpmKey = viewModel::sortPlaylistByBpmKey,
                                 onOpenTransitionEditor = viewModel::openPlaylistTransitionEditor,
@@ -634,13 +662,24 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
                                 onMovePlaylistTrack = viewModel::movePlaylistEntry,
-                                onRemovePlaylistTrack = viewModel::removePlaylistEntry,
+                                onRemovePlaylistTrack = { entryId, title, plName ->
+                                    viewModel.removePlaylistEntry(entryId, title, plName)
+                                },
                                 onDownloadTracksOffline = viewModel::pinTracksOffline,
-                                onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                onAddTrackToPlaylist = { plId, track, onResult ->
+                                    viewModel.addTrackToPlaylist(plId, track, onResult)
+                                },
                                 onPlayTrack = { tr, q, mixPlId, blendSec ->
                                     viewModel.playTrack(tr, q, fromMixedPlaylistId = mixPlId, mixedBlendSec = blendSec)
                                 },
-                                onOpenTrackActions = { actionTargetTrack = it },
+                                onOpenTrackActions = {
+                                    actionPlaylistContext = null
+                                    actionTargetTrack = it
+                                },
+                                onOpenPlaylistTrackActions = { row, plName ->
+                                    actionPlaylistContext = Triple(row.entryId, row.track.title, plName)
+                                    actionTargetTrack = row.track
+                                },
                                 onOpenArtist = viewModel::openArtistByName
                             )
                         } else {
@@ -652,33 +691,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onClose = { showFavoritesView = false },
                                 onDownloadTracksOffline = viewModel::pinTracksOffline,
                                 onPlayTrack = viewModel::playTrack,
-                                onOpenTrackActions = { actionTargetTrack = it },
+                                onOpenTrackActions = {
+                                    actionPlaylistContext = null
+                                    actionTargetTrack = it
+                                },
                                 onOpenArtist = viewModel::openArtistByName
-                            )
-                        }
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = statusBanner != null,
-                        enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
-                        exit = fadeOut(tween(150)) + slideOutVertically { it / 2 },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(
-                                start = 16.dp,
-                                end = 16.dp,
-                                bottom = when {
-                                    isDesktopTwoPane -> 16.dp
-                                    isTabletRail -> if (hasMiniPlayer) 96.dp else 16.dp
-                                    else -> if (hasMiniPlayer) 168.dp else 90.dp
-                                }
-                            )
-                    ) {
-                        statusBanner?.let { msg ->
-                            StatusBannerPill(
-                                message = msg,
-                                onDismiss = viewModel::dismissBanner
                             )
                         }
                     }
@@ -876,9 +893,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     }
 
     actionTargetTrack?.let { target ->
+        val plCtx = actionPlaylistContext
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { actionTargetTrack = null },
+            onDismissRequest = {
+                actionTargetTrack = null
+                actionPlaylistContext = null
+            },
             sheetState = sheetState,
             containerColor = colors.surface
         ) {
@@ -900,7 +921,20 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 isFavorite = target.id in favoriteTrackIds,
                 onToggleFavorite = { viewModel.toggleFavorite(target) },
                 onOpenArtist = { viewModel.openArtistByName(target.artist) },
-                onClose = { actionTargetTrack = null }
+                removeFromPlaylistLabel = plCtx?.let { "Hapus dari ${it.third}" },
+                onRemoveFromPlaylist = plCtx?.let { (entryId, trackTitle, playlistName) ->
+                    {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (PlaylistAddPolicy.canTriggerAction(lastRemoveActionMs, now)) {
+                            lastRemoveActionMs = now
+                            viewModel.removePlaylistEntry(entryId, trackTitle, playlistName)
+                        }
+                    }
+                },
+                onClose = {
+                    actionTargetTrack = null
+                    actionPlaylistContext = null
+                }
             )
         }
     }
@@ -1067,9 +1101,40 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             reduceMotion = reduceMotion,
             onCloseDetail = viewModel::closeSearchDetail,
             onPlayTrack = viewModel::playTrack,
-            onOpenTrackActions = { actionTargetTrack = it },
+            onOpenTrackActions = {
+                actionPlaylistContext = null
+                actionTargetTrack = it
+            },
             onOpenAlbum = viewModel::openAlbumDetail
         )
+    }
+
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val isBannerDesktop = screenWidthDp >= 840
+    val isBannerTabletRail = screenWidthDp in 600..839
+    val bannerBottomPadding = when {
+        showNowPlayingSheet -> 28.dp
+        isBannerDesktop -> 16.dp
+        isBannerTabletRail -> if (activeTrack != null) 96.dp else 16.dp
+        else -> if (activeTrack != null) 168.dp else 90.dp
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = statusBanner != null,
+            enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 16.dp, end = 16.dp, bottom = bannerBottomPadding)
+        ) {
+            statusBanner?.let { msg ->
+                StatusBannerPill(
+                    message = msg,
+                    onDismiss = viewModel::dismissBanner
+                )
+            }
+        }
     }
 }
 

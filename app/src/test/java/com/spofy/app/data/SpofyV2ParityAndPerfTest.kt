@@ -6,6 +6,7 @@ import com.spofy.app.audio.studio.EqTransitionStyle
 import com.spofy.app.audio.studio.TransitionCurveMath
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.lyrics.LrcParser
 import com.spofy.app.ui.lyrics.LyricLine
 import org.junit.Assert.assertEquals
@@ -123,5 +124,59 @@ class SpofyV2ParityAndPerfTest {
         proc.setTrackLoudness(-24f, 0.25f)
         assertEquals(44_100, proc.activeSampleRateHz)
         assertEquals(2, proc.activeChannelCount)
+    }
+
+    private fun sampleTrack(id: String, title: String = id, artist: String = "Artist"): TrackEntity = TrackEntity(
+        id = id,
+        sourceType = SourceType.YT_MUSIC,
+        externalId = id,
+        title = title,
+        artist = artist,
+        durationMs = 180_000L,
+        codec = "OPUS",
+        sampleRateHz = 48_000,
+        bitDepth = 16,
+        bitrateKbps = 128,
+        isLossless = false,
+        streamOrUri = "https://music.youtube.com/watch?v=$id",
+        updatedAtMs = 1L
+    )
+
+    @Test
+    fun playlistAddPolicy_filtersExistingAndDeduplicates() {
+        val candidates = listOf(
+            sampleTrack("yt:1", "A"),
+            sampleTrack("yt:2", "B"),
+            sampleTrack("yt:2", "B dup"),
+            sampleTrack("yt:3", "C")
+        )
+        val result = PlaylistAddPolicy.filterAvailableTracks(candidates, setOf("yt:1"))
+        assertEquals(listOf("yt:2", "yt:3"), result.map { it.id })
+    }
+
+    @Test
+    fun playlistAddPolicy_blendsRecommendationsWithoutDuplicatesOrExisting() {
+        val seeds = (1..10).map { sampleTrack("seed:$it", "Seed $it") }
+        val pool = (1..10).map { sampleTrack("pool:$it", "Pool $it") } + listOf(seeds.first())
+        val existing = setOf("seed:2", "pool:3")
+
+        val recs = PlaylistAddPolicy.blendRecommendations(
+            seedTracks = seeds,
+            discoveryPool = pool,
+            existingIds = existing,
+            limit = 12,
+            randomSeed = 42L
+        )
+        assertEquals(12, recs.size)
+        assertEquals(12, recs.map { it.id }.toSet().size)
+        assertTrue(recs.none { it.id in existing })
+    }
+
+    @Test
+    fun playlistAddPolicy_enforces500msCooldown() {
+        assertTrue(PlaylistAddPolicy.canTriggerAction(lastActionMs = 0L, nowMs = 100L))
+        assertTrue(!PlaylistAddPolicy.canTriggerAction(lastActionMs = 1_000L, nowMs = 1_200L))
+        assertTrue(!PlaylistAddPolicy.canTriggerAction(lastActionMs = 1_000L, nowMs = 1_499L))
+        assertTrue(PlaylistAddPolicy.canTriggerAction(lastActionMs = 1_000L, nowMs = 1_500L))
     }
 }

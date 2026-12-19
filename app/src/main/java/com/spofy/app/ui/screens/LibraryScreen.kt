@@ -6,12 +6,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,9 +57,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
@@ -67,6 +75,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SwapVert
@@ -75,6 +84,9 @@ import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +106,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,6 +133,7 @@ import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.PlaylistTransitionEntity
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.components.CamelotKeyBadge
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
@@ -134,6 +148,8 @@ import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.tactileClickable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1108,14 +1124,22 @@ fun FavoritesDetailOverlay(
                 }
             } else {
                 items(filteredFavs, key = { "fav_${it.id}" }) { track ->
-                    TrackRowItem(
-                        track = track,
-                        isActive = track.id == activeTrackId,
-                        reduceMotion = reduceMotion,
-                        onPlay = { onPlayTrack(track, filteredFavs) },
-                        onMore = { onOpenTrackActions(track) },
-                        onArtistClick = onOpenArtist
-                    )
+                    Box(
+                        modifier = if (reduceMotion) Modifier else Modifier.animateItem(
+                            fadeInSpec = tween(180),
+                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            fadeOutSpec = tween(180)
+                        )
+                    ) {
+                        TrackRowItem(
+                            track = track,
+                            isActive = track.id == activeTrackId,
+                            reduceMotion = reduceMotion,
+                            onPlay = { onPlayTrack(track, filteredFavs) },
+                            onMore = { onOpenTrackActions(track) },
+                            onArtistClick = onOpenArtist
+                        )
+                    }
                 }
             }
         }
@@ -1136,7 +1160,11 @@ fun PlaylistDetailOverlay(
     transitionsMap: Map<String, PlaylistTransitionEntity> = emptyMap(),
     onlineAddResults: List<TrackEntity> = emptyList(),
     onlineAddLoading: Boolean = false,
+    recommendedTracks: List<TrackEntity> = emptyList(),
+    recommendedLoading: Boolean = false,
     onSearchOnlineForAdd: (String) -> Unit = {},
+    onClearOnlineSearch: () -> Unit = {},
+    onLoadRecommendations: (Boolean) -> Unit = {},
     onToggleMixMode: (String) -> Unit = {},
     onSortByBpmKey: (String) -> Unit = {},
     onOpenTransitionEditor: (playlistId: String, playlistName: String, fromTrack: TrackEntity, toTrack: TrackEntity) -> Unit = { _, _, _, _ -> },
@@ -1144,24 +1172,28 @@ fun PlaylistDetailOverlay(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onMovePlaylistTrack: (List<PlaylistTrackRow>, Int, Int) -> Unit,
-    onRemovePlaylistTrack: (String) -> Unit,
+    onRemovePlaylistTrack: (entryId: String, trackTitle: String?, playlistName: String?) -> Unit,
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit,
-    onAddTrackToPlaylist: (String, TrackEntity) -> Unit,
+    onAddTrackToPlaylist: (String, TrackEntity, ((Boolean, String) -> Unit)?) -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>, String?, Int) -> Unit,
     onOpenTrackActions: (TrackEntity) -> Unit,
+    onOpenPlaylistTrackActions: (PlaylistTrackRow, String) -> Unit = { row, _ -> onOpenTrackActions(row.track) },
     onOpenArtist: (String) -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
+    val scope = rememberCoroutineScope()
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
     var addSearchQuery by remember { mutableStateOf("") }
-    var addOnlineTab by remember { mutableStateOf(false) }
+    var addTabIndex by remember { mutableIntStateOf(0) } // 0=Rekomendasi, 1=Tersimpan, 2=Cari Online
     var isEditingPlaylist by remember(playlistId) { mutableStateOf(false) }
     var showPlaylistSearch by remember(playlistId) { mutableStateOf(false) }
+    var showPlaylistMenu by remember(playlistId) { mutableStateOf(false) }
     var playlistSearchQuery by remember(playlistId) { mutableStateOf("") }
     var playlistSortMode by remember(playlistId) { mutableIntStateOf(0) } // 0=Default, 1=Title, 2=Artist
     var playlistPendingDelete by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var lastRemoveTapMs by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
     val showStickyHeader by remember {
         derivedStateOf {
@@ -1220,6 +1252,9 @@ fun PlaylistDetailOverlay(
         isDark -> Color(0xFF282C34)
         else -> Color(0xFFDFE4EC)
     }
+    val onHeroPrimary = if (isMixedMode || isDark) Color.White else colors.textPrimary
+    val onHeroSecondary = if (isMixedMode || isDark) Color.White.copy(alpha = 0.78f) else colors.textSecondary
+    val heroPillBg = if (isMixedMode || isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
 
     Box(
         modifier = Modifier
@@ -1249,11 +1284,45 @@ fun PlaylistDetailOverlay(
                         .padding(top = 6.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(48.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = onHeroPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(if (isEditingPlaylist) colors.accentPrimary else heroPillBg)
+                                .tactileClickable(reduceMotion = reduceMotion) {
+                                    isEditingPlaylist = !isEditingPlaylist
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isEditingPlaylist) Icons.Rounded.Check else Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = if (isEditingPlaylist) colors.onAccent else onHeroPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isEditingPlaylist) "Selesai" else "Edit",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isEditingPlaylist) colors.onAccent else onHeroPrimary
+                                )
+                            }
+                        }
                     }
 
                     Box(
@@ -1296,7 +1365,7 @@ fun PlaylistDetailOverlay(
                         Text(
                             text = playlistName,
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = colors.textPrimary
+                            color = onHeroPrimary
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1305,12 +1374,12 @@ fun PlaylistDetailOverlay(
                             Text(
                                 text = if (isMixedMode) "Mixed by $profileName" else "Playlist oleh $profileName",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isMixedMode) Color.White else colors.textPrimary
+                                color = onHeroPrimary
                             )
                             Text(
                                 text = "· $durationLabel",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
+                                color = onHeroSecondary
                             )
                         }
                     }
@@ -1342,14 +1411,58 @@ fun PlaylistDetailOverlay(
                                 enabled = tracksList.isNotEmpty(),
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Rounded.DownloadForOffline, "Unduh offline", tint = colors.textPrimary, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.DownloadForOffline, "Unduh offline", tint = onHeroPrimary, modifier = Modifier.size(26.dp))
                             }
                             if (activePlaylist != null) {
-                                IconButton(
-                                    onClick = { playlistPendingDelete = activePlaylist },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.MoreVert, "Hapus playlist", tint = colors.textSecondary)
+                                Box {
+                                    IconButton(
+                                        onClick = { showPlaylistMenu = true },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.MoreVert, "Opsi playlist", tint = onHeroSecondary)
+                                    }
+                                    DropdownMenu(
+                                        expanded = showPlaylistMenu,
+                                        onDismissRequest = { showPlaylistMenu = false },
+                                        containerColor = colors.surface
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Ubah Nama", color = colors.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.textPrimary) },
+                                            onClick = {
+                                                showPlaylistMenu = false
+                                                renameInput = playlistName
+                                                showRenameDialog = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(if (showPlaylistSearch) "Tutup Pencarian" else "Cari di Playlist", color = colors.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.textPrimary) },
+                                            onClick = {
+                                                showPlaylistMenu = false
+                                                showPlaylistSearch = !showPlaylistSearch
+                                                if (!showPlaylistSearch) playlistSearchQuery = ""
+                                            }
+                                        )
+                                        if (isMixedMode) {
+                                            DropdownMenuItem(
+                                                text = { Text("Urutkan BPM & Key", color = colors.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary) },
+                                                onClick = {
+                                                    showPlaylistMenu = false
+                                                    onSortByBpmKey(playlistId)
+                                                }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Hapus Playlist", color = colors.errorPrimary) },
+                                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = colors.errorPrimary) },
+                                            onClick = {
+                                                showPlaylistMenu = false
+                                                playlistPendingDelete = activePlaylist
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1405,8 +1518,9 @@ fun PlaylistDetailOverlay(
                     ) {
                         PlaylistPillChip(Icons.Rounded.Add, "Tambahkan", false, reduceMotion) {
                             addSearchQuery = ""
-                            addOnlineTab = false
+                            addTabIndex = 0
                             showAddToPlaylistSheet = true
+                            onLoadRecommendations(false)
                         }
                         // Signature Spotify Mix chrome-beveled toggle pill
                         Box(
@@ -1451,24 +1565,12 @@ fun PlaylistDetailOverlay(
                                 )
                             }
                         }
-                        if (isMixedMode) {
-                            PlaylistPillChip(Icons.Rounded.SwapVert, "Urutkan BPM", false, reduceMotion) {
-                                onSortByBpmKey(playlistId)
-                            }
-                        }
-                        PlaylistPillChip(Icons.Rounded.Edit, if (isEditingPlaylist) "Selesai" else "Edit", isEditingPlaylist, reduceMotion) {
-                            isEditingPlaylist = !isEditingPlaylist
-                        }
                         PlaylistPillChip(Icons.Rounded.SwapVert, sortPillLabel, playlistSortMode != 0, reduceMotion) {
                             playlistSortMode = (playlistSortMode + 1) % 3
                         }
                         PlaylistPillChip(Icons.Rounded.Search, "Cari", showPlaylistSearch, reduceMotion) {
                             showPlaylistSearch = !showPlaylistSearch
                             if (!showPlaylistSearch) playlistSearchQuery = ""
-                        }
-                        PlaylistPillChip(Icons.Rounded.Edit, "Nama", false, reduceMotion) {
-                            renameInput = playlistName
-                            showRenameDialog = true
                         }
                     }
                     AnimatedVisibility(visible = showPlaylistSearch) {
@@ -1505,51 +1607,65 @@ fun PlaylistDetailOverlay(
                 }
             } else {
                 itemsIndexed(displayRows, key = { _, r -> r.entryId }) { idx, row ->
+                    val itemAnimModifier = if (reduceMotion) Modifier else Modifier.animateItem(
+                        fadeInSpec = tween(180),
+                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        fadeOutSpec = tween(180)
+                    )
                     if (isEditingPlaylist) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = row.track.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = row.track.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx - 1) },
-                                enabled = idx > 0 && playlistSortMode == 0,
-                                modifier = Modifier.size(48.dp)
+                        Column(modifier = itemAnimModifier) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.ArrowUpward, "Naik", tint = colors.textSecondary)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = row.track.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = row.track.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val reorderAllowed = playlistSortMode == 0 && playlistSearchQuery.isBlank()
+                                IconButton(
+                                    onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx - 1) },
+                                    enabled = idx > 0 && reorderAllowed,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, "Naik", tint = if (idx > 0 && reorderAllowed) colors.textSecondary else colors.textSecondary.copy(alpha = 0.35f))
+                                }
+                                IconButton(
+                                    onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx + 1) },
+                                    enabled = idx < selectedPlaylistTracks.lastIndex && reorderAllowed,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, "Turun", tint = if (idx < selectedPlaylistTracks.lastIndex && reorderAllowed) colors.textSecondary else colors.textSecondary.copy(alpha = 0.35f))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (PlaylistAddPolicy.canTriggerAction(lastRemoveTapMs, now)) {
+                                            lastRemoveTapMs = now
+                                            onRemovePlaylistTrack(row.entryId, row.track.title, playlistName)
+                                        }
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Delete, "Hapus", tint = colors.errorPrimary)
+                                }
                             }
-                            IconButton(
-                                onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx + 1) },
-                                enabled = idx < selectedPlaylistTracks.lastIndex && playlistSortMode == 0,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.ArrowDownward, "Turun", tint = colors.textSecondary)
-                            }
-                            IconButton(
-                                onClick = { onRemovePlaylistTrack(row.entryId) },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.Delete, "Hapus", tint = colors.errorPrimary)
-                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                     } else if (isMixedMode) {
                         val (estBpmTenths, estKey) = remember(row.track.id, row.track.bpmTenths, row.track.camelotKey) {
                             DualDeckStudioEngine.estimateBpmAndCamelotKey(row.track)
@@ -1559,7 +1675,7 @@ fun PlaylistDetailOverlay(
                         val isCurrent = row.track.id == activeTrackId
 
                         // Mixed Track Row with right-aligned BPM + color-coded Camelot Key pill + duration
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = itemAnimModifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1622,10 +1738,10 @@ fun PlaylistDetailOverlay(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { onOpenTrackActions(row.track) },
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = { onOpenPlaylistTrackActions(row, playlistName) },
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Rounded.MoreVert, "Opsi", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.MoreVert, "Opsi lagu ${row.track.title}", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
                                 }
                             }
 
@@ -1706,14 +1822,16 @@ fun PlaylistDetailOverlay(
                             }
                         }
                     } else {
-                        TrackRowItem(
-                            track = row.track,
-                            isActive = row.track.id == activeTrackId,
-                            reduceMotion = reduceMotion,
-                            onPlay = { onPlayTrack(row.track, tracksList, null, blendSec) },
-                            onMore = { onOpenTrackActions(row.track) },
-                            onArtistClick = onOpenArtist
-                        )
+                        Box(modifier = itemAnimModifier) {
+                            TrackRowItem(
+                                track = row.track,
+                                isActive = row.track.id == activeTrackId,
+                                reduceMotion = reduceMotion,
+                                onPlay = { onPlayTrack(row.track, tracksList, null, blendSec) },
+                                onMore = { onOpenPlaylistTrackActions(row, playlistName) },
+                                onArtistClick = onOpenArtist
+                            )
+                        }
                     }
                 }
             }
@@ -1862,91 +1980,320 @@ fun PlaylistDetailOverlay(
 
     if (showAddToPlaylistSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val filteredAdd = remember(availableAddTracks, addSearchQuery) {
+        val existingTrackIds = remember(selectedPlaylistTracks) {
+            selectedPlaylistTracks.map { it.track.id }.toSet()
+        }
+        var pendingAddedIds by remember(playlistId) { mutableStateOf<Set<String>>(emptySet()) }
+        var lastAddTapMs by remember { mutableStateOf(0L) }
+        var inSheetFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // msg, isSuccess
+        var feedbackSeq by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(feedbackSeq) {
+            if (feedbackSeq > 0 && inSheetFeedback != null) {
+                delay(2_200L)
+                inSheetFeedback = null
+            }
+        }
+
+        val effectiveExcluded = remember(existingTrackIds, pendingAddedIds) {
+            existingTrackIds - pendingAddedIds
+        }
+        val filteredLocal = remember(availableAddTracks, addSearchQuery, effectiveExcluded) {
+            val pool = PlaylistAddPolicy.filterAvailableTracks(availableAddTracks, effectiveExcluded)
             val q = addSearchQuery.trim()
-            if (q.isBlank()) availableAddTracks else availableAddTracks.filter {
+            if (q.isBlank()) pool else pool.filter {
                 it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
             }
         }
+        val filteredRecs = remember(recommendedTracks, addSearchQuery, effectiveExcluded) {
+            val pool = PlaylistAddPolicy.filterAvailableTracks(recommendedTracks, effectiveExcluded)
+            val q = addSearchQuery.trim()
+            if (q.isBlank()) pool else pool.filter {
+                it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+            }
+        }
+        val filteredOnline = remember(onlineAddResults, effectiveExcluded) {
+            PlaylistAddPolicy.filterAvailableTracks(onlineAddResults, effectiveExcluded)
+        }
+
         ModalBottomSheet(
-            onDismissRequest = { showAddToPlaylistSheet = false },
+            onDismissRequest = {
+                showAddToPlaylistSheet = false
+                onClearOnlineSearch()
+            },
             sheetState = sheetState,
             containerColor = colors.surface
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Tambahkan ke Playlist", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (!addOnlineTab) colors.accentPrimary else colors.surfaceMuted,
-                        modifier = Modifier.clickable { addOnlineTab = false }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Tersimpan",
-                            color = if (!addOnlineTab) colors.onAccent else colors.textPrimary,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            "Tambahkan ke Playlist",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
                         )
+                        if (addTabIndex == 0) {
+                            Row(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceMuted)
+                                    .tactileClickable(reduceMotion = reduceMotion) {
+                                        onLoadRecommendations(true)
+                                    }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Acak ulang rekomendasi",
+                                    tint = colors.accentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Acak Ulang",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (addOnlineTab) colors.accentPrimary else colors.surfaceMuted,
-                        modifier = Modifier.clickable { addOnlineTab = true }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            "Cari Online",
-                            color = if (addOnlineTab) colors.onAccent else colors.textPrimary,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        LiquidGlidingPillRow(
+                            labels = listOf("Rekomendasi", "Tersimpan", "Cari Online"),
+                            selectedIndex = addTabIndex,
+                            reduceMotion = reduceMotion,
+                            pillHeight = 36.dp,
+                            onSelect = { idx ->
+                                addTabIndex = idx
+                                if (idx == 0 && recommendedTracks.isEmpty()) {
+                                    onLoadRecommendations(false)
+                                } else if (idx == 2 && addSearchQuery.trim().length >= 2) {
+                                    onSearchOnlineForAdd(addSearchQuery)
+                                }
+                            }
                         )
                     }
-                }
-                SpofyInputField(
-                    value = addSearchQuery,
-                    onValueChange = {
-                        addSearchQuery = it
-                        if (addOnlineTab) onSearchOnlineForAdd(it)
-                    },
-                    placeholder = if (addOnlineTab) "Ketik judul lagu online..." else "Filter lagu tersimpan...",
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp)) }
-                )
-                val activeList = if (addOnlineTab) onlineAddResults else filteredAdd
-                if (addOnlineTab && onlineAddLoading) {
-                    Text("Mencari...", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                }
-                LazyColumn(modifier = Modifier.height(320.dp)) {
-                    items(activeList, key = { "add_${addOnlineTab}_${it.id}" }) { tr ->
+
+                    SpofyInputField(
+                        value = addSearchQuery,
+                        onValueChange = {
+                            addSearchQuery = it
+                            if (addTabIndex == 2) onSearchOnlineForAdd(it)
+                        },
+                        placeholder = when (addTabIndex) {
+                            0 -> "Filter rekomendasi..."
+                            1 -> "Filter lagu tersimpan..."
+                            else -> "Ketik judul lagu online..."
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (addSearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        addSearchQuery = ""
+                                        if (addTabIndex == 2) onClearOnlineSearch()
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, "Hapus filter", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else null
+                    )
+
+                    val activeList = when (addTabIndex) {
+                        0 -> filteredRecs
+                        1 -> filteredLocal
+                        else -> filteredOnline
+                    }
+                    val isLoadingTab = (addTabIndex == 0 && recommendedLoading) || (addTabIndex == 2 && onlineAddLoading)
+                    if (isLoadingTab) {
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.accentPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (addTabIndex == 0) "Menyiapkan rekomendasi..." else "Mencari...",
+                                color = colors.textSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
+                    if (activeList.isEmpty() && !isLoadingTab) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onAddTrackToPlaylist(playlistId, tr) }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.surfaceMuted),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 24.dp)
                             ) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                                SpofyArtworkImage(tr.artworkUri, null, Modifier.fillMaxSize(), 42.dp)
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = when (addTabIndex) {
+                                        0 -> "Semua rekomendasi sudah masuk playlist. Tekan Acak Ulang untuk lagu lain."
+                                        1 -> "Tidak ada lagu tersimpan tersisa yang cocok."
+                                        else -> if (addSearchQuery.trim().length < 2) {
+                                            "Ketik minimal 2 huruf untuk mencari lagu online."
+                                        } else {
+                                            "Tidak ditemukan lagu baru untuk \"$addSearchQuery\"."
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr.title, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(tr.artist, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.Rounded.Add, "Tambahkan", tint = colors.accentPrimary)
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    } else {
+                        LazyColumn(modifier = Modifier.height(320.dp)) {
+                            items(activeList, key = { "add_${addTabIndex}_${it.id}" }) { tr ->
+                                val isConfirming = tr.id in pendingAddedIds
+                                Column(
+                                    modifier = if (reduceMotion) Modifier else Modifier.animateItem(
+                                        fadeInSpec = tween(160),
+                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        fadeOutSpec = tween(220)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !isConfirming) {
+                                                val now = SystemClock.elapsedRealtime()
+                                                if (!PlaylistAddPolicy.canTriggerAction(lastAddTapMs, now)) {
+                                                    return@clickable
+                                                }
+                                                lastAddTapMs = now
+                                                onAddTrackToPlaylist(playlistId, tr) { added, msg ->
+                                                    inSheetFeedback = msg to added
+                                                    feedbackSeq++
+                                                    if (added) {
+                                                        pendingAddedIds = pendingAddedIds + tr.id
+                                                        scope.launch {
+                                                            delay(420L)
+                                                            pendingAddedIds = pendingAddedIds - tr.id
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(colors.surfaceMuted),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                            SpofyArtworkImage(tr.artworkUri, null, Modifier.fillMaxSize(), 44.dp)
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                tr.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                tr.artist,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier.size(40.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isConfirming) Icons.Rounded.Check else Icons.Rounded.Add,
+                                                contentDescription = if (isConfirming) "Ditambahkan" else "Tambahkan",
+                                                tint = colors.accentPrimary
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // In-sheet floating feedback pill (never occluded behind ModalBottomSheet window!)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = inSheetFeedback != null,
+                    enter = fadeIn(tween(150)) + slideInVertically { it / 2 },
+                    exit = fadeOut(tween(180)) + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                ) {
+                    inSheetFeedback?.let { (msg, isOk) ->
+                        Surface(
+                            color = if (isOk) colors.successContainer else colors.errorContainer,
+                            shape = CircleShape,
+                            shadowElevation = 4.dp,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (isOk) colors.accentPrimary.copy(alpha = 0.45f) else colors.errorPrimary.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isOk) Icons.Rounded.Check else Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = if (isOk) colors.onSuccess else colors.onError,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isOk) colors.onSuccess else colors.onError,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

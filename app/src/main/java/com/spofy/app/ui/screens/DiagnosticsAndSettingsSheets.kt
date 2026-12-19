@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AddToQueue
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
@@ -385,6 +386,8 @@ fun TrackActionsSheetContent(
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onOpenArtist: () -> Unit = {},
+    removeFromPlaylistLabel: String? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -440,6 +443,16 @@ fun TrackActionsSheetContent(
             ActionSheetRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Tambahkan ke Playlist") {
                 showPlaylistPick = true
             }
+            if (!removeFromPlaylistLabel.isNullOrBlank() && onRemoveFromPlaylist != null) {
+                ActionSheetRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = removeFromPlaylistLabel,
+                    tint = colors.errorPrimary
+                ) {
+                    onRemoveFromPlaylist()
+                    onClose()
+                }
+            }
             ActionSheetRow(Icons.Rounded.DownloadForOffline, "Simpan Offline") {
                 onPinOffline()
                 onClose()
@@ -494,6 +507,7 @@ fun TrackActionsSheetContent(
 private fun ActionSheetRow(
     icon: ImageVector,
     label: String,
+    tint: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -508,7 +522,7 @@ private fun ActionSheetRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = colors.accentPrimary)
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+        Icon(icon, contentDescription = null, tint = tint ?: colors.accentPrimary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = tint ?: colors.textPrimary)
     }
 }

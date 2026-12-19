@@ -207,6 +207,12 @@ interface SpofyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id = :playlistId AND track_id = :trackId)")
+    suspend fun existsInPlaylist(playlistId: String, trackId: String): Boolean
+
+    @Query("SELECT * FROM tracks WHERE is_available = 1 ORDER BY RANDOM() LIMIT :limit")
+    suspend fun getRandomAvailableTracks(limit: Int = 50): List<TrackEntity>
+
     @Query("DELETE FROM playlist_tracks WHERE id = :entryId")
     suspend fun deletePlaylistTrack(entryId: String)
 

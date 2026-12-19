@@ -178,6 +178,45 @@ data class CategoryHubUiState(
     val errorMessage: String? = null
 )
 
+object PlaylistAddPolicy {
+    const val ACTION_COOLDOWN_MS = 500L
+
+    fun canTriggerAction(
+        lastActionMs: Long,
+        nowMs: Long,
+        cooldownMs: Long = ACTION_COOLDOWN_MS
+    ): Boolean = lastActionMs <= 0L || (nowMs - lastActionMs) >= cooldownMs
+
+    fun filterAvailableTracks(
+        candidates: List<TrackEntity>,
+        existingIds: Set<String>
+    ): List<TrackEntity> = candidates.distinctBy { it.id }.filterNot { it.id in existingIds }
+
+    fun blendRecommendations(
+        seedTracks: List<TrackEntity>,
+        discoveryPool: List<TrackEntity>,
+        existingIds: Set<String>,
+        limit: Int = 25,
+        randomSeed: Long = System.currentTimeMillis()
+    ): List<TrackEntity> {
+        val rng = kotlin.random.Random(randomSeed)
+        val cleanSeeds = filterAvailableTracks(seedTracks, existingIds).shuffled(rng)
+        val cleanDiscovery = filterAvailableTracks(discoveryPool, existingIds).shuffled(rng)
+        val seedTarget = (limit * 0.6f).toInt()
+        val picked = LinkedHashMap<String, TrackEntity>(limit)
+        cleanSeeds.take(seedTarget).forEach { picked[it.id] = it }
+        for (tr in cleanDiscovery) {
+            if (picked.size >= limit) break
+            picked.putIfAbsent(tr.id, tr)
+        }
+        for (tr in cleanSeeds) {
+            if (picked.size >= limit) break
+            picked.putIfAbsent(tr.id, tr)
+        }
+        return picked.values.toList()
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -338,7 +377,14 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val _studioSearchLoading = MutableStateFlow(false)
     val studioSearchLoading: StateFlow<Boolean> = _studioSearchLoading.asStateFlow()
 
+    private val _playlistRecommendations = MutableStateFlow<List<TrackEntity>>(emptyList())
+    val playlistRecommendations: StateFlow<List<TrackEntity>> = _playlistRecommendations.asStateFlow()
+
+    private val _playlistRecommendationsLoading = MutableStateFlow(false)
+    val playlistRecommendationsLoading: StateFlow<Boolean> = _playlistRecommendationsLoading.asStateFlow()
+
     private var studioSearchJob: Job? = null
+    private var playlistRecsJob: Job? = null
     private var suggestionsJob: Job? = null
     private var mixRenderObserveJob: Job? = null
     private var categoryHubJob: Job? = null
@@ -1669,9 +1715,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPlaylistId.value = playlistId
     }
 
-    fun addTrackToPlaylist(playlistId: String, track: TrackEntity) {
+    fun addTrackToPlaylist(
+        playlistId: String,
+        track: TrackEntity,
+        onResult: ((added: Boolean, message: String) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             runCatching {
+                val alreadyExists = dao.existsInPlaylist(playlistId, track.id)
+                if (alreadyExists) {
+                    return@runCatching "\"${track.title}\" sudah ada di playlist." to false
+                }
                 dao.upsertTracks(listOf(track))
                 val nextOrder = dao.getNextPlaylistSortOrder(playlistId)
                 dao.insertPlaylistTrack(
@@ -1683,12 +1737,104 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         addedAtMs = System.currentTimeMillis()
                     )
                 )
-            }.onSuccess {
-                showBanner("\"${track.title}\" ditambahkan ke playlist.")
+                "\"${track.title}\" ditambahkan ke playlist." to true
+            }.onSuccess { (msg, added) ->
+                showBanner(msg)
+                onResult?.invoke(added, msg)
             }.onFailure {
-                showBanner("Gagal menambahkan lagu ke playlist.")
+                val msg = "Gagal menambahkan lagu ke playlist."
+                showBanner(msg)
+                onResult?.invoke(false, msg)
             }
         }
+    }
+
+    fun loadPlaylistRecommendations(
+        playlistId: String,
+        currentTracks: List<TrackEntity>,
+        refresh: Boolean = false
+    ) {
+        playlistRecsJob?.cancel()
+        playlistRecsJob = viewModelScope.launch {
+            _playlistRecommendationsLoading.value = true
+            val existingIds = currentTracks.map { it.id }.toSet()
+            val randomSeed = System.nanoTime()
+            val localPool = runCatching {
+                withContext(Dispatchers.IO) { dao.getRandomAvailableTracks(50) }
+            }.getOrDefault(emptyList()) + homeState.value.tracks + favoriteTracks.value
+
+            // Show immediate local shuffle so sheet never feels blank
+            val quickLocal = PlaylistAddPolicy.blendRecommendations(
+                seedTracks = emptyList(),
+                discoveryPool = localPool,
+                existingIds = existingIds,
+                limit = 25,
+                randomSeed = randomSeed
+            )
+            if (refresh || _playlistRecommendations.value.isEmpty() || quickLocal.isNotEmpty()) {
+                _playlistRecommendations.value = quickLocal
+            }
+
+            if (!ytClient.isTemporarilyRateLimited()) {
+                val fallbackQueries = listOf(
+                    "hits indonesia terbaru",
+                    "pop indonesia santai",
+                    "indie indonesia viral",
+                    "lagu barat populer",
+                    "acoustic hits"
+                )
+                val artistSeeds = (
+                    currentTracks.map { it.artist } +
+                        topArtists.value.map { it.artist }
+                    )
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+                    .distinct()
+                    .shuffled(kotlin.random.Random(randomSeed))
+                val chosenSeeds = buildList {
+                    artistSeeds.take(2).forEach { add(it) }
+                    if (size < 2) {
+                        add(fallbackQueries.random(kotlin.random.Random(randomSeed)))
+                    } else if (refresh) {
+                        add(fallbackQueries.random(kotlin.random.Random(randomSeed + 7L)))
+                    }
+                }.take(2)
+
+                val region = userPrefs.value.chartRegion
+                val seedResults = coroutineScope {
+                    chosenSeeds.map { q ->
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                ytClient.search(q, SearchFilterMode.SONGS, region).tracks
+                            }.getOrDefault(emptyList())
+                        }
+                    }.flatMap { it.await() }
+                }
+
+                if (seedResults.isNotEmpty()) {
+                    launch(Dispatchers.IO) { runCatching { dao.upsertTracks(seedResults) } }
+                }
+
+                // Re-read current playlist tracks defensively in case user added while loading
+                val latestExisting = runCatching {
+                    dao.observePlaylistTracks(playlistId).first().map { it.track.id }.toSet()
+                }.getOrDefault(existingIds)
+
+                _playlistRecommendations.value = PlaylistAddPolicy.blendRecommendations(
+                    seedTracks = seedResults,
+                    discoveryPool = localPool,
+                    existingIds = latestExisting,
+                    limit = 25,
+                    randomSeed = randomSeed
+                )
+            }
+            _playlistRecommendationsLoading.value = false
+        }
+    }
+
+    fun clearPlaylistRecommendations() {
+        playlistRecsJob?.cancel()
+        _playlistRecommendationsLoading.value = false
     }
 
     fun movePlaylistEntry(rows: List<PlaylistTrackRow>, fromIdx: Int, toIdx: Int) {
@@ -1701,8 +1847,26 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun removePlaylistEntry(entryId: String) {
-        viewModelScope.launch { runCatching { dao.deletePlaylistTrack(entryId) } }
+    fun removePlaylistEntry(
+        entryId: String,
+        trackTitle: String? = null,
+        playlistName: String? = null
+    ) {
+        viewModelScope.launch {
+            runCatching { dao.deletePlaylistTrack(entryId) }
+                .onSuccess {
+                    val msg = when {
+                        !trackTitle.isNullOrBlank() && !playlistName.isNullOrBlank() ->
+                            "\"$trackTitle\" dihapus dari \"$playlistName\"."
+                        !trackTitle.isNullOrBlank() -> "\"$trackTitle\" dihapus dari playlist."
+                        else -> "Lagu dihapus dari playlist."
+                    }
+                    showBanner(msg)
+                }
+                .onFailure {
+                    showBanner("Gagal menghapus lagu dari playlist.")
+                }
+        }
     }
 
     fun deletePlaylist(playlistId: String) {
