@@ -4,8 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -20,8 +22,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,18 +46,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
@@ -65,7 +76,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -77,6 +87,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +97,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -95,7 +108,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -119,9 +135,11 @@ import com.spofy.app.audio.studio.VolumeTransitionStyle
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.components.EmptyStateCard
+import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.tactileClickable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
@@ -164,7 +182,11 @@ fun StudioScreen(
     onResetOffsets: () -> Unit = {},
     onResetTransition: () -> Unit,
     onTogglePlay: () -> Unit,
-    onExportMix: (String) -> Unit
+    onExportMix: (String) -> Unit,
+    onlineSearchResults: List<TrackEntity> = emptyList(),
+    onlineSearchLoading: Boolean = false,
+    onSearchOnlineTracks: (String) -> Unit = {},
+    onClearOnlineSearch: () -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
     val scope = rememberCoroutineScope()
@@ -466,52 +488,107 @@ fun StudioScreen(
                     }
                 }
 
-                // 12 Spotify Presets Horizontal Strip
+                // 12 Spotify Presets Horizontal Strip with gliding crystal selection pill
                 item(key = "presets-carousel") {
                     val presets = TransitionPreset.entries
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp)
-                    ) {
-                        items(presets.size, key = { presets[it].name }) { idx ->
-                            val preset = presets[idx]
-                            val isSelected = studioState.preset == preset
-                            val cardBg by animateColorAsState(
-                                targetValue = if (isSelected) Color.White else Color(0xFF212226),
-                                animationSpec = tween(220),
-                                label = "presetCardBg"
-                            )
-                            val cardTextColor by animateColorAsState(
-                                targetValue = if (isSelected) Color.Black else Color.White,
-                                animationSpec = tween(220),
-                                label = "presetCardFg"
-                            )
-                            Surface(
-                                color = cardBg,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .height(50.dp)
-                                    .tactileClickable(reduceMotion = reduceMotion) { onSelectPreset(preset) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (preset == TransitionPreset.AUTO) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = cardTextColor,
-                                            modifier = Modifier.size(16.dp)
+                    val selectedPresetIdx = presets.indexOf(studioState.preset).coerceAtLeast(0)
+                    val presetBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+                    val targetBounds = presetBounds[selectedPresetIdx]
+                    val animX = remember { Animatable(0f) }
+                    val animW = remember { Animatable(0f) }
+                    var placedOnce by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(targetBounds, reduceMotion) {
+                        val (tx, tw) = targetBounds ?: return@LaunchedEffect
+                        if (!placedOnce || reduceMotion) {
+                            animX.snapTo(tx)
+                            animW.snapTo(tw)
+                            placedOnce = true
+                        } else {
+                            kotlinx.coroutines.coroutineScope {
+                                launch {
+                                    animX.animateTo(
+                                        tx,
+                                        spring(dampingRatio = 0.86f, stiffness = 380f)
+                                    )
+                                }
+                                launch {
+                                    animW.animateTo(
+                                        tw,
+                                        spring(dampingRatio = 0.86f, stiffness = 380f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 2.dp)
+                            .drawBehind {
+                                val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                                val idleColor = Color(0xFF212226)
+                                presetBounds.values.forEach { (px, pw) ->
+                                    if (pw > 1f) {
+                                        drawRoundRect(
+                                            color = idleColor,
+                                            topLeft = Offset(px, 0f),
+                                            size = Size(pw, size.height),
+                                            cornerRadius = corner
                                         )
                                     }
-                                    Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = cardTextColor,
-                                        maxLines = 1
+                                }
+                                val w = animW.value
+                                if (placedOnce && w > 2f) {
+                                    drawRoundRect(
+                                        color = Color.White,
+                                        topLeft = Offset(animX.value, 0f),
+                                        size = Size(w, size.height),
+                                        cornerRadius = corner
                                     )
+                                }
+                            }
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            presets.forEachIndexed { idx, preset ->
+                                val isSelected = idx == selectedPresetIdx
+                                val cardTextColor by animateColorAsState(
+                                    targetValue = if (isSelected) Color.Black else Color.White,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(140),
+                                    label = "presetCardFg"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .height(50.dp)
+                                        .onPlaced { coords ->
+                                            presetBounds[idx] = coords.positionInParent().x to coords.size.width.toFloat()
+                                        }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .tactileClickable(reduceMotion = reduceMotion) { onSelectPreset(preset) }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (preset == TransitionPreset.AUTO) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = cardTextColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = cardTextColor,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -804,14 +881,12 @@ fun StudioScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
-                    OutlinedTextField(
+                    SpofyInputField(
                         value = exportTitle,
                         onValueChange = { exportTitle = it },
-                        singleLine = true,
-                        label = { Text("Nama file mix (tanpa .wav)") },
-                        placeholder = { Text("Spofy_Transition_01") },
-                        isError = mixRenderError != null,
-                        supportingText = mixRenderError?.let { err -> { Text(err) } }
+                        label = "Nama file mix (tanpa .wav)",
+                        placeholder = "Spofy_Transition_01",
+                        errorText = mixRenderError
                     )
                 }
             },
@@ -841,9 +916,32 @@ fun StudioScreen(
 
     pickerForDeckA?.let { isDeckA ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val distinctTracks = remember(availableTracks) { availableTracks.distinctBy { it.id } }
+        var pickerQuery by remember(isDeckA) { mutableStateOf("") }
+        val trimmedQuery = pickerQuery.trim()
+        val localFiltered = remember(availableTracks, trimmedQuery) {
+            val distinct = availableTracks.distinctBy { it.id }
+            if (trimmedQuery.isBlank()) {
+                distinct
+            } else {
+                distinct.filter {
+                    it.title.contains(trimmedQuery, ignoreCase = true) ||
+                        it.artist.contains(trimmedQuery, ignoreCase = true)
+                }
+            }
+        }
+        val mergedTracks = remember(localFiltered, onlineSearchResults, trimmedQuery) {
+            if (trimmedQuery.length >= 2) {
+                (localFiltered + onlineSearchResults).distinctBy { it.id }
+            } else {
+                localFiltered
+            }
+        }
+
         ModalBottomSheet(
-            onDismissRequest = { pickerForDeckA = null },
+            onDismissRequest = {
+                onClearOnlineSearch()
+                pickerForDeckA = null
+            },
             sheetState = sheetState,
             containerColor = colors.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -851,6 +949,7 @@ fun StudioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -860,22 +959,91 @@ fun StudioScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary
                 )
-                if (distinctTracks.isEmpty()) {
+
+                // Soft frosted glass search bar inside Deck picker
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (pickerQuery.isEmpty()) {
+                            Text(
+                                text = "Cari lagu atau artis untuk Deck ${if (isDeckA) "A" else "B"}...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = pickerQuery,
+                            onValueChange = { next ->
+                                pickerQuery = next
+                                onSearchOnlineTracks(next)
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accentPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (onlineSearchLoading) {
+                        CircularProgressIndicator(
+                            color = colors.accentPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else if (pickerQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                pickerQuery = ""
+                                onClearOnlineSearch()
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Clear,
+                                contentDescription = "Hapus pencarian",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (mergedTracks.isEmpty() && !onlineSearchLoading) {
                     EmptyStateCard(
-                        title = "Belum ada track tersedia",
-                        message = "Muat chart di Home, cari di Cari, atau pindai folder lokal dahulu."
+                        title = if (trimmedQuery.isBlank()) "Belum ada track tersedia" else "Lagu tidak ditemukan",
+                        message = if (trimmedQuery.isBlank()) {
+                            "Ketik judul lagu atau nama artis di bar pencarian di atas."
+                        } else {
+                            "Tidak ada hasil cocok untuk \"$trimmedQuery\"."
+                        }
                     )
                 } else {
                     LazyColumn(modifier = Modifier.height(360.dp)) {
-                        items(distinctTracks, key = { it.id }) { track ->
+                        items(mergedTracks, key = { it.id }) { track ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
                                     .tactileClickable(reduceMotion) {
                                         onLoadDeck(isDeckA, track)
+                                        onClearOnlineSearch()
                                         pickerForDeckA = null
                                     }
-                                    .padding(vertical = 10.dp),
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -904,8 +1072,13 @@ fun StudioScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val subtitle = if (track.durationMs > 0L) {
+                                        "${track.artist} · ${formatDurationClock(track.durationMs)}"
+                                    } else {
+                                        track.artist
+                                    }
                                     Text(
-                                        text = "${track.artist} · ${track.codec}",
+                                        text = subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                         maxLines = 1,
@@ -1052,46 +1225,110 @@ private fun SpotifyDualWaveformWindow(
     val waveB = studioState.deckBWaveform.ifEmpty { waveA.reversed() }
 
     val hasSlip = studioState.deckAOffsetMs != 0L || studioState.deckBOffsetMs != 0L
-    val canvasHeight = if (focusedTab != null) 216.dp else if (hasSlip) 292.dp else 274.dp
-    val boxHeight = if (focusedTab != null) 202.dp else 244.dp
+    val boxHeight = if (focusedTab != null) 202.dp else 236.dp
     var dragDeckIsA by remember { mutableStateOf<Boolean?>(null) }
+    var isWaveInteracting by remember { mutableStateOf(false) }
+    var waveTouchNonce by remember { mutableIntStateOf(0) }
+    var showWaveControls by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(canvasHeight)
+    LaunchedEffect(waveTouchNonce, isWaveInteracting, focusedTab) {
+        if (focusedTab != null) {
+            showWaveControls = false
+            return@LaunchedEffect
+        }
+        if (isWaveInteracting) {
+            showWaveControls = true
+        } else if (waveTouchNonce > 0) {
+            showWaveControls = true
+            delay(2_000L)
+            showWaveControls = false
+        }
+    }
+
+    val beatTickAlpha by animateFloatAsState(
+        targetValue = if (focusedTab == null && showWaveControls) 1f else 0f,
+        animationSpec = if (reduceMotion) tween(1) else tween(200),
+        label = "beatTickAlpha"
+    )
+
+    val bpmEst = ((studioState.deckABpmTenths ?: studioState.deckBBpmTenths ?: 1200) / 10f).coerceIn(70f, 180f)
+    val winSpanSec = ((studioState.transitionBars * 4 * 60f) / bpmEst).coerceIn(3f, 28f)
+    val windowFrac = (winSpanSec / 55f).coerceIn(0.14f, 0.45f)
+    val deckABaseStart = (0.94f - windowFrac).coerceIn(0.25f, 0.80f)
+    val deckBBaseStart = 0.04f
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        AnimatedVisibility(
+            visible = focusedTab == null && showWaveControls,
+            enter = if (reduceMotion) fadeIn(tween(1)) else expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = if (reduceMotion) fadeOut(tween(1)) else shrinkVertically(tween(220)) + fadeOut(tween(180))
+        ) {
+            OverviewWaveformMinimap(
+                samples = waveA,
+                offsetMs = studioState.deckAOffsetMs,
+                baseStartFrac = deckABaseStart,
+                windowFrac = windowFrac,
+                isDeckA = true,
+                onScrubDeltaMs = { delta ->
+                    waveTouchNonce++
+                    onSlipDeckOffset(true, delta)
+                },
+                onInteractingChange = { interacting ->
+                    isWaveInteracting = interacting
+                    if (!interacting) waveTouchNonce++
+                }
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(boxHeight)
-                .align(Alignment.TopCenter)
                 .clipToBounds()
                 .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val winStart = size.width * 0.15f
-                        val winEnd = size.width * 0.85f
-                        val span = (winEnd - winStart).coerceAtLeast(1f)
-                        onScrubPlayhead(((offset.x - winStart) / span).coerceIn(0f, 1f))
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { startOffset ->
-                            // Upper half slides Deck A waveform cue; lower half slides Deck B waveform cue
-                            dragDeckIsA = startOffset.y < (size.height / 2f)
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val isDeckA = dragDeckIsA ?: true
-                            val deltaMs = -(dragAmount * 22f).toLong()
-                            if (deltaMs != 0L) {
-                                onSlipDeckOffset(isDeckA, deltaMs)
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        isWaveInteracting = true
+                        waveTouchNonce++
+                        val startPos = down.position
+                        val isDeckA = startPos.y < (size.height / 2f)
+                        dragDeckIsA = isDeckA
+                        var totalDx = 0f
+                        var dragged = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val anyPressed = event.changes.any { it.pressed }
+                            if (!anyPressed) break
+                            val activeChange = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                            val delta = activeChange.positionChange()
+                            totalDx += delta.x
+                            if (!dragged && kotlin.math.abs(totalDx) > touchSlop) {
+                                dragged = true
                             }
-                        },
-                        onDragEnd = { dragDeckIsA = null },
-                        onDragCancel = { dragDeckIsA = null }
-                    )
+                            if (dragged && delta.x != 0f) {
+                                activeChange.consume()
+                                val deltaMs = -(delta.x * 22f).toLong()
+                                if (deltaMs != 0L) {
+                                    onSlipDeckOffset(isDeckA, deltaMs)
+                                }
+                            }
+                        }
+
+                        if (!dragged) {
+                            val winStart = size.width * 0.15f
+                            val winEnd = size.width * 0.85f
+                            val span = (winEnd - winStart).coerceAtLeast(1f)
+                            onScrubPlayhead(((startPos.x - winStart) / span).coerceIn(0f, 1f))
+                        }
+                        dragDeckIsA = null
+                        isWaveInteracting = false
+                        waveTouchNonce++
+                    }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1109,11 +1346,11 @@ private fun SpotifyDualWaveformWindow(
                     cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
                 )
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.14f),
+                    color = Color.White.copy(alpha = 0.08f),
                     topLeft = Offset(winLeft, 0f),
                     size = Size(winWidth, h),
                     cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 0.6.dp.toPx())
                 )
 
                 // Dense Vertical Beatgrid Lines inside window
@@ -1130,9 +1367,9 @@ private fun SpotifyDualWaveformWindow(
                 }
 
                 // Draw Multi-Band RGB Stacked Waveforms (Deck A top, Deck B bottom)
-                val topCenterY = h * 0.25f
-                val botCenterY = h * 0.75f
-                val maxBarHalfH = h * 0.175f
+                val topCenterY = h * 0.24f
+                val botCenterY = h * 0.76f
+                val maxBarHalfH = h * 0.165f
 
                 fun drawRgbWave(samples: List<RgbWaveformBin>, centerY: Float, isDeckA: Boolean) {
                     val total = samples.size
@@ -1178,6 +1415,47 @@ private fun SpotifyDualWaveformWindow(
 
                 drawRgbWave(waveA, topCenterY, isDeckA = true)
                 drawRgbWave(waveB, botCenterY, isDeckA = false)
+
+                // Alternating White & Green Beat Phase Tick Strip (shown smoothly while touching waveform)
+                if (beatTickAlpha > 0.01f) {
+                    val seamY = h * 0.50f
+                    val tickSpacing = (winWidth / 18f).coerceAtLeast(10f)
+                    val shiftA = -((studioState.deckAOffsetMs / 1000f) * tickSpacing * 1.4f) % tickSpacing
+                    val shiftB = -((studioState.deckBOffsetMs / 1000f) * tickSpacing * 1.4f) % tickSpacing
+                    val totalTicks = (w / tickSpacing).toInt() + 2
+                    for (t in -1..totalTicks) {
+                        val txA = t * tickSpacing + shiftA
+                        if (txA in 0f..w) {
+                            val isGreen = (t and 1) == 0
+                            drawLine(
+                                color = if (isGreen) {
+                                    Color(0xFF1ED760).copy(alpha = beatTickAlpha)
+                                } else {
+                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
+                                },
+                                start = Offset(txA, seamY - 7.dp.toPx()),
+                                end = Offset(txA, seamY - 1.5.dp.toPx()),
+                                strokeWidth = if (isGreen) 2.dp.toPx() else 1.2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        val txB = t * tickSpacing + shiftB
+                        if (txB in 0f..w) {
+                            val isGreen = (t and 1) == 0
+                            drawLine(
+                                color = if (isGreen) {
+                                    Color(0xFF1ED760).copy(alpha = beatTickAlpha)
+                                } else {
+                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
+                                },
+                                start = Offset(txB, seamY + 1.5.dp.toPx()),
+                                end = Offset(txB, seamY + 7.dp.toPx()),
+                                strokeWidth = if (isGreen) 2.dp.toPx() else 1.2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                }
 
                 // Looping Beat Block Overlay on Deck A (matching WA0013/WA0023/WA0033/WA0048)
                 val showLoopOverlay = studioState.loopingStyle != LoopingTransitionStyle.NONE &&
@@ -1376,18 +1654,113 @@ private fun SpotifyDualWaveformWindow(
                 Icon(
                     imageVector = if (studioState.isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                     contentDescription = if (studioState.isPlaying) "Stop preview transisi" else "Putar preview transisi",
-                    tint = Color.White,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(22.dp)
+                )
+            }
+
+            // Left / Right precision cue nudge buttons revealed only while interacting with waveform
+            androidx.compose.animation.AnimatedVisibility(
+                visible = focusedTab == null && showWaveControls,
+                enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
+                exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 6.dp, top = 40.dp)
+            ) {
+                WaveformNudgeButton(
+                    isLeft = true,
+                    contentDescription = "Geser Deck A ke kiri",
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        waveTouchNonce++
+                        onSlipDeckOffset(true, -500L)
+                    }
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = focusedTab == null && showWaveControls,
+                enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
+                exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 6.dp, top = 40.dp)
+            ) {
+                WaveformNudgeButton(
+                    isLeft = false,
+                    contentDescription = "Geser Deck A ke kanan",
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        waveTouchNonce++
+                        onSlipDeckOffset(true, +500L)
+                    }
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = focusedTab == null && showWaveControls,
+                enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
+                exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 40.dp)
+            ) {
+                WaveformNudgeButton(
+                    isLeft = true,
+                    contentDescription = "Geser Deck B ke kiri",
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        waveTouchNonce++
+                        onSlipDeckOffset(false, -500L)
+                    }
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = focusedTab == null && showWaveControls,
+                enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
+                exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 40.dp)
+            ) {
+                WaveformNudgeButton(
+                    isLeft = false,
+                    contentDescription = "Geser Deck B ke kanan",
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        waveTouchNonce++
+                        onSlipDeckOffset(false, +500L)
+                    }
                 )
             }
         }
 
-        // Bottom-Center "8 bars v" pill + slip alignment readout in Overview mode
+        AnimatedVisibility(
+            visible = focusedTab == null && showWaveControls,
+            enter = if (reduceMotion) fadeIn(tween(1)) else expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = if (reduceMotion) fadeOut(tween(1)) else shrinkVertically(tween(220)) + fadeOut(tween(180))
+        ) {
+            OverviewWaveformMinimap(
+                samples = waveB,
+                offsetMs = studioState.deckBOffsetMs,
+                baseStartFrac = deckBBaseStart,
+                windowFrac = windowFrac,
+                isDeckA = false,
+                onScrubDeltaMs = { delta ->
+                    waveTouchNonce++
+                    onSlipDeckOffset(false, delta)
+                },
+                onInteractingChange = { interacting ->
+                    isWaveInteracting = interacting
+                    if (!interacting) waveTouchNonce++
+                }
+            )
+        }
+
         if (focusedTab == null) {
+
+            // Bottom-Center "8 bars v" pill + slip alignment readout in Overview mode
             Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1406,12 +1779,12 @@ private fun SpotifyDualWaveformWindow(
                         Text(
                             text = "${studioState.transitionBars} bars",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
+                            color = colors.textPrimary
                         )
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "Ubah panjang bar transisi",
-                            tint = Color.White,
+                            tint = colors.textPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1433,12 +1806,145 @@ private fun SpotifyDualWaveformWindow(
                                 studioState.deckBOffsetMs / 1000f
                             ),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF1ED760)
+                            color = colors.accentPrimary
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Full-track RGB overview minimap above Deck A and below Deck B showing exact transition
+ * bracket position along each song, supporting direct tap and drag scrubbing.
+ */
+@Composable
+private fun OverviewWaveformMinimap(
+    samples: List<RgbWaveformBin>,
+    offsetMs: Long,
+    baseStartFrac: Float,
+    windowFrac: Float,
+    isDeckA: Boolean,
+    onScrubDeltaMs: (Long) -> Unit,
+    onInteractingChange: (Boolean) -> Unit = {}
+) {
+    val startFrac = (baseStartFrac + (offsetMs / 55_000f)).coerceIn(0f, (1f - windowFrac).coerceAtLeast(0f))
+    val endFrac = (startFrac + windowFrac).coerceIn(windowFrac, 1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1A1B1E))
+            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .pointerInput(isDeckA, baseStartFrac, windowFrac, offsetMs) {
+                detectTapGestures { offset ->
+                    val targetCenter = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val targetStart = (targetCenter - windowFrac * 0.5f).coerceIn(0f, 1f - windowFrac)
+                    val targetOffsetMs = ((targetStart - baseStartFrac) * 55_000f).toLong().coerceIn(-30_000L, 30_000L)
+                    val delta = targetOffsetMs - offsetMs
+                    if (delta != 0L) onScrubDeltaMs(delta)
+                }
+            }
+            .pointerInput(isDeckA) {
+                detectHorizontalDragGestures(
+                    onDragStart = { onInteractingChange(true) },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val deltaMs = ((dragAmount / size.width.toFloat().coerceAtLeast(1f)) * 55_000f).toLong()
+                        if (deltaMs != 0L) onScrubDeltaMs(deltaMs)
+                    },
+                    onDragEnd = { onInteractingChange(false) },
+                    onDragCancel = { onInteractingChange(false) }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val count = samples.size.coerceAtLeast(1)
+            val barStep = w / count.toFloat()
+            val barW = (barStep * 0.85f).coerceAtLeast(1.5f)
+            val winLeft = w * startFrac
+            val winRight = w * endFrac
+
+            for (i in 0 until count) {
+                val x = i * barStep
+                val inWindow = x in winLeft..winRight
+                val alpha = if (inWindow) 0.96f else 0.30f
+                val bin = samples[i]
+                val totalH = (maxOf(bin.high, bin.low * 0.95f) * h * 0.88f).coerceAtLeast(3f)
+                val lowH = (bin.low * h * 0.58f).coerceAtLeast(2f)
+                val midH = (bin.mid * h * 0.30f).coerceAtLeast(1f)
+
+                drawRect(
+                    color = WaveHighBlue.copy(alpha = alpha),
+                    topLeft = Offset(x, h - totalH),
+                    size = Size(barW, totalH)
+                )
+                drawRect(
+                    color = WaveLowOrange.copy(alpha = alpha),
+                    topLeft = Offset(x, h - lowH),
+                    size = Size(barW, lowH)
+                )
+                drawRect(
+                    color = WaveMidCream.copy(alpha = alpha),
+                    topLeft = Offset(x, h - midH),
+                    size = Size(barW, midH)
+                )
+            }
+
+            // Subtle highlight backdrop + crisp double vertical white bracket bars
+            drawRect(
+                color = Color.White.copy(alpha = 0.08f),
+                topLeft = Offset(winLeft, 0f),
+                size = Size((winRight - winLeft).coerceAtLeast(2f), h)
+            )
+            val bracketW = 2.dp.toPx()
+            drawRect(
+                color = Color.White,
+                topLeft = Offset(winLeft, 0f),
+                size = Size(bracketW, h)
+            )
+            drawRect(
+                color = Color.White,
+                topLeft = Offset((winRight - bracketW).coerceAtLeast(0f), 0f),
+                size = Size(bracketW, h)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WaveformNudgeButton(
+    isLeft: Boolean,
+    contentDescription: String,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xCC26282C))
+            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isLeft) {
+                Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+            } else {
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight
+            },
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

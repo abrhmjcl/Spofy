@@ -102,8 +102,9 @@ class OfflineDownloadManager(
             if (copiedFromBuffer) {
                 true
             } else {
+                val firstUrl = resolved.streamUrl
                 val firstTry = runCatching {
-                    YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
+                    YouTubeChunkedDownloader.downloadToFile(okHttpClient, firstUrl, partFile)
                     verifyMediaHeader(partFile)
                 }.onFailure { err ->
                     lastErrorMsg = err.message
@@ -115,12 +116,17 @@ class OfflineDownloadManager(
                 } else {
                     partFile.delete()
                     runCatching {
-                        resolved = ytMusicClient.resolveAudioStream(track.externalId)
+                        resolved = ytMusicClient.resolveAudioStream(
+                            videoIdOrUrl = track.externalId,
+                            preferM4a = true,
+                            forceRefresh = true,
+                            excludeUrl = firstUrl
+                        )
                         YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
                         verifyMediaHeader(partFile)
                     }.onFailure { err ->
                         lastErrorMsg = err.message
-                        Log.e("SpofyOffline", "Retry download failed for ${track.id}: ${err.message}", err)
+                        Log.e("SpofyOffline", "M4A fallback download failed for ${track.id}: ${err.message}", err)
                     }.getOrDefault(false)
                 }
             }
@@ -140,7 +146,11 @@ class OfflineDownloadManager(
                 )
             )
             return@withContext DownloadResult.Failure(
-                "Unduhan offline gagal${lastErrorMsg?.let { ": $it" } ?: ". Coba lagi."}"
+                if (lastErrorMsg?.contains("403") == true || lastErrorMsg?.contains("memutus", ignoreCase = true) == true) {
+                    "Server audio menolak unduhan penuh (HTTP 403). Coba lagu lain atau tunggu sebentar."
+                } else {
+                    "Unduhan offline gagal${lastErrorMsg?.let { ": $it" } ?: ". Coba lagi."}"
+                }
             )
         }
 

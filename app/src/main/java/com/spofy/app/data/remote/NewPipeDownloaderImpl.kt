@@ -42,9 +42,16 @@ class NewPipeDownloaderImpl(
 
         client.newCall(reqBuilder.build()).execute().use { response ->
             if (response.code == 429) {
-                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                throw ReCaptchaException("RATE_LIMIT_429", request.url())
             }
             val bodyString = response.body?.string().orEmpty()
+            val isLoginGate = bodyString.contains("\"status\":\"LOGIN_REQUIRED\"") ||
+                bodyString.contains("\"status\": \"LOGIN_REQUIRED\"") ||
+                bodyString.contains("Sign in to confirm you're not a bot", ignoreCase = true) ||
+                bodyString.contains("Sign in to confirm you\\u0027re not a bot", ignoreCase = true)
+            if (isLoginGate) {
+                throw ReCaptchaException("LOGIN_REQUIRED_OR_RATE_LIMIT", request.url())
+            }
             val latestUrl = response.request.url.toString()
             return Response(
                 response.code,

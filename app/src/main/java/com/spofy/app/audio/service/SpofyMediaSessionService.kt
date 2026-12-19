@@ -12,9 +12,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.spofy.app.SpofyApplication
+import com.spofy.app.data.remote.StreamForbiddenException
 import com.spofy.app.data.remote.YouTubeChunkedDataSourceFactory
 
 /**
@@ -45,8 +48,18 @@ class SpofyMediaSessionService : MediaSessionService() {
         }
 
         val dataSourceFactory = YouTubeChunkedDataSourceFactory(this, container.okHttpClient)
+        val noForbiddenRetryPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val ex = loadErrorInfo.exception
+                if (ex is StreamForbiddenException || ex.cause is StreamForbiddenException) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(noForbiddenRetryPolicy)
 
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)

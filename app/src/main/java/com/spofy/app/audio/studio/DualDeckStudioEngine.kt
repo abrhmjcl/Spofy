@@ -595,8 +595,18 @@ class DualDeckStudioEngine(
     private var stopRequested = false
 
     private val playTokenSeq = AtomicLong(0L)
+    private val deckALoadSeq = AtomicLong(0L)
+    private val deckBLoadSeq = AtomicLong(0L)
     private var playJob: Job? = null
     private var activeAudioTrack: AudioTrack? = null
+
+    private val cacheLock = Any()
+    private val deckBufferCache = object : LinkedHashMap<String, DecodedDeckBuffer>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedDeckBuffer>?): Boolean = size > 4
+    }
+    private val studioMediaDir: File by lazy {
+        File(context.cacheDir, "studio_media").apply { mkdirs() }
+    }
 
     private fun currentSnapshot(s: StudioUiState = _state.value) = TransitionConfigSnapshot(
         preset = s.preset,
@@ -787,13 +797,24 @@ class DualDeckStudioEngine(
     }
 
     suspend fun loadTrackToDeck(isDeckA: Boolean, track: TrackEntity) {
+        val reqSeq = if (isDeckA) deckALoadSeq.incrementAndGet() else deckBLoadSeq.incrementAndGet()
         _state.value = _state.value.copy(
             deckALoading = if (isDeckA) true else _state.value.deckALoading,
             deckBLoading = if (!isDeckA) true else _state.value.deckBLoading,
             errorMessage = null
         )
+        val cacheKey = "${track.id}|$isDeckA"
+        val cachedDecoded = synchronized(cacheLock) { deckBufferCache[cacheKey] }
+
         runCatching {
-            val decoded = decodeTrackToBuffer(track)
+            val decoded = cachedDecoded ?: decodeTrackToBuffer(isDeckA, track).also { fresh ->
+                synchronized(cacheLock) {
+                    deckBufferCache[cacheKey] = fresh
+                }
+            }
+            val latestSeq = if (isDeckA) deckALoadSeq.get() else deckBLoadSeq.get()
+            if (latestSeq != reqSeq) return
+
             val resolvedTrack = if (track.durationMs <= 0L && decoded.durationMs > 0L) {
                 track.copy(durationMs = decoded.durationMs)
             } else {
@@ -809,7 +830,8 @@ class DualDeckStudioEngine(
                     deckAKeyLabel = decoded.keyLabel,
                     deckAWaveform = decoded.waveformPeaks,
                     deckAPositionMs = decoded.analysis.introCueInMs,
-                    deckALoading = false
+                    deckALoading = false,
+                    errorMessage = null
                 )
             } else {
                 deckBBuffer = decoded
@@ -821,10 +843,13 @@ class DualDeckStudioEngine(
                     deckBKeyLabel = decoded.keyLabel,
                     deckBWaveform = decoded.waveformPeaks,
                     deckBPositionMs = decoded.analysis.introCueInMs,
-                    deckBLoading = false
+                    deckBLoading = false,
+                    errorMessage = null
                 )
             }
         }.onFailure { err ->
+            val latestSeq = if (isDeckA) deckALoadSeq.get() else deckBLoadSeq.get()
+            if (latestSeq != reqSeq) return
             _state.value = _state.value.copy(
                 deckALoading = if (isDeckA) false else _state.value.deckALoading,
                 deckBLoading = if (!isDeckA) false else _state.value.deckBLoading,
@@ -1164,10 +1189,9 @@ class DualDeckStudioEngine(
         }
     }
 
-    private suspend fun decodeTrackToBuffer(track: TrackEntity): DecodedDeckBuffer =
+    private suspend fun decodeTrackToBuffer(isDeckA: Boolean, track: TrackEntity): DecodedDeckBuffer =
         withContext(Dispatchers.IO) {
             val cached = dao.getOfflineAsset(track.id)
-            var tempFile: File? = null
             val sourcePath: String?
             val sourceUri: Uri?
 
@@ -1178,36 +1202,58 @@ class DualDeckStudioEngine(
                 sourcePath = null
                 sourceUri = Uri.parse(track.streamOrUri)
             } else {
-                val tmp = File(context.cacheDir, "studio_tmp_${track.externalId.replace(Regex("[^A-Za-z0-9_-]"), "_")}.media")
-                tempFile = tmp
-                val reused = track.streamOrUri.contains("googlevideo.com") &&
-                    YouTubeChunkedDownloader.tryCopyCachedBuffer(track.streamOrUri, tmp)
-                if (!reused) {
-                    val resolved = ytMusicClient.resolveAudioStream(track.externalId)
-                    if (!YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, tmp)) {
-                        YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, tmp)
+                val safeName = track.externalId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val diskFile = File(studioMediaDir, "$safeName.media")
+                if (!diskFile.exists() || diskFile.length() < 4_096L) {
+                    val reused = track.streamOrUri.contains("googlevideo.com") &&
+                        YouTubeChunkedDownloader.tryCopyCachedBuffer(track.streamOrUri, diskFile)
+                    if (!reused) {
+                        var resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = true)
+                        if (!YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, diskFile)) {
+                            val dlOk = runCatching {
+                                YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, diskFile)
+                            }.isSuccess
+                            if (!dlOk) {
+                                // Retry once with a fresh non-cached URL fallback (Opus/M4A swap)
+                                diskFile.delete()
+                                resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = false)
+                                YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, diskFile)
+                            }
+                        }
                     }
+                    trimStudioMediaCache()
+                } else {
+                    diskFile.setLastModified(System.currentTimeMillis())
                 }
-                sourcePath = tmp.absolutePath
+                sourcePath = diskFile.absolutePath
                 sourceUri = null
             }
 
-            try {
-                val pcm44k = decodeWithMediaCodec(sourcePath, sourceUri)
-                if (pcm44k.isEmpty()) error("Audio PCM kosong.")
-                val durationMs = (pcm44k.size / 2 * 1000L) / TARGET_SAMPLE_RATE
-                val mono22 = FloatArray(max(1, pcm44k.size / 4)) { idx ->
-                    val base = idx * 4
-                    ((pcm44k[base] + pcm44k[base + 1]) * 0.5f) / 32768f
+            val pcm44k = decodeWithMediaCodec(sourcePath, sourceUri, isDeckA = isDeckA)
+            if (pcm44k.isEmpty()) error("Audio PCM kosong atau format tidak didukung.")
+            val durationMs = (pcm44k.size / 2 * 1000L) / TARGET_SAMPLE_RATE
+            val mono22 = FloatArray(max(1, pcm44k.size / 4)) { idx ->
+                val base = idx * 4
+                ((pcm44k[base] + pcm44k[base + 1]) * 0.5f) / 32768f
+            }
+            val analysis = CuepointBeatAnalyzer.analyze(mono22, durationMs)
+            val waveform = extractRgbWaveform(pcm44k, barCount = 72)
+            val keyLabel = computeCamelotKeyLabel(track, analysis.estimatedBpmTenths)
+            DecodedDeckBuffer(track, pcm44k, durationMs, analysis, waveform, keyLabel)
+        }
+
+    private fun trimStudioMediaCache() {
+        runCatching {
+            val files = studioMediaDir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+            var totalBytes = 0L
+            for ((idx, f) in files.withIndex()) {
+                totalBytes += f.length()
+                if (idx >= 4 || totalBytes > 35L * 1024L * 1024L) {
+                    f.delete()
                 }
-                val analysis = CuepointBeatAnalyzer.analyze(mono22, durationMs)
-                val waveform = extractRgbWaveform(pcm44k, barCount = 72)
-                val keyLabel = computeCamelotKeyLabel(track, analysis.estimatedBpmTenths)
-                DecodedDeckBuffer(track, pcm44k, durationMs, analysis, waveform, keyLabel)
-            } finally {
-                tempFile?.delete()
             }
         }
+    }
 
     private fun extractRgbWaveform(pcm44k: ShortArray, barCount: Int): List<RgbWaveformBin> {
         val totalFrames = pcm44k.size / 2
@@ -1272,7 +1318,7 @@ class DualDeckStudioEngine(
         return camelotCodes[seed % camelotCodes.size]
     }
 
-    private fun decodeWithMediaCodec(path: String?, uri: Uri?): ShortArray {
+    private fun decodeWithMediaCodec(path: String?, uri: Uri?, isDeckA: Boolean): ShortArray {
         val extractor = MediaExtractor()
         try {
             if (path != null) {
@@ -1313,9 +1359,21 @@ class DualDeckStudioEngine(
             }
             var pcmEncoding = readPcmEncoding(format)
 
-            // Cap buffer to 180 seconds stereo PCM (max ~31.7 MB primitive array, zero boxing)
-            val maxOutputShorts = TARGET_SAMPLE_RATE * 2 * 180
+            // Decode fast 55s transition window (3.3x faster & lower RAM than 180s full track)
+            val maxOutputShorts = TARGET_SAMPLE_RATE * 2 * MAX_STUDIO_DECODE_SECONDS
             val outBufPrimitive = PrimitiveShortBuffer(maxOutputShorts)
+            val scratch = ShortScratch()
+
+            // For Deck A (outro transition), jump straight near the last 55s when track duration is known
+            if (isDeckA && format.containsKey(MediaFormat.KEY_DURATION)) {
+                val totalUs = format.getLong(MediaFormat.KEY_DURATION)
+                val windowUs = MAX_STUDIO_DECODE_SECONDS * 1_000_000L
+                if (totalUs > windowUs + 10_000_000L) {
+                    runCatching {
+                        extractor.seekTo(totalUs - windowUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    }
+                }
+            }
 
             if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW, ignoreCase = true)) {
                 val maxIn = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -1330,9 +1388,9 @@ class DualDeckStudioEngine(
                     if (sampleSize <= 0) break
                     rawBuf.position(0)
                     rawBuf.limit(sampleSize)
-                    val srcShorts = extractRawPcmShorts(rawBuf, sampleSize, pcmEncoding)
-                    if (srcShorts.isNotEmpty()) {
-                        appendResampledStereo(srcShorts, srcChannels, srcSampleRate, outBufPrimitive, maxOutputShorts)
+                    val count = readRawPcmIntoScratch(rawBuf, sampleSize, pcmEncoding, scratch)
+                    if (count > 0) {
+                        appendResampledStereo(scratch.data, count, srcChannels, srcSampleRate, outBufPrimitive, maxOutputShorts)
                     }
                     if (!extractor.advance()) break
                 }
@@ -1351,7 +1409,7 @@ class DualDeckStudioEngine(
             try {
                 while (!sawOutputEos && outBufPrimitive.size < maxOutputShorts) {
                     if (!sawInputEos) {
-                        val inIdx = codec.dequeueInputBuffer(5_000L)
+                        val inIdx = codec.dequeueInputBuffer(4_000L)
                         if (inIdx >= 0) {
                             val inBuf = codec.getInputBuffer(inIdx)
                             if (inBuf != null) {
@@ -1368,16 +1426,16 @@ class DualDeckStudioEngine(
                         }
                     }
 
-                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 4_000L)
                     if (outIdx >= 0) {
                         stalledLoops = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val srcShorts = extractRawPcmShorts(outBuf, bufferInfo.size, pcmEncoding)
-                            if (srcShorts.isNotEmpty()) {
-                                appendResampledStereo(srcShorts, srcChannels, srcSampleRate, outBufPrimitive, maxOutputShorts)
+                            val count = readRawPcmIntoScratch(outBuf, bufferInfo.size, pcmEncoding, scratch)
+                            if (count > 0) {
+                                appendResampledStereo(scratch.data, count, srcChannels, srcSampleRate, outBufPrimitive, maxOutputShorts)
                             }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
@@ -1396,7 +1454,7 @@ class DualDeckStudioEngine(
                         pcmEncoding = readPcmEncoding(outFmt)
                     } else if (sawInputEos) {
                         stalledLoops++
-                        if (stalledLoops > 400) break
+                        if (stalledLoops > 220) break
                     }
                 }
             } finally {
@@ -1410,6 +1468,15 @@ class DualDeckStudioEngine(
         }
     }
 
+    private class ShortScratch {
+        var data: ShortArray = ShortArray(8_192)
+        fun ensureCapacity(needed: Int) {
+            if (needed > data.size) {
+                data = ShortArray(max(needed, data.size * 2))
+            }
+        }
+    }
+
     private fun readPcmEncoding(format: MediaFormat): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
             format.containsKey(MediaFormat.KEY_PCM_ENCODING)
@@ -1420,26 +1487,38 @@ class DualDeckStudioEngine(
         }
     }
 
-    private fun extractRawPcmShorts(buf: ByteBuffer, byteCount: Int, pcmEncoding: Int): ShortArray {
-        if (byteCount <= 0) return ShortArray(0)
+    private fun readRawPcmIntoScratch(
+        buf: ByteBuffer,
+        byteCount: Int,
+        pcmEncoding: Int,
+        scratch: ShortScratch
+    ): Int {
+        if (byteCount <= 0) return 0
         buf.order(ByteOrder.LITTLE_ENDIAN)
         return when (pcmEncoding) {
             AudioFormat.ENCODING_PCM_8BIT -> {
-                val out = ShortArray(byteCount)
+                scratch.ensureCapacity(byteCount)
+                val out = scratch.data
                 for (i in 0 until byteCount) {
                     val unsigned = buf.get().toInt() and 0xFF
                     out[i] = ((unsigned - 128) shl 8).toShort()
                 }
-                out
+                byteCount
             }
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val count = byteCount / 4
+                scratch.ensureCapacity(count)
+                val out = scratch.data
                 val fBuf = buf.asFloatBuffer()
-                ShortArray(count) { (fBuf.get().coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+                for (i in 0 until count) {
+                    out[i] = (fBuf.get().coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                count
             }
             21 -> {
                 val count = byteCount / 3
-                val out = ShortArray(count)
+                scratch.ensureCapacity(count)
+                val out = scratch.data
                 for (i in 0 until count) {
                     val b0 = buf.get().toInt() and 0xFF
                     val b1 = buf.get().toInt() and 0xFF
@@ -1447,31 +1526,38 @@ class DualDeckStudioEngine(
                     val sample24 = (b2 shl 16) or (b1 shl 8) or b0
                     out[i] = (sample24 shr 8).toShort()
                 }
-                out
+                count
             }
             22 -> {
                 val count = byteCount / 4
+                scratch.ensureCapacity(count)
+                val out = scratch.data
                 val iBuf = buf.asIntBuffer()
-                ShortArray(count) { (iBuf.get() shr 16).toShort() }
+                for (i in 0 until count) {
+                    out[i] = (iBuf.get() shr 16).toShort()
+                }
+                count
             }
             else -> {
                 val shortBuf = buf.asShortBuffer()
-                val arr = ShortArray(shortBuf.remaining())
-                shortBuf.get(arr)
-                arr
+                val count = shortBuf.remaining()
+                scratch.ensureCapacity(count)
+                shortBuf.get(scratch.data, 0, count)
+                count
             }
         }
     }
 
     private fun appendResampledStereo(
         src: ShortArray,
+        srcCount: Int,
         srcChannels: Int,
         srcRate: Int,
         dst: PrimitiveShortBuffer,
         maxOut: Int
     ) {
         val ch = srcChannels.coerceAtLeast(1)
-        val srcFrames = src.size / ch
+        val srcFrames = srcCount / ch
         if (srcFrames <= 0) return
 
         val ratio = srcRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
@@ -1737,6 +1823,7 @@ class DualDeckStudioEngine(
 
     companion object {
         const val TARGET_SAMPLE_RATE = 44_100
+        private const val MAX_STUDIO_DECODE_SECONDS = 55
         private const val MAX_UNDO_STEPS = 25
     }
 }

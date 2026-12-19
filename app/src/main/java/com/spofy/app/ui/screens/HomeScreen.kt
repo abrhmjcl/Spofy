@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
@@ -37,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,8 +56,9 @@ import com.spofy.app.ui.HomeUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
-import com.spofy.app.ui.components.LiquidAnimatedPillButton
+import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.LoadingSkeletonList
+import com.spofy.app.ui.components.MiniEqualizerBars
 import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.tactileClickable
@@ -76,67 +80,65 @@ fun HomeScreen(
 ) {
     val colors = LocalSpofyColors.current
 
-    val listStateHeaderMod = homeState.filterMode
-    AnimatedContent(
-        targetState = Triple(
-            homeState.isLoading && homeState.tracks.isEmpty(),
-            homeState.errorMessage != null && homeState.tracks.isEmpty(),
-            listStateHeaderMod
-        ),
-        transitionSpec = {
-            if (reduceMotion) fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-            else fadeIn(tween(180)) togetherWith fadeOut(tween(130))
-        },
-        label = "homeContentTransition",
-        modifier = Modifier.fillMaxSize()
-    ) { (showSkeleton, showError, mode) ->
+    val filterModes = remember {
+        listOf(
+            HomeFilterMode.SONGS_ONLY,
+            HomeFilterMode.PERSONAL_TOP,
+            HomeFilterMode.VIDEOS_REMIX
+        )
+    }
+    val filterLabels = remember { listOf("Semua", "Personal Top", "Tersimpan") }
+    val activeFilterIdx = filterModes.indexOf(homeState.filterMode).coerceAtLeast(0)
+
+    val regionCodes = remember { listOf("ID", "US", "GLOBAL") }
+    val regionLabels = remember { listOf("Chart ID", "Chart US", "Global") }
+    val activeRegionIdx = if (homeState.filterMode != HomeFilterMode.PERSONAL_TOP) {
+        regionCodes.indexOf(chartRegion)
+    } else {
+        -1
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Keep gliding pill rows OUTSIDE AnimatedContent so animX/animW persist and glide smoothly
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidGlidingPillRow(
+                labels = filterLabels,
+                selectedIndex = activeFilterIdx,
+                reduceMotion = reduceMotion,
+                onSelect = { idx -> onSelectFilter(filterModes[idx]) }
+            )
+            LiquidGlidingPillRow(
+                labels = regionLabels,
+                selectedIndex = activeRegionIdx,
+                reduceMotion = reduceMotion,
+                useMutedSelectedStyle = true,
+                onSelect = { idx -> onSelectRegion(regionCodes[idx]) }
+            )
+        }
+
+        val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty()
+        val showError = homeState.errorMessage != null && homeState.tracks.isEmpty()
+        val mode = homeState.filterMode
+
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 14.dp,
                 end = 14.dp,
-                top = 6.dp,
+                top = 8.dp,
                 bottom = bottomReserve
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            item(key = "home-filter-pills") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val filterChips = listOf(
-                        Triple("Semua", homeState.filterMode == HomeFilterMode.SONGS_ONLY) {
-                            onSelectFilter(HomeFilterMode.SONGS_ONLY)
-                        },
-                        Triple("Personal Top", homeState.filterMode == HomeFilterMode.PERSONAL_TOP) {
-                            onSelectFilter(HomeFilterMode.PERSONAL_TOP)
-                        },
-                        Triple("Tersimpan", homeState.filterMode == HomeFilterMode.VIDEOS_REMIX) {
-                            onSelectFilter(HomeFilterMode.VIDEOS_REMIX)
-                        }
-                    )
-                    items(filterChips.size) { i ->
-                        val (label, selected, onClick) = filterChips[i]
-                        LiquidAnimatedPillButton(
-                            label = label,
-                            selected = selected,
-                            reduceMotion = reduceMotion,
-                            onClick = onClick
-                        )
-                    }
-
-                    val regions = listOf("ID" to "Chart ID", "US" to "Chart US", "GLOBAL" to "Global")
-                    items(regions.size) { i ->
-                        val (reg, label) = regions[i]
-                        val selected = chartRegion == reg && homeState.filterMode != HomeFilterMode.PERSONAL_TOP
-                        LiquidAnimatedPillButton(
-                            label = label,
-                            selected = selected,
-                            reduceMotion = reduceMotion,
-                            useMutedSelectedStyle = true,
-                            onClick = { onSelectRegion(reg) }
-                        )
-                    }
-                }
-            }
 
             if (homeState.isOfflineFallback) {
                 item(key = "home-offline-banner") {
@@ -380,10 +382,7 @@ fun HomeScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.textSecondary,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .tactileClickable(reduceMotion) { onOpenArtist(tr.artist) }
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -444,7 +443,7 @@ private fun QuickShortcutCard(
     val colors = LocalSpofyColors.current
 
     Surface(
-        color = if (isActive) colors.accentPrimary.copy(alpha = 0.22f) else colors.surfaceMuted,
+        color = colors.surfaceMuted,
         shape = RoundedCornerShape(6.dp),
         modifier = modifier
             .height(54.dp)
@@ -481,14 +480,22 @@ private fun QuickShortcutCard(
                 }
             }
 
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (isActive) colors.accentPrimary else colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.padding(horizontal = 10.dp)
-            )
+            ) {
+                if (isActive) {
+                    MiniEqualizerBars(color = colors.accentPrimary)
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = if (isActive) colors.accentPrimary else colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -61,6 +63,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -79,13 +83,16 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,7 +104,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -106,35 +112,52 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Precision
 import com.spofy.app.core.design.LocalSpofyColors
-import com.spofy.app.core.design.supportsNativeGlassBlur
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.Color as AndroidColor
 import com.spofy.app.core.state.PlaybackLifecycleState
 import com.spofy.app.core.state.PlaybackMode
 import com.spofy.app.core.state.PlaybackSessionModel
+import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
+import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
+import com.spofy.app.ui.components.rememberSmoothPositionMs
 import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingPane(
     track: TrackEntity?,
@@ -156,12 +179,20 @@ fun NowPlayingPane(
     onPlayQueueTrack: (TrackEntity) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
+    playlists: List<PlaylistEntity> = emptyList(),
+    isFavorite: Boolean = false,
+    onToggleFavorite: (TrackEntity) -> Unit = {},
+    onAddToPlaylist: (String, TrackEntity) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (String, TrackEntity) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
+    positionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSpofyColors.current
     var innerTab by remember { mutableIntStateOf(0) } // 0 = Spotify Liquid Player, 1 = Full Lyrics, 2 = Queue
     var menuExpanded by remember { mutableStateOf(false) }
+    var showPlaylistSheet by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
 
     BackHandler(enabled = showDismissHandle && innerTab != 0) {
         innerTab = 0
@@ -170,55 +201,92 @@ fun NowPlayingPane(
         onDismiss()
     }
 
+    val context = LocalContext.current
+    val artUrl = track?.artworkUri
+    var ambientTopTarget by remember { mutableStateOf(Color(0xFF1A2A24)) }
+    var ambientMidTarget by remember { mutableStateOf(Color(0xFF121619)) }
+
+    LaunchedEffect(artUrl) {
+        if (artUrl.isNullOrBlank()) {
+            ambientTopTarget = Color(0xFF162C22)
+            ambientMidTarget = Color(0xFF0E1314)
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = coil.Coil.imageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(artUrl)
+                    .size(16, 16)
+                    .precision(Precision.EXACT)
+                    .allowHardware(false)
+                    .build()
+                val result = loader.execute(req)
+                val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                var rSum = 0L; var gSum = 0L; var bSum = 0L; var count = 0L
+                for (y in 0 until bmp.height) {
+                    for (x in 0 until bmp.width) {
+                        val px = bmp.getPixel(x, y)
+                        rSum += AndroidColor.red(px)
+                        gSum += AndroidColor.green(px)
+                        bSum += AndroidColor.blue(px)
+                        count++
+                    }
+                }
+                if (count == 0L) return@runCatching null
+                val hsv = FloatArray(3)
+                AndroidColor.RGBToHSV((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt(), hsv)
+                val sat = hsv[1].coerceIn(0.28f, 0.65f)
+                val topColor = Color(AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, hsv[2].coerceIn(0.26f, 0.42f))))
+                val midColor = Color(AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 18f) % 360f, sat * 0.72f, 0.16f)))
+                topColor to midColor
+            }.getOrNull()
+        }
+        if (extracted != null) {
+            ambientTopTarget = extracted.first
+            ambientMidTarget = extracted.second
+        }
+    }
+
+    val ambientTop by animateColorAsState(ambientTopTarget, tween(420), label = "AmbientTop")
+    val ambientMid by animateColorAsState(ambientMidTarget, tween(420), label = "AmbientMid")
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0E0E11))
+            .background(Color(0xFF0A0B0E))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {}
             )
     ) {
-        // Apple Liquid Glass dynamic ambient artwork backdrop
-        if (!track?.artworkUri.isNullOrBlank()) {
-            val backdropMod = Modifier
+        // Silky banding-free Spicetify-style ambient color mesh (0ms GPU blur, zero posterization)
+        Box(
+            modifier = Modifier
                 .fillMaxSize()
-                .let { if (supportsNativeGlassBlur()) it.blur(42.dp) else it }
-            AsyncImage(
-                model = track?.artworkUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = backdropMod
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color(0xAA0C0D10),
-                                0.48f to Color(0xCE101116),
-                                1.0f to Color(0xF709090B)
-                            )
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to ambientTop,
+                            0.46f to ambientMid,
+                            1.0f to Color(0xFF090A0C)
                         )
                     )
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                colors.accentPrimary.copy(alpha = 0.28f),
-                                Color(0xFF101114),
-                                Color(0xFF09090B)
-                            )
-                        )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(ambientTop.copy(alpha = 0.36f), Color.Transparent),
+                        center = Offset(320f, 340f),
+                        radius = 1100f
                     )
-            )
-        }
+                )
+        )
 
         Column(
             modifier = Modifier
@@ -325,8 +393,11 @@ fun NowPlayingPane(
                                     color = Color(0xFFC8C8D0),
                                     maxLines = 1
                                 )
+                                val cleanAlbum = track?.album?.takeIf {
+                                    it.isNotBlank() && it != "&" && it.length > 1
+                                }
                                 Text(
-                                    text = track?.album?.ifBlank { track.artist } ?: "Spofy",
+                                    text = cleanAlbum ?: track?.artist ?: "Spofy",
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp
@@ -390,6 +461,29 @@ fun NowPlayingPane(
                         )
                         if (track != null) {
                             DropdownMenuItem(
+                                text = {
+                                    Text(if (isFavorite) "Hapus dari Favorit" else "Tambahkan ke Favorit")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        null
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleFavorite(track)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Tambahkan ke Playlist") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    showPlaylistSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Simpan ke Cache Offline") },
                                 leadingIcon = { Icon(Icons.Rounded.DownloadForOffline, null) },
                                 onClick = {
@@ -445,11 +539,16 @@ fun NowPlayingPane(
                         when (modeIdx) {
                             1 -> Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                 KaraokeLyricsTab(
+                                    track = track,
                                     playbackState = playbackState,
+                                    positionMsFlow = positionMsFlow,
                                     lyricsState = lyricsState,
                                     bluetoothOffsetMs = bluetoothOffsetMs,
                                     reduceMotion = reduceMotion,
                                     onSeek = onSeek,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onSkipPrev = onSkipPrev,
+                                    onSkipNext = onSkipNext,
                                     onAdjustLyricOffset = onAdjustLyricOffset,
                                     onOpenBluetoothCalibration = onOpenDiagnostics
                                 )
@@ -458,6 +557,7 @@ fun NowPlayingPane(
                             else -> SpotifyLiquidPlayerContent(
                                 track = track,
                                 playbackState = playbackState,
+                                positionMsFlow = positionMsFlow,
                                 lyricsState = lyricsState,
                                 bluetoothOffsetMs = bluetoothOffsetMs,
                                 queueSize = queue.size,
@@ -471,6 +571,9 @@ fun NowPlayingPane(
                                 onOpenDiagnostics = onOpenDiagnostics,
                                 onOpenLyrics = { innerTab = 1 },
                                 onOpenQueue = { innerTab = 2 },
+                                isFavorite = isFavorite,
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onOpenPlaylistPicker = { showPlaylistSheet = true },
                                 onOpenArtist = onOpenArtist
                             )
                         }
@@ -509,12 +612,110 @@ fun NowPlayingPane(
             }
         }
     }
+
+    if (showPlaylistSheet && track != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                showPlaylistSheet = false
+                newPlaylistName = ""
+            },
+            sheetState = sheetState,
+            containerColor = Color(0xFF1A1C20)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Tambahkan ke Playlist / Offline",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Text(
+                    text = "${track.title} · ${track.artist}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB3B7BE),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .tactileClickable(reduceMotion = reduceMotion) {
+                            onPinOffline(track)
+                            showPlaylistSheet = false
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Rounded.DownloadForOffline, null, tint = Color(0xFF1ED760))
+                    Text("Simpan Offline (Cache)", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SpofyInputField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it.take(60) },
+                        placeholder = "Nama playlist baru...",
+                        containerColor = Color(0xFF282B31),
+                        textColor = Color.White,
+                        placeholderColor = Color(0xFFB3B7BE),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        enabled = newPlaylistName.trim().isNotEmpty(),
+                        onClick = {
+                            onCreatePlaylistAndAdd(newPlaylistName.trim(), track)
+                            newPlaylistName = ""
+                            showPlaylistSheet = false
+                        }
+                    ) {
+                        Text(
+                            text = "Buat",
+                            color = if (newPlaylistName.trim().isNotEmpty()) Color(0xFF1ED760) else Color(0xFF6B7078)
+                        )
+                    }
+                }
+                if (playlists.isNotEmpty()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
+                    playlists.forEach { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .tactileClickable(reduceMotion = reduceMotion) {
+                                    onAddToPlaylist(pl.id, track)
+                                    showPlaylistSheet = false
+                                }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = Color.White.copy(alpha = 0.85f))
+                            Text(pl.name, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun SpotifyLiquidPlayerContent(
     track: TrackEntity,
     playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>?,
     lyricsState: LyricsUiState,
     bluetoothOffsetMs: Int,
     queueSize: Int,
@@ -528,6 +729,9 @@ private fun SpotifyLiquidPlayerContent(
     onOpenDiagnostics: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    onOpenPlaylistPicker: () -> Unit = {},
     onOpenArtist: (String) -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -535,21 +739,30 @@ private fun SpotifyLiquidPlayerContent(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var pinnedSaved by remember(track.id) { mutableStateOf(false) }
 
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
-    val currentMs = if (isDragging) {
-        (dragFraction * totalMs).toLong()
+    val effectivePosMs by if (positionMsFlow != null) {
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
+    } else {
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 33L)
+    }
+    val rawPosMs = if (positionMsFlow != null) {
+        (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
     } else {
         playbackState.positionMs.coerceIn(0L, totalMs)
     }
+    val currentMs = if (isDragging) {
+        (dragFraction * totalMs).toLong()
+    } else {
+        rawPosMs
+    }
     val playFraction = if (isDragging) dragFraction else (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
 
-    val effectivePosMs by rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs)
     val liveLines = lyricsState.parsed.lines
     val liveLineIdx = remember(effectivePosMs, liveLines, lyricsState.parsed.tier) {
         resolveActiveLyricIndex(lyricsState, effectivePosMs)
     }
 
-    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val artScale by animateFloatAsState(
         targetValue = if (isPlaying || reduceMotion) 1.0f else 0.94f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
@@ -573,14 +786,12 @@ private fun SpotifyLiquidPlayerContent(
                     scaleX = artScale
                     scaleY = artScale
                 }
-                .shadow(22.dp, RoundedCornerShape(14.dp), clip = false)
+                .shadow(10.dp, RoundedCornerShape(14.dp), clip = false)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF1A1B20))
                 .border(
-                    width = 0.7.dp,
-                    brush = Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.05f))
-                    ),
+                    width = 0.5.dp,
+                    color = Color.White.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(14.dp)
                 ),
             contentAlignment = Alignment.Center
@@ -624,6 +835,7 @@ private fun SpotifyLiquidPlayerContent(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.basicMarquee()
                 )
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = track.artist,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
@@ -642,12 +854,27 @@ private fun SpotifyLiquidPlayerContent(
                 animationSpec = tween(200),
                 label = "SaveOfflineCircle"
             )
+            val heartTint by animateColorAsState(
+                targetValue = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.85f),
+                animationSpec = tween(180),
+                label = "FavHeartTint"
+            )
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(42.dp)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Hapus dari Favorit" else "Tambahkan ke Favorit",
+                    tint = heartTint,
+                    modifier = Modifier.size(25.dp)
+                )
+            }
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(42.dp)
                     .tactileClickable(reduceMotion = reduceMotion) {
-                        pinnedSaved = true
-                        onPinOffline()
+                        onOpenPlaylistPicker()
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -665,7 +892,7 @@ private fun SpotifyLiquidPlayerContent(
                 ) {
                     Icon(
                         imageVector = if (pinnedSaved) Icons.Rounded.Check else Icons.Rounded.Add,
-                        contentDescription = "Simpan Offline",
+                        contentDescription = "Tambahkan ke Playlist atau Simpan Offline",
                         tint = if (pinnedSaved) Color.Black else Color.White,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1029,15 +1256,23 @@ private fun SpotifyLiquidPlayerContent(
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = lineText,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White.copy(alpha = 0.42f),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 19.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = Color.White.copy(alpha = 0.40f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = lineText,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = if (isSynced) Color(0xFF1ED760) else Color.White,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 19.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = if (isSynced) Color(0xFF2DF0A0) else Color.White,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.drawWithContent {
@@ -1069,11 +1304,16 @@ private fun SpotifyLiquidPlayerContent(
 
 @Composable
 private fun KaraokeLyricsTab(
+    track: TrackEntity,
     playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>?,
     lyricsState: LyricsUiState,
     bluetoothOffsetMs: Int,
     reduceMotion: Boolean,
     onSeek: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit,
     onAdjustLyricOffset: (Int) -> Unit,
     onOpenBluetoothCalibration: () -> Unit
 ) {
@@ -1081,21 +1321,34 @@ private fun KaraokeLyricsTab(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var manualPauseAutoScroll by remember { mutableStateOf(false) }
+    var showSyncControls by remember { mutableStateOf(false) }
 
-    val effectivePosMs by rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs)
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
+    val totalMs = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val effectivePosMs by if (positionMsFlow != null) {
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
+    } else {
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 33L)
+    }
     val lines = lyricsState.parsed.lines
-    val activeLineIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
+    val rawActiveIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
         resolveActiveLyricIndex(lyricsState, effectivePosMs)
     }
+    val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && lines.isNotEmpty()
+    // Keep intro or paused view gracefully lit on line 0 instead of flat dead grey
+    val visualFocusIdx = if (rawActiveIdx >= 0) rawActiveIdx else if (lines.isNotEmpty()) 0 else -1
 
-    LaunchedEffect(activeLineIdx, manualPauseAutoScroll) {
-        if (!manualPauseAutoScroll && activeLineIdx >= 0 && activeLineIdx < lines.size) {
-            listState.animateScrollToItem((activeLineIdx - 2).coerceAtLeast(0))
+    LaunchedEffect(rawActiveIdx, manualPauseAutoScroll) {
+        if (!manualPauseAutoScroll && rawActiveIdx >= 0 && rawActiveIdx < lines.size) {
+            val viewportH = listState.layoutInfo.viewportSize.height
+            val centerOffset = if (viewportH > 0) -(viewportH / 3) else 0
+            listState.animateScrollToItem(rawActiveIdx, scrollOffset = centerOffset)
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    val userDragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(userDragged) {
+        if (userDragged) {
             manualPauseAutoScroll = true
         } else if (manualPauseAutoScroll) {
             delay(4_000L)
@@ -1103,109 +1356,134 @@ private fun KaraokeLyricsTab(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = { onAdjustLyricOffset(-100) },
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Text("-100 ms", color = colors.accentPrimary)
-                }
-                Text(
-                    text = "Sync ${lyricsState.trackOffsetMs} ms",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-                TextButton(
-                    onClick = { onAdjustLyricOffset(+100) },
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Text("+100 ms", color = colors.accentPrimary)
-                }
-            }
-            TextButton(
-                onClick = onOpenBluetoothCalibration,
-                modifier = Modifier.height(48.dp)
-            ) {
-                Text("BT ${bluetoothOffsetMs} ms", color = colors.accentPrimary)
-            }
-        }
-
+    Column(modifier = Modifier.fillMaxSize()) {
         if (lyricsState.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = colors.accentPrimary)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color.White)
             }
         } else if (lines.isEmpty()) {
-            EmptyStateCard(
-                title = "Lirik tidak tersedia",
-                message = lyricsState.errorMessage ?: "Lirik tersinkronisasi belum tersedia untuk lagu ini.",
-                icon = Icons.Rounded.Lyrics
-            )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyStateCard(
+                    title = "Lirik tidak tersedia",
+                    message = lyricsState.errorMessage ?: "Lirik tersinkronisasi belum tersedia untuk lagu ini.",
+                    icon = Icons.Rounded.Lyrics
+                )
+            }
         } else {
             Box(modifier = Modifier.weight(1f)) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    contentPadding = PaddingValues(top = 56.dp, bottom = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    itemsIndexed(lines) { idx, line ->
-                        val isActive = idx == activeLineIdx
+                    itemsIndexed(lines, key = { idx, line -> "lyr_${idx}_${line.startMs}" }) { idx, line ->
+                        val isActive = idx == rawActiveIdx
+                        val isIntroFocus = rawActiveIdx < 0 && idx == 0
+                        val dist = if (visualFocusIdx >= 0) kotlin.math.abs(idx - visualFocusIdx) else 3
+                        val isPast = rawActiveIdx >= 0 && idx < rawActiveIdx
                         val lineDuration = (line.endMs - line.startMs).coerceAtLeast(1L)
-                        val lineProgress = if (isActive && lyricsState.parsed.tier != SyncTier.PLAIN) {
+                        val lineProgress = if (isActive && isSynced) {
                             ((effectivePosMs - line.startMs).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
-                        } else if (idx < activeLineIdx) {
+                        } else if (isPast) {
                             1f
                         } else {
                             0f
                         }
 
+                        val targetScale = when {
+                            reduceMotion -> 1.0f
+                            isActive -> 1.0f
+                            isIntroFocus -> 0.98f
+                            dist == 1 -> 0.94f
+                            dist == 2 -> 0.91f
+                            else -> 0.89f
+                        }
+                        val targetAlpha = when {
+                            isActive -> 1.0f
+                            isIntroFocus -> 0.82f
+                            dist == 1 -> 0.54f
+                            dist == 2 -> 0.34f
+                            else -> 0.20f
+                        }
+
+                        val lineScale by animateFloatAsState(
+                            targetValue = targetScale,
+                            animationSpec = if (reduceMotion) tween(1) else spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessLow
+                            ),
+                            label = "SpicetifyLineScale"
+                        )
+                        val lineAlpha by animateFloatAsState(
+                            targetValue = targetAlpha,
+                            animationSpec = if (reduceMotion) tween(1) else tween(300),
+                            label = "SpicetifyLineAlpha"
+                        )
+                        val lineShiftY by animateDpAsState(
+                            targetValue = if (isActive && !reduceMotion) (-2).dp else 0.dp,
+                            animationSpec = if (reduceMotion) tween(1) else spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessLow
+                            ),
+                            label = "SpicetifyLineShift"
+                        )
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = lyricsState.parsed.tier != SyncTier.PLAIN) {
-                                    onSeek(line.startMs)
+                                .graphicsLayer {
+                                    scaleX = lineScale
+                                    scaleY = lineScale
+                                    alpha = lineAlpha
+                                    translationY = lineShiftY.toPx()
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = isSynced) { onSeek(line.startMs) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
-                            Text(
-                                text = line.text,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = colors.textSecondary.copy(alpha = if (isActive) 0.35f else 0.75f)
+                            val lyricStyle = MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = if (isActive || isIntroFocus) 27.sp else 24.sp,
+                                lineHeight = if (isActive || isIntroFocus) 35.sp else 32.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.3).sp
                             )
-                            if (isActive && lyricsState.parsed.tier != SyncTier.PLAIN) {
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.accentPrimary,
-                                    modifier = Modifier.drawWithContent {
-                                        clipRect(right = size.width * lineProgress) {
-                                            this@drawWithContent.drawContent()
+                            if (isActive && isSynced) {
+                                val words = remember(line.text) { line.text.split(" ") }
+                                val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
+                                val partialWordFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
+                                val annotated = buildAnnotatedString {
+                                    words.forEachIndexed { wIdx, word ->
+                                        val wordAlpha = when {
+                                            wIdx < litWordCount -> 1.0f
+                                            wIdx == litWordCount -> 0.36f + 0.64f * partialWordFrac
+                                            else -> 0.36f
+                                        }
+                                        withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
+                                            append(word)
+                                            if (wIdx < words.lastIndex) append(' ')
                                         }
                                     }
+                                }
+                                Text(
+                                    text = annotated,
+                                    style = lyricStyle
+                                )
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    style = lyricStyle,
+                                    color = Color.White
                                 )
                             }
                         }
                     }
                 }
 
-                if (manualPauseAutoScroll && activeLineIdx >= 0) {
+                if (manualPauseAutoScroll && rawActiveIdx >= 0) {
                     Surface(
-                        color = colors.accentPrimary,
+                        color = Color.White,
                         shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -1213,18 +1491,132 @@ private fun KaraokeLyricsTab(
                             .tactileClickable(reduceMotion = reduceMotion) {
                                 manualPauseAutoScroll = false
                                 coroutineScope.launch {
-                                    listState.animateScrollToItem((activeLineIdx - 2).coerceAtLeast(0))
+                                    val viewportH = listState.layoutInfo.viewportSize.height
+                                    val centerOffset = if (viewportH > 0) -(viewportH / 3) else 0
+                                    listState.animateScrollToItem(rawActiveIdx, scrollOffset = centerOffset)
                                 }
                             }
                     ) {
                         Text(
-                            text = "Kembali ke lirik aktif",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onAccent,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            text = "Lanjutkan ke baris aktif",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.Black,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                         )
                     }
                 }
+            }
+        }
+
+        // Collapsible floating Sync drawer (replaces clunky permanent debug bar)
+        AnimatedVisibility(visible = showSyncControls) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onAdjustLyricOffset(-100) }) {
+                        Text("-100", color = Color.White)
+                    }
+                    Text(
+                        text = "${lyricsState.trackOffsetMs} ms",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                    TextButton(onClick = { onAdjustLyricOffset(+100) }) {
+                        Text("+100", color = Color.White)
+                    }
+                }
+                TextButton(onClick = onOpenBluetoothCalibration) {
+                    Text("BT ${bluetoothOffsetMs} ms", color = colors.accentTint)
+                }
+            }
+        }
+
+        // Clean Spotify/Spicetify bottom mini-transport inside lyrics view
+        val clampedPos = (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
+        val frac = (clampedPos.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.22f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(formatDurationClock(clampedPos), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                Text(formatDurationClock(totalMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = if (showSyncControls) 0.22f else 0.10f))
+                        .tactileClickable(reduceMotion = reduceMotion) { showSyncControls = !showSyncControls }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (lyricsState.trackOffsetMs == 0) "Sync" else "Sync ${lyricsState.trackOffsetMs}ms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    IconButton(onClick = onSkipPrev, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Sebelumnya", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Jeda" else "Putar",
+                            tint = Color.Black,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    IconButton(onClick = onSkipNext, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Berikutnya", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(56.dp))
             }
         }
     }

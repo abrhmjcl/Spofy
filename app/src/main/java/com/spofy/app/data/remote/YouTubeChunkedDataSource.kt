@@ -23,6 +23,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.min
 
+class StreamForbiddenException(
+    val offset: Long,
+    val httpCode: Int
+) : IOException("Server audio memutus stream (HTTP $httpCode pada offset $offset)")
+
 /**
  * YouTube CDN (`googlevideo.com`) with `c=VISIONOS` rejects open-ended downloads and out-of-order
  * forward Range jumps with HTTP 403, while continuous sequential chunk reads succeed to EOF.
@@ -62,6 +67,7 @@ object YouTubeChunkedDownloader {
         val sizesToTry = if (offset == 0L) ADAPTIVE_CHUNK_SIZES else STEADY_CHUNK_SIZES
         var lastError: IOException? = null
         var lastCode = 0
+        var forbiddenCount = 0
 
         for (chunkSize in sizesToTry) {
             val endInclusive = if (totalBytesKnown != null) {
@@ -90,12 +96,22 @@ object YouTubeChunkedDownloader {
                         }
                         lastCode = resp.code
                         Log.w("SpofyStream", "FAIL off=$offset req=$chunkSize code=${resp.code} proto=${resp.protocol} try=$attempt")
-                        if (resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                        if (resp.code == 403) {
+                            forbiddenCount++
+                            lastError = StreamForbiddenException(offset, 403)
+                            // 2nd consecutive 403 means hard CDN byte-cap (e.g., 1 MiB cutoff): fail fast for M4A fallback
+                            if (forbiddenCount >= 2 || (offset >= 1_048_576L && forbiddenCount >= 2)) {
+                                throw lastError!!
+                            }
+                            trySmallerChunk = true
+                        } else if (resp.code == 404 || resp.code == 410) {
                             trySmallerChunk = true
                         } else {
                             lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
                         }
                     }
+                } catch (sfe: StreamForbiddenException) {
+                    throw sfe
                 } catch (io: IOException) {
                     lastError = io
                     Log.w("SpofyStream", "IO glitch off=$offset req=$chunkSize try=$attempt: ${io.message}")
@@ -106,6 +122,7 @@ object YouTubeChunkedDownloader {
                 }
             }
         }
+        if (lastCode == 403) throw StreamForbiddenException(offset, 403)
         throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
     }
 
@@ -165,6 +182,22 @@ private class RollingStreamSession(
     private val okHttpClient: OkHttpClient
 ) {
     private val lock = Object()
+    private var activeReaders: Int = 0
+    private var deletePending: Boolean = false
+
+    fun retainReader(): Boolean = synchronized(lock) {
+        if (cancelled) return false
+        activeReaders++
+        true
+    }
+
+    fun releaseReader() = synchronized(lock) {
+        activeReaders = (activeReaders - 1).coerceAtLeast(0)
+        if (deletePending && activeReaders == 0) {
+            deletePending = false
+            runCatching { file.delete() }
+        }
+    }
 
     @Volatile
     var totalLength: Long? = YouTubeChunkedDownloader.parseClenParam(url)
@@ -258,8 +291,12 @@ private class RollingStreamSession(
         } catch (t: Throwable) {
             synchronized(lock) {
                 if (!cancelled) {
-                    failure = (t as? IOException) ?: IOException(t.message ?: "Stream error", t)
+                    val ioErr = (t as? IOException) ?: IOException(t.message ?: "Stream error", t)
+                    failure = ioErr
                     failedAtMs = System.currentTimeMillis()
+                    if (ioErr is StreamForbiddenException) {
+                        RollingStreamManager.markFailed(key)
+                    }
                 }
                 lock.notifyAll()
             }
@@ -285,9 +322,15 @@ private class RollingStreamSession(
     }
 
     fun cancelAndDelete() {
-        cancelled = true
-        synchronized(lock) { lock.notifyAll() }
-        runCatching { file.delete() }
+        synchronized(lock) {
+            cancelled = true
+            lock.notifyAll()
+            if (activeReaders == 0) {
+                runCatching { file.delete() }
+            } else {
+                deletePending = true
+            }
+        }
     }
 
     private companion object {
@@ -296,9 +339,15 @@ private class RollingStreamSession(
 }
 
 private object RollingStreamManager {
-    private const val MAX_SESSIONS = 3
+    private const val MAX_SESSIONS = 5
+    private const val FAILED_URL_COOLDOWN_MS = 30_000L
     private val sessions = ConcurrentHashMap<String, RollingStreamSession>()
+    private val failedUrls = ConcurrentHashMap<String, Long>()
     private val lruOrder = ArrayDeque<String>()
+
+    fun markFailed(key: String) {
+        failedUrls[key] = System.currentTimeMillis() + FAILED_URL_COOLDOWN_MS
+    }
 
     fun tryCopyCompletedBuffer(url: String, destFile: File): Boolean {
         val key = sha256Hex(url)
@@ -317,8 +366,21 @@ private object RollingStreamManager {
         }.getOrDefault(false)
     }
 
-    fun acquire(context: Context, url: String, okHttpClient: OkHttpClient): RollingStreamSession {
+    fun acquire(
+        context: Context,
+        url: String,
+        okHttpClient: OkHttpClient,
+        retainForReader: Boolean = false
+    ): RollingStreamSession {
         val key = sha256Hex(url)
+        val failUntil = failedUrls[key]
+        if (failUntil != null) {
+            if (System.currentTimeMillis() < failUntil) {
+                throw StreamForbiddenException(0L, 403)
+            } else {
+                failedUrls.remove(key)
+            }
+        }
         val cacheDir = File(context.cacheDir, "yt_stream_buf").apply { mkdirs() }
 
         synchronized(lruOrder) {
@@ -326,6 +388,7 @@ private object RollingStreamManager {
             if (existing != null && !existing.cancelled && existing.file.exists() && existing.failure == null) {
                 lruOrder.remove(key)
                 lruOrder.addLast(key)
+                if (retainForReader) existing.retainReader()
                 existing.ensureStarted()
                 return existing
             }
@@ -338,6 +401,7 @@ private object RollingStreamManager {
 
             val file = File(cacheDir, "$key.buf")
             val created = RollingStreamSession(key, url, file, okHttpClient)
+            if (retainForReader) created.retainReader()
             sessions[key] = created
             lruOrder.addLast(key)
             created.ensureStarted()
@@ -408,16 +472,24 @@ private class YouTubeChunkedDataSource(
         readPosition = dataSpec.position.coerceAtLeast(0L)
 
         transferInitializing(dataSpec)
-        val activeSession = RollingStreamManager.acquire(context, uri.toString(), okHttpClient)
+        val activeSession = RollingStreamManager.acquire(context, uri.toString(), okHttpClient, retainForReader = true)
         session = activeSession
 
-        activeSession.awaitOffsetAvailable(readPosition) { closed }
-        if (closed) {
-            throw IOException("DataSource closed while opening stream")
+        try {
+            activeSession.awaitOffsetAvailable(readPosition) { closed }
+            if (closed) {
+                throw IOException("DataSource closed while opening stream")
+            }
+            if (!activeSession.file.exists()) {
+                throw IOException("Stream buffer unavailable")
+            }
+            raf = RandomAccessFile(activeSession.file, "r")
+            raf?.seek(readPosition)
+        } catch (t: Throwable) {
+            activeSession.releaseReader()
+            session = null
+            throw t
         }
-
-        raf = RandomAccessFile(activeSession.file, "r")
-        raf?.seek(readPosition)
         opened = true
         transferStarted(dataSpec)
 
@@ -486,6 +558,7 @@ private class YouTubeChunkedDataSource(
         }
         runCatching { raf?.close() }
         raf = null
+        session?.releaseReader()
         session = null
         currentUri = null
         if (opened) {

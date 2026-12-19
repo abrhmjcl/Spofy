@@ -3,6 +3,10 @@ package com.spofy.app
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.spofy.app.audio.dsp.SpofyAudioProcessor
 import com.spofy.app.audio.service.AudioDeviceRouteMonitor
 import com.spofy.app.audio.studio.DualDeckStudioEngine
@@ -55,7 +59,7 @@ class SpofyContainer(context: Context) {
     )
 }
 
-class SpofyApplication : Application() {
+class SpofyApplication : Application(), ImageLoaderFactory {
     lateinit var container: SpofyContainer
         private set
 
@@ -63,4 +67,22 @@ class SpofyApplication : Application() {
         super.onCreate()
         container = SpofyContainer(this)
     }
+
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient(container.okHttpClient)
+        .allowHardware(true)
+        .crossfade(140)
+        .respectCacheHeaders(false)
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(0.25)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("coil_img_cache"))
+                .maxSizeBytes(80L * 1024L * 1024L)
+                .build()
+        }
+        .build()
 }

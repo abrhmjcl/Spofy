@@ -1,6 +1,7 @@
 package com.spofy.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,9 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,6 +56,7 @@ import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.ui.SignalPathUiState
+import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.tactileClickable
 import kotlin.math.roundToInt
@@ -336,19 +341,16 @@ fun SettingsSheetContent(
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
         Text("Kuota Cache Offline (LRU)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(quotaOptions.size) { i ->
-                val q = quotaOptions[i]
-                FilterChip(
-                    selected = prefs.cacheQuotaBytes == q,
-                    onClick = { onCacheQuotaSelect(q) },
-                    label = { Text(formatBytesHuman(q)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.accentTint,
-                        selectedLabelColor = colors.onAccentTint
-                    )
-                )
-            }
+        val quotaLabels = remember(quotaOptions) { quotaOptions.map { formatBytesHuman(it) } }
+        val activeQuotaIdx = quotaOptions.indexOf(prefs.cacheQuotaBytes).coerceAtLeast(0)
+        val reduceMotion = LocalReduceMotion.current
+        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            LiquidGlidingPillRow(
+                labels = quotaLabels,
+                selectedIndex = activeQuotaIdx,
+                reduceMotion = reduceMotion,
+                onSelect = { idx -> onCacheQuotaSelect(quotaOptions[idx]) }
+            )
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
@@ -380,6 +382,9 @@ fun TrackActionsSheetContent(
     onPinOffline: () -> Unit,
     onLoadToDeckA: () -> Unit,
     onLoadToDeckB: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    onOpenArtist: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -414,6 +419,19 @@ fun TrackActionsSheetContent(
             ActionSheetRow(Icons.Rounded.PlayArrow, "Putar Sekarang") {
                 onPlayNow()
                 onClose()
+            }
+            ActionSheetRow(
+                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                if (isFavorite) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai"
+            ) {
+                onToggleFavorite()
+                onClose()
+            }
+            if (track.artist.isNotBlank() && track.artist != "Unknown Artist") {
+                ActionSheetRow(Icons.Rounded.Person, "Lihat Artis · ${track.artist}") {
+                    onOpenArtist()
+                    onClose()
+                }
             }
             ActionSheetRow(Icons.Rounded.AddToQueue, "Tambahkan ke Antrean") {
                 onAddToQueue()
