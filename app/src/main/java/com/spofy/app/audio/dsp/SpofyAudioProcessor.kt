@@ -8,7 +8,9 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -16,12 +18,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Real-time Media3 AudioProcessor implementing:
+ * Real-time Media3 AudioProcessor with zero-allocation steady-state hot path:
+ * - Zero-allocation direct buffer copy when bypassed or flat (no active EQ/vocal/norm)
+ * - Pre-allocated biquad coefficient arrays & scratch buffers per band/channel
+ * - Cached EQ coefficients recomputed only when smoothed dB delta > 1e-4
  * - 5-Band Biquad Peaking EQ (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with 15 ms gain smoothing
  * - -14.0 LUFS ReplayGain normalization (-1.0 dBTP headroom guard)
  * - 250..4000 Hz Mid-Side vocal attenuation (auto-bypassed on Mono)
  * - -0.3 dBFS look-ahead envelope Soft Limiter
- * - Bit-transparent Bypass mode
  */
 @OptIn(UnstableApi::class)
 class SpofyAudioProcessor : BaseAudioProcessor() {
@@ -52,10 +56,24 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
     var activeEncodingName: String = "Idle"
         private set
 
-    // Biquad states per band & channel [band][channel]
+    // Pre-allocated biquad states [band][channel]
     private var z1 = Array(5) { FloatArray(2) }
     private var z2 = Array(5) { FloatArray(2) }
-    private var smoothedDb = FloatArray(5)
+    private val smoothedDb = FloatArray(5)
+    private val lastCoeffDb = FloatArray(5) { Float.NaN }
+    // Pre-allocated coefficients [b0, b1, b2, a1, a2] per EQ band
+    private val eqCoeffs = Array(5) { floatArrayOf(1f, 0f, 0f, 0f, 0f) }
+    // Pre-allocated vocal bandpass coefficients & format-cached parameters
+    private val vocalLpCoeffs = floatArrayOf(1f, 0f, 0f, 0f, 0f)
+    private val vocalHpCoeffs = floatArrayOf(1f, 0f, 0f, 0f, 0f)
+    private var cachedSampleRateHz: Int = -1
+    @Volatile
+    private var targetNormGain: Float = 1.0f
+    private var smoothedNormGain: Float = 1.0f
+    private var wasActiveDsp: Boolean = false
+    private var cachedAttackCoeff: Float = 0f
+    private var cachedReleaseCoeff: Float = 0f
+    private var frameSamples = FloatArray(2)
 
     // Mid-channel vocal bandpass filter states (250..4000 Hz)
     private var vocalLpZ1 = 0f
@@ -81,6 +99,15 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         vocalReductionLevel = (vocalReductionPct / 100f).coerceIn(0f, 1f)
     }
 
+    /**
+     * Updates dynamic track loudness target (BS.1770 integrated LUFS + linear true peak)
+     * so ReplayGain normalization actually adapts per track instead of a frozen constant.
+     */
+    fun setTrackLoudness(measuredLufs: Float, peakLinear: Float) {
+        targetNormGain = DspMathEngine.computeNormalizeGainLinear(measuredLufs, peakLinear)
+            .coerceIn(0.25f, 2.5f)
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
             inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
@@ -95,9 +122,28 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             "16-bit PCM"
         }
         val channels = max(1, inputAudioFormat.channelCount)
-        z1 = Array(5) { FloatArray(channels) }
-        z2 = Array(5) { FloatArray(channels) }
+        if (z1[0].size != channels) {
+            z1 = Array(5) { FloatArray(channels) }
+            z2 = Array(5) { FloatArray(channels) }
+            frameSamples = FloatArray(channels)
+        } else {
+            onFlush()
+        }
+        updateFormatCoefficients(max(8000, inputAudioFormat.sampleRate))
         return inputAudioFormat
+    }
+
+    private fun updateFormatCoefficients(sampleRateHz: Int) {
+        if (cachedSampleRateHz == sampleRateHz) return
+        cachedSampleRateHz = sampleRateHz
+        val sr = sampleRateHz.toFloat()
+        computeLowPassInto(4000f, sr, vocalLpCoeffs)
+        computeHighPassInto(250f, sr, vocalHpCoeffs)
+        cachedAttackCoeff = exp(-1f / (0.005f * sr))
+        cachedReleaseCoeff = exp(-1f / (0.100f * sr))
+        for (b in 0 until 5) {
+            lastCoeffDb[b] = Float.NaN
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -116,7 +162,27 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val alignedBytes = totalFrames * frameBytes
 
         val outBuffer = replaceOutputBuffer(alignedBytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (bypass) {
+
+        val targets = targetEqDb
+        val vocalRed = if (ch >= 2) vocalReductionLevel else 0f
+        var anyEqActive = false
+        for (b in 0 until 5) {
+            if (abs(targets[b]) >= 0.05f || abs(smoothedDb[b]) >= 0.05f) {
+                anyEqActive = true
+                break
+            }
+        }
+        val normEnabled = loudnessNormEnabled
+
+        val normDiffers = normEnabled && abs(targetNormGain - 1.0f) > 0.005f
+
+        // Zero-allocation transparent fast-path when bypassed or completely flat with no FX/norm
+        if (bypass || (!anyEqActive && vocalRed <= 0.001f && !normDiffers)) {
+            if (wasActiveDsp) {
+                onFlush()
+                smoothedNormGain = 1.0f
+                wasActiveDsp = false
+            }
             val origLimit = inputBuffer.limit()
             inputBuffer.limit(inputBuffer.position() + alignedBytes)
             outBuffer.put(inputBuffer)
@@ -125,86 +191,96 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             outBuffer.flip()
             return
         }
+        wasActiveDsp = true
 
         if (z1[0].size != ch) {
             z1 = Array(5) { FloatArray(ch) }
             z2 = Array(5) { FloatArray(ch) }
+            frameSamples = FloatArray(ch)
         }
 
-        val sr = max(8000, inputAudioFormat.sampleRate).toFloat()
+        val srInt = max(8000, inputAudioFormat.sampleRate)
+        if (cachedSampleRateHz != srInt) {
+            updateFormatCoefficients(srInt)
+        }
+        val sr = srInt.toFloat()
 
-        // 15 ms smoothing factor per frame block
-        val targets = targetEqDb
-        val blockSec = totalFrames / sr
-        val alpha = (1f - kotlin.math.exp(-blockSec / 0.015f)).coerceIn(0.05f, 1f)
-        for (b in 0 until 5) {
-            smoothedDb[b] += (targets[b] - smoothedDb[b]) * alpha
+        // 15 ms smoothing factor per frame block; only recompute biquad coeffs when dB actually moved
+        if (anyEqActive) {
+            val blockSec = totalFrames / sr
+            val alpha = (1f - exp(-blockSec / 0.015f)).coerceIn(0.05f, 1f)
+            for (b in 0 until 5) {
+                val nextDb = smoothedDb[b] + (targets[b] - smoothedDb[b]) * alpha
+                smoothedDb[b] = if (abs(targets[b] - nextDb) < 1e-4f) targets[b] else nextDb
+                if (lastCoeffDb[b].isNaN() || abs(smoothedDb[b] - lastCoeffDb[b]) > 1e-4f) {
+                    computePeakingBiquadInto(bandFreqsHz[b], sr, smoothedDb[b], eqCoeffs[b])
+                    lastCoeffDb[b] = smoothedDb[b]
+                }
+            }
         }
 
-        val coeffs = Array(5) { b -> computePeakingBiquad(bandFreqsHz[b], sr, smoothedDb[b]) }
-        val vocalLp = computeLowPass(4000f, sr)
-        val vocalHp = computeHighPass(250f, sr)
-
-        val normGain = if (loudnessNormEnabled) {
-            // Conservative -14 LUFS preamp without knowing full-track ReplayGain tags ahead of time
-            DspMathEngine.computeNormalizeGainLinear(measuredLufs = -16.0f, peakLinear = 0.89f)
-        } else {
-            1.0f
-        }
-        val vocalRed = if (ch >= 2) vocalReductionLevel else 0f
-        val attackCoeff = kotlin.math.exp(-1f / (0.005f * sr))
-        val releaseCoeff = kotlin.math.exp(-1f / (0.100f * sr))
-
+        val desiredNorm = if (normEnabled) targetNormGain else 1.0f
+        smoothedNormGain += (desiredNorm - smoothedNormGain) * 0.25f
+        val normGain = smoothedNormGain
+        val attackCoeff = cachedAttackCoeff
+        val releaseCoeff = cachedReleaseCoeff
+        val useVocal = ch >= 2 && vocalRed > 0.001f
         val inOrdered = inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
-        val frameSamples = FloatArray(ch)
+        val samples = frameSamples
 
         for (frame in 0 until totalFrames) {
             for (c in 0 until ch) {
-                frameSamples[c] = if (isFloat) {
+                samples[c] = if (isFloat) {
                     inOrdered.float * normGain
                 } else {
                     (inOrdered.short / 32768f) * normGain
                 }
             }
 
-            // 5-Band EQ per channel
-            for (b in 0 until 5) {
-                if (kotlin.math.abs(smoothedDb[b]) < 0.05f) continue
-                val coef = coeffs[b]
-                for (c in 0 until ch) {
-                    val x = frameSamples[c]
-                    val y = coef.b0 * x + z1[b][c]
-                    z1[b][c] = coef.b1 * x - coef.a1 * y + z2[b][c]
-                    z2[b][c] = coef.b2 * x - coef.a2 * y
-                    frameSamples[c] = y
+            if (anyEqActive) {
+                for (b in 0 until 5) {
+                    if (abs(smoothedDb[b]) < 0.05f) continue
+                    val coef = eqCoeffs[b]
+                    val z1b = z1[b]
+                    val z2b = z2[b]
+                    val b0 = coef[0]
+                    val b1 = coef[1]
+                    val b2 = coef[2]
+                    val a1 = coef[3]
+                    val a2 = coef[4]
+                    for (c in 0 until ch) {
+                        val x = samples[c]
+                        val y = b0 * x + z1b[c]
+                        z1b[c] = b1 * x - a1 * y + z2b[c]
+                        z2b[c] = b2 * x - a2 * y
+                        samples[c] = y
+                    }
                 }
             }
 
-            // Mid-Side 250..4000 Hz vocal attenuation (stereo only)
-            if (ch >= 2 && vocalRed > 0.001f) {
-                val l = frameSamples[0]
-                val r = frameSamples[1]
+            if (useVocal) {
+                val l = samples[0]
+                val r = samples[1]
                 val mid = (l + r) * 0.5f
                 val side = (l - r) * 0.5f
 
-                // Bandpass isolate 250..4000 Hz inside Mid
-                val hpOut = vocalHp.b0 * mid + vocalHpZ1
-                vocalHpZ1 = vocalHp.b1 * mid - vocalHp.a1 * hpOut + vocalHpZ2
-                vocalHpZ2 = vocalHp.b2 * mid - vocalHp.a2 * hpOut
+                val hpOut = vocalHpCoeffs[0] * mid + vocalHpZ1
+                vocalHpZ1 = vocalHpCoeffs[1] * mid - vocalHpCoeffs[3] * hpOut + vocalHpZ2
+                vocalHpZ2 = vocalHpCoeffs[2] * mid - vocalHpCoeffs[4] * hpOut
 
-                val bandVocal = vocalLp.b0 * hpOut + vocalLpZ1
-                vocalLpZ1 = vocalLp.b1 * hpOut - vocalLp.a1 * bandVocal + vocalLpZ2
-                vocalLpZ2 = vocalLp.b2 * hpOut - vocalLp.a2 * bandVocal
+                val bandVocal = vocalLpCoeffs[0] * hpOut + vocalLpZ1
+                vocalLpZ1 = vocalLpCoeffs[1] * hpOut - vocalLpCoeffs[3] * bandVocal + vocalLpZ2
+                vocalLpZ2 = vocalLpCoeffs[2] * hpOut - vocalLpCoeffs[4] * bandVocal
 
                 val reducedMid = mid - bandVocal * vocalRed
-                frameSamples[0] = reducedMid + side
-                frameSamples[1] = reducedMid - side
+                samples[0] = reducedMid + side
+                samples[1] = reducedMid - side
             }
 
             // Envelope soft limiter <= -0.3 dBFS (0.966f)
             var framePeak = 0f
             for (c in 0 until ch) {
-                val absS = kotlin.math.abs(frameSamples[c])
+                val absS = abs(samples[c])
                 if (absS > framePeak) framePeak = absS
             }
             envelope = if (framePeak > envelope) {
@@ -219,7 +295,7 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             }
 
             for (c in 0 until ch) {
-                val limited = (frameSamples[c] * limiterGain).coerceIn(
+                val limited = (samples[c] * limiterGain).coerceIn(
                     -DspMathEngine.SOFT_LIMITER_CEILING,
                     DspMathEngine.SOFT_LIMITER_CEILING
                 )
@@ -238,8 +314,10 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        z1.forEach { it.fill(0f) }
-        z2.forEach { it.fill(0f) }
+        for (b in z1.indices) {
+            z1[b].fill(0f)
+            z2[b].fill(0f)
+        }
         vocalLpZ1 = 0f
         vocalLpZ2 = 0f
         vocalHpZ1 = 0f
@@ -249,17 +327,16 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         onFlush()
+        smoothedDb.fill(0f)
+        lastCoeffDb.fill(Float.NaN)
     }
 
-    private data class Biquad(
-        val b0: Float,
-        val b1: Float,
-        val b2: Float,
-        val a1: Float,
-        val a2: Float
-    )
-
-    private fun computePeakingBiquad(freqHz: Float, sampleRateHz: Float, gainDb: Float): Biquad {
+    private fun computePeakingBiquadInto(
+        freqHz: Float,
+        sampleRateHz: Float,
+        gainDb: Float,
+        out: FloatArray
+    ) {
         val safeFreq = min(freqHz, sampleRateHz * 0.45f)
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * safeFreq / sampleRateHz
@@ -275,42 +352,36 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val a1 = -2.0 * cosW0
         val a2 = 1.0 - alpha / a
 
-        return Biquad(
-            b0 = (b0 / a0).toFloat(),
-            b1 = (b1 / a0).toFloat(),
-            b2 = (b2 / a0).toFloat(),
-            a1 = (a1 / a0).toFloat(),
-            a2 = (a2 / a0).toFloat()
-        )
+        out[0] = (b0 / a0).toFloat()
+        out[1] = (b1 / a0).toFloat()
+        out[2] = (b2 / a0).toFloat()
+        out[3] = (a1 / a0).toFloat()
+        out[4] = (a2 / a0).toFloat()
     }
 
-    private fun computeLowPass(freqHz: Float, sampleRateHz: Float): Biquad {
+    private fun computeLowPassInto(freqHz: Float, sampleRateHz: Float, out: FloatArray) {
         val safeFreq = min(freqHz, sampleRateHz * 0.45f)
         val w0 = 2.0 * PI * safeFreq / sampleRateHz
         val cosW0 = cos(w0)
         val alpha = sin(w0) / sqrt(2.0)
         val a0 = 1.0 + alpha
-        return Biquad(
-            b0 = (((1.0 - cosW0) / 2.0) / a0).toFloat(),
-            b1 = ((1.0 - cosW0) / a0).toFloat(),
-            b2 = (((1.0 - cosW0) / 2.0) / a0).toFloat(),
-            a1 = ((-2.0 * cosW0) / a0).toFloat(),
-            a2 = ((1.0 - alpha) / a0).toFloat()
-        )
+        out[0] = (((1.0 - cosW0) / 2.0) / a0).toFloat()
+        out[1] = ((1.0 - cosW0) / a0).toFloat()
+        out[2] = (((1.0 - cosW0) / 2.0) / a0).toFloat()
+        out[3] = ((-2.0 * cosW0) / a0).toFloat()
+        out[4] = ((1.0 - alpha) / a0).toFloat()
     }
 
-    private fun computeHighPass(freqHz: Float, sampleRateHz: Float): Biquad {
+    private fun computeHighPassInto(freqHz: Float, sampleRateHz: Float, out: FloatArray) {
         val safeFreq = min(freqHz, sampleRateHz * 0.45f)
         val w0 = 2.0 * PI * safeFreq / sampleRateHz
         val cosW0 = cos(w0)
         val alpha = sin(w0) / sqrt(2.0)
         val a0 = 1.0 + alpha
-        return Biquad(
-            b0 = (((1.0 + cosW0) / 2.0) / a0).toFloat(),
-            b1 = ((-(1.0 + cosW0)) / a0).toFloat(),
-            b2 = (((1.0 + cosW0) / 2.0) / a0).toFloat(),
-            a1 = ((-2.0 * cosW0) / a0).toFloat(),
-            a2 = ((1.0 - alpha) / a0).toFloat()
-        )
+        out[0] = (((1.0 + cosW0) / 2.0) / a0).toFloat()
+        out[1] = ((-(1.0 + cosW0)) / a0).toFloat()
+        out[2] = (((1.0 + cosW0) / 2.0) / a0).toFloat()
+        out[3] = ((-2.0 * cosW0) / a0).toFloat()
+        out[4] = ((1.0 - alpha) / a0).toFloat()
     }
 }

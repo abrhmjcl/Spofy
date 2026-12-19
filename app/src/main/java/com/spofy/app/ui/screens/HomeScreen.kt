@@ -1,21 +1,14 @@
 package com.spofy.app.ui.screens
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,46 +16,58 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.spofy.app.core.design.LocalSpofyColors
+import com.spofy.app.data.db.OfflineAssetRow
+import com.spofy.app.data.db.PersonalTopRow
+import com.spofy.app.data.db.PlaylistEntity
+import com.spofy.app.data.db.PlaylistTrackRow
+import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.HomeFilterMode
 import com.spofy.app.ui.HomeUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
-import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.LoadingSkeletonList
 import com.spofy.app.ui.components.MiniEqualizerBars
+import com.spofy.app.ui.components.PlaylistCollageArtwork
+import com.spofy.app.ui.components.ProfileAvatarButton
+import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatDurationClock
-import com.spofy.app.ui.components.tactileClickable
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     homeState: HomeUiState,
@@ -70,11 +75,25 @@ fun HomeScreen(
     activeTrackId: String?,
     reduceMotion: Boolean,
     bottomReserve: Dp,
+    profileName: String = "Spofy",
+    profileAvatarAccent: Int = 0,
+    playlists: List<PlaylistEntity> = emptyList(),
+    playlistTracksMap: Map<String, List<PlaylistTrackRow>> = emptyMap(),
+    recentHistory: List<RecentHistoryRow> = emptyList(),
+    favoriteTracks: List<TrackEntity> = emptyList(),
+    offlineAssets: List<OfflineAssetRow> = emptyList(),
+    localTracks: List<TrackEntity> = emptyList(),
+    listState: LazyListState = rememberLazyListState(),
+    onOpenDrawer: () -> Unit = {},
+    onOpenEq: () -> Unit = {},
     onSelectFilter: (HomeFilterMode) -> Unit,
     onSelectRegion: (String) -> Unit,
     onRefresh: () -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onPlayTopTrack: (PersonalTopRow) -> Unit = {},
     onOpenTrackActions: (TrackEntity) -> Unit,
+    onOpenPlaylist: (String) -> Unit = {},
+    onOpenRecents: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
     onOpenArtist: (String) -> Unit = {}
 ) {
@@ -87,142 +106,199 @@ fun HomeScreen(
             HomeFilterMode.VIDEOS_REMIX
         )
     }
-    val filterLabels = remember { listOf("Semua", "Personal Top", "Tersimpan") }
-    val activeFilterIdx = filterModes.indexOf(homeState.filterMode).coerceAtLeast(0)
-
+    val filterLabels = remember { listOf("Semua", "Top Saya", "Tersimpan") }
     val regionCodes = remember { listOf("ID", "US", "GLOBAL") }
-    val regionLabels = remember { listOf("Chart ID", "Chart US", "Global") }
-    val activeRegionIdx = if (homeState.filterMode != HomeFilterMode.PERSONAL_TOP) {
-        regionCodes.indexOf(chartRegion)
-    } else {
-        -1
+    val regionLabels = remember { listOf("ID", "US", "Global") }
+
+    val uniqueTracks = remember(homeState.tracks) { homeState.tracks.distinctBy { it.id } }
+    val uniqueRecents = remember(recentHistory) { recentHistory.distinctBy { it.track.id }.take(10) }
+    val savedTracks = remember(favoriteTracks, localTracks, offlineAssets) {
+        (favoriteTracks + localTracks).distinctBy { it.id }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Keep gliding pill rows OUTSIDE AnimatedContent so animX/animW persist and glide smoothly
+        // Spotify-parity 1-row inline sticky header: Avatar + Filter Pills + compact EQ trigger
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            LiquidGlidingPillRow(
-                labels = filterLabels,
-                selectedIndex = activeFilterIdx,
-                reduceMotion = reduceMotion,
-                onSelect = { idx -> onSelectFilter(filterModes[idx]) }
+            ProfileAvatarButton(
+                onClick = onOpenDrawer,
+                profileName = profileName,
+                accentIndex = profileAvatarAccent
             )
-            LiquidGlidingPillRow(
-                labels = regionLabels,
-                selectedIndex = activeRegionIdx,
-                reduceMotion = reduceMotion,
-                useMutedSelectedStyle = true,
-                onSelect = { idx -> onSelectRegion(regionCodes[idx]) }
-            )
-        }
-
-        val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty()
-        val showError = homeState.errorMessage != null && homeState.tracks.isEmpty()
-        val mode = homeState.filterMode
-
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 14.dp,
-                end = 14.dp,
-                top = 8.dp,
-                bottom = bottomReserve
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-
-            if (homeState.isOfflineFallback) {
-                item(key = "home-offline-banner") {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                filterModes.forEachIndexed { idx, fm ->
+                    val selected = homeState.filterMode == fm
                     Surface(
-                        color = colors.surfaceMuted,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = CircleShape,
+                        color = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                        modifier = Modifier.clickable { onSelectFilter(fm) }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Text(
+                            text = filterLabels[idx],
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (selected) colors.onAccent else colors.textPrimary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                if (homeState.filterMode == HomeFilterMode.SONGS_ONLY) {
+                    regionCodes.forEachIndexed { idx, code ->
+                        val active = chartRegion == code
+                        Surface(
+                            shape = CircleShape,
+                            color = if (active) colors.successContainer else colors.surfaceMuted.copy(alpha = 0.65f),
+                            modifier = Modifier.clickable { onSelectRegion(code) }
                         ) {
                             Text(
-                                text = "Menampilkan katalog tersimpan (Mode Offline)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                modifier = Modifier.weight(1f)
+                                text = regionLabels[idx],
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (active) colors.onSuccess else colors.textSecondary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                             )
-                            TextButton(
-                                onClick = onRefresh,
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Text("Muat Ulang", color = colors.accentPrimary)
-                            }
                         }
                     }
                 }
             }
+            IconButton(
+                onClick = onOpenEq,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Equalizer,
+                    contentDescription = "Equalizer",
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
 
-            if (showError && homeState.errorMessage != null) {
-                item(key = "home-error") {
-                    ErrorStateCard(
-                        message = homeState.errorMessage,
-                        onRetry = onRefresh
-                    )
+        val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
+        val showError = homeState.errorMessage != null && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
+
+        PullToRefreshBox(
+            isRefreshing = homeState.isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxSize()
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = 6.dp,
+                    bottom = bottomReserve
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                if (homeState.isOfflineFallback) {
+                    item(key = "home-offline-banner", contentType = "banner") {
+                        Surface(
+                            color = colors.surfaceMuted,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Menampilkan katalog tersimpan (Mode Offline)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRefresh) {
+                                    Text("Muat Ulang", color = colors.accentPrimary)
+                                }
+                            }
+                        }
+                    }
                 }
-            } else if (showSkeleton) {
-                item(key = "home-loading") {
-                    LoadingSkeletonList(count = 6)
-                }
-            } else {
-                when (mode) {
+
+                when (homeState.filterMode) {
                     HomeFilterMode.PERSONAL_TOP -> {
                         if (homeState.personalTop.isEmpty()) {
-                            item(key = "personal-empty") {
+                            item(key = "personal-empty", contentType = "empty") {
                                 EmptyStateCard(
                                     title = "Belum ada Personal Top",
-                                    message = "Putar lagu minimal 30 detik (atau 50% durasi) agar riwayat dengar lokal tercatat otomatis.",
+                                    message = "Putar lagu minimal 20-30 detik agar lagu favoritmu otomatis tercatat dan bisa langsung diputar dari sini.",
                                     icon = Icons.Rounded.Album
                                 )
                             }
                         } else {
-                            item(key = "personal-list-container") {
+                            item(key = "personal-hdr", contentType = "header") {
+                                Text(
+                                    text = "Paling Sering Diputar (30 Hari)",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                            }
+                            itemsIndexed(
+                                items = homeState.personalTop,
+                                key = { _, row -> "pt_${row.trackId}" },
+                                contentType = { _, _ -> "personal_top_row" }
+                            ) { idx, row ->
+                                val isCurrent = row.trackId == activeTrackId
                                 Surface(
                                     color = colors.surface,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPlayTopTrack(row) }
                                 ) {
-                                    Column {
-                                        homeState.personalTop.forEachIndexed { idx, row ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "%02d. %s".format(idx + 1, row.title),
-                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = colors.textPrimary
-                                                    )
-                                                    Text(
-                                                        text = "${row.artist} · ${row.playCount}x diputar (${formatDurationClock(row.totalListenMs)})",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.textSecondary
-                                                    )
-                                                }
-                                            }
-                                            if (idx < homeState.personalTop.lastIndex) {
-                                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                                            }
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "%02d".format(idx + 1),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isCurrent) colors.accentPrimary else colors.textSecondary
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(colors.surfaceMuted),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                                            SpofyArtworkImage(row.artworkUri, null, Modifier.fillMaxSize(), 48.dp)
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = row.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${row.artist} · ${row.playCount}× · ${formatDurationClock(row.totalListenMs)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (isCurrent) {
+                                            MiniEqualizerBars(color = colors.accentPrimary)
                                         }
                                     }
                                 }
@@ -230,66 +306,127 @@ fun HomeScreen(
                         }
                     }
 
-                    HomeFilterMode.SONGS_ONLY, HomeFilterMode.VIDEOS_REMIX -> {
-                        val list = homeState.tracks.distinctBy { it.id }
-                        if (list.isEmpty()) {
-                            item(key = "home-empty") {
+                    HomeFilterMode.VIDEOS_REMIX -> {
+                        if (savedTracks.isEmpty() && offlineAssets.isEmpty()) {
+                            item(key = "saved-empty", contentType = "empty") {
+                                EmptyStateCard(
+                                    title = "Belum ada lagu tersimpan",
+                                    message = "Sukai lagu, unduh offline, atau pindai audio lokal agar muncul di filter Tersimpan.",
+                                    actionLabel = "Buka Koleksi",
+                                    onAction = onOpenOfflineLibrary
+                                )
+                            }
+                        } else {
+                            item(key = "saved-hdr", contentType = "header") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Disukai & Audio Lokal (${savedTracks.size})",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                    TextButton(onClick = onOpenOfflineLibrary) {
+                                        Text("Offline (${offlineAssets.size})", color = colors.accentPrimary)
+                                    }
+                                }
+                            }
+                            items(
+                                items = savedTracks,
+                                key = { "saved_${it.id}" },
+                                contentType = { "track_row" }
+                            ) { track ->
+                                TrackRowItem(
+                                    track = track,
+                                    isActive = track.id == activeTrackId,
+                                    reduceMotion = reduceMotion,
+                                    onPlay = { onPlayTrack(track, savedTracks) },
+                                    onMore = { onOpenTrackActions(track) },
+                                    onArtistClick = onOpenArtist
+                                )
+                            }
+                        }
+                    }
+
+                    HomeFilterMode.SONGS_ONLY -> {
+                        if (showError && homeState.errorMessage != null) {
+                            item(key = "home-error", contentType = "error") {
+                                ErrorStateCard(message = homeState.errorMessage, onRetry = onRefresh)
+                            }
+                        } else if (showSkeleton) {
+                            item(key = "home-loading", contentType = "skeleton") {
+                                LoadingSkeletonList(count = 6)
+                            }
+                        } else if (uniqueTracks.isEmpty()) {
+                            item(key = "home-empty", contentType = "empty") {
                                 EmptyStateCard(
                                     title = "Katalog belum dimuat",
-                                    message = "Muat ulang chart atau cari artis favorit di tab Cari.",
+                                    message = "Tarik layar ke bawah atau muat ulang chart.",
                                     actionLabel = "Muat Chart",
                                     onAction = onRefresh
                                 )
                             }
                         } else {
-                            item(key = "home-quick-grid") {
-                                val quickTracks = list.take(5)
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        QuickShortcutCard(
-                                            title = "Lagu Offline & Favorit",
-                                            artworkUri = null,
-                                            isLikedCard = true,
-                                            isActive = false,
-                                            reduceMotion = reduceMotion,
-                                            onClick = onOpenOfflineLibrary,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        val first = quickTracks.getOrNull(0)
-                                        if (first != null) {
-                                            QuickShortcutCard(
-                                                title = first.title,
-                                                artworkUri = first.artworkUri,
-                                                isLikedCard = false,
-                                                isActive = first.id == activeTrackId,
-                                                reduceMotion = reduceMotion,
-                                                onClick = { onPlayTrack(first, list) },
-                                                modifier = Modifier.weight(1f)
+                            // 1. Spotify 2x4 Quick-Pick Grid (Liked Songs + user playlists + top tracks)
+                            item(key = "home-quick-grid", contentType = "quick_grid") {
+                                val quickItems = remember(playlists, playlistTracksMap, uniqueTracks) {
+                                    buildList<QuickPickEntry> {
+                                        add(QuickPickEntry.Liked)
+                                        playlists.take(3).forEach { pl ->
+                                            val plTracks = playlistTracksMap[pl.id].orEmpty()
+                                            add(
+                                                QuickPickEntry.Playlist(
+                                                    id = pl.id,
+                                                    title = pl.name,
+                                                    isMixed = pl.automixEnabled,
+                                                    artworks = plTracks.mapNotNull { it.track.artworkUri }
+                                                )
                                             )
-                                        } else {
-                                            Box(modifier = Modifier.weight(1f))
+                                        }
+                                        val needed = (8 - size).coerceAtLeast(0)
+                                        uniqueTracks.take(needed).forEach { tr ->
+                                            add(QuickPickEntry.Track(tr))
                                         }
                                     }
-
-                                    val pairs = quickTracks.drop(1).chunked(2)
-                                    pairs.forEach { pair ->
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    quickItems.chunked(2).forEach { pair ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            pair.forEach { tr ->
-                                                QuickShortcutCard(
-                                                    title = tr.title,
-                                                    artworkUri = tr.artworkUri,
-                                                    isLikedCard = false,
-                                                    isActive = tr.id == activeTrackId,
-                                                    reduceMotion = reduceMotion,
-                                                    onClick = { onPlayTrack(tr, list) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
+                                            pair.forEach { entry ->
+                                                when (entry) {
+                                                    QuickPickEntry.Liked -> QuickShortcutCard(
+                                                        title = "Lagu Disukai",
+                                                        artworkUri = null,
+                                                        isLikedCard = true,
+                                                        isActive = false,
+                                                        isMixed = false,
+                                                        onClick = onOpenOfflineLibrary,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    is QuickPickEntry.Playlist -> QuickShortcutCard(
+                                                        title = entry.title,
+                                                        artworkUri = entry.artworks.firstOrNull(),
+                                                        isLikedCard = false,
+                                                        isActive = false,
+                                                        isMixed = entry.isMixed,
+                                                        onClick = { onOpenPlaylist(entry.id) },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    is QuickPickEntry.Track -> QuickShortcutCard(
+                                                        title = entry.track.title,
+                                                        artworkUri = entry.track.artworkUri,
+                                                        isLikedCard = false,
+                                                        isActive = entry.track.id == activeTrackId,
+                                                        isMixed = false,
+                                                        onClick = { onPlayTrack(entry.track, uniqueTracks) },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
                                             }
                                             if (pair.size == 1) {
                                                 Box(modifier = Modifier.weight(1f))
@@ -299,62 +436,159 @@ fun HomeScreen(
                                 }
                             }
 
-                            item(key = "home-editorial-header") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Inilah Top Charts ($chartRegion)!",
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.textPrimary
-                                    )
-                                    TextButton(
-                                        onClick = onRefresh,
-                                        modifier = Modifier.height(48.dp)
+                            // 2. Compact 3.4-card Recents Carousel (matches Spotify Home Recents rhythm)
+                            if (uniqueRecents.isNotEmpty()) {
+                                item(key = "home-recents-hdr", contentType = "header") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (homeState.isLoading) "Memuat..." else "Refresh",
-                                            color = colors.accentPrimary
+                                            text = "Baru Diputar",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary
                                         )
+                                        TextButton(onClick = onOpenRecents) {
+                                            Text("Lihat semua", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                item(key = "home-recents-carousel", contentType = "carousel") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(
+                                            items = uniqueRecents,
+                                            key = { "hrec_${it.track.id}" },
+                                            contentType = { "recent_card" }
+                                        ) { row ->
+                                            val tr = row.track
+                                            val isCurrent = tr.id == activeTrackId
+                                            Column(
+                                                modifier = Modifier
+                                                    .width(108.dp)
+                                                    .clickable { onPlayTrack(tr, uniqueRecents.map { it.track }) },
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(108.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(colors.surfaceMuted),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
+                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 108.dp)
+                                                }
+                                                Text(
+                                                    text = tr.title,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = tr.artist,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            item(key = "home-editorial-carousel") {
+                            // 3. Standard 2.2-card Your Playlists & Mixes Carousel
+                            if (playlists.isNotEmpty()) {
+                                item(key = "home-playlists-hdr", contentType = "header") {
+                                    Text(
+                                        text = "Playlist Kamu",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                item(key = "home-playlists-carousel", contentType = "carousel") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        items(
+                                            items = playlists,
+                                            key = { "hpl_${it.id}" },
+                                            contentType = { "playlist_card" }
+                                        ) { pl ->
+                                            val plTracks = playlistTracksMap[pl.id].orEmpty()
+                                            val arts = remember(plTracks) { plTracks.mapNotNull { it.track.artworkUri } }
+                                            Column(
+                                                modifier = Modifier
+                                                    .width(144.dp)
+                                                    .clickable { onOpenPlaylist(pl.id) },
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                PlaylistCollageArtwork(
+                                                    artworkUris = arts,
+                                                    size = 144.dp,
+                                                    cornerRadius = 8.dp,
+                                                    isMixed = pl.automixEnabled
+                                                )
+                                                Text(
+                                                    text = pl.name,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (pl.automixEnabled) {
+                                                        Icon(Icons.Rounded.Tune, null, tint = colors.accentPrimary, modifier = Modifier.size(13.dp))
+                                                    }
+                                                    Text(
+                                                        text = if (pl.automixEnabled) "Mixed • ${plTracks.size} lagu" else "${plTracks.size} lagu",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4. Standard Top Charts Carousel
+                            item(key = "home-editorial-header", contentType = "header") {
+                                Text(
+                                    text = "Top Charts ($chartRegion)",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                            }
+
+                            item(key = "home-editorial-carousel", contentType = "carousel") {
+                                val featured = remember(uniqueTracks) { uniqueTracks.take(10) }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    val featured = list.take(8)
-                                    items(featured.size, key = { idx -> "feat_${idx}_${featured[idx].id}" }) { idx ->
-                                        val tr = featured[idx]
+                                    itemsIndexed(
+                                        items = featured,
+                                        key = { _, tr -> "feat_${tr.id}" },
+                                        contentType = { _, _ -> "chart_card" }
+                                    ) { idx, tr ->
                                         val isCurrent = tr.id == activeTrackId
                                         Column(
                                             modifier = Modifier
-                                                .width(152.dp)
-                                                .tactileClickable(reduceMotion) { onPlayTrack(tr, list) },
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                .width(148.dp)
+                                                .clickable { onPlayTrack(tr, uniqueTracks) },
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(152.dp)
+                                                    .size(148.dp)
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(colors.surfaceMuted),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MusicNote,
-                                                    contentDescription = null,
-                                                    tint = colors.textSecondary,
-                                                    modifier = Modifier.size(36.dp)
-                                                )
-                                                if (!tr.artworkUri.isNullOrBlank()) {
-                                                    AsyncImage(
-                                                        model = tr.artworkUri,
-                                                        contentDescription = tr.title,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                }
+                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
+                                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 148.dp)
                                                 Box(
                                                     modifier = Modifier
                                                         .align(Alignment.TopStart)
@@ -389,9 +623,11 @@ fun HomeScreen(
                                 }
                             }
 
-                            item(key = "home-tracks-header") {
+                            // 5. Ranked Track List (starts after carousel to minimize duplication)
+                            val remainder = uniqueTracks.drop(5).ifEmpty { uniqueTracks }
+                            item(key = "home-tracks-header", contentType = "header") {
                                 Text(
-                                    text = "Daftar Hits & Putar Sekarang",
+                                    text = "Putar Sekarang",
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = colors.textPrimary,
                                     modifier = Modifier.padding(top = 4.dp)
@@ -399,28 +635,19 @@ fun HomeScreen(
                             }
 
                             itemsIndexed(
-                                items = list,
-                                key = { idx, item -> "row_${idx}_${item.id}" }
+                                items = remainder,
+                                key = { _, item -> "hrow_${item.id}" },
+                                contentType = { _, _ -> "track_row" }
                             ) { idx, track ->
-                                Surface(
-                                    color = colors.surface,
-                                    shape = when {
-                                        list.size == 1 -> RoundedCornerShape(14.dp)
-                                        idx == 0 -> RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
-                                        idx == list.lastIndex -> RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp)
-                                        else -> RoundedCornerShape(0.dp)
-                                    }
-                                ) {
-                                    TrackRowItem(
-                                        track = track,
-                                        isActive = track.id == activeTrackId,
-                                        reduceMotion = reduceMotion,
-                                        rankLabel = "%02d".format(idx + 1),
-                                        onPlay = { onPlayTrack(track, list) },
-                                        onMore = { onOpenTrackActions(track) },
-                                        onArtistClick = onOpenArtist
-                                    )
-                                }
+                                TrackRowItem(
+                                    track = track,
+                                    isActive = track.id == activeTrackId,
+                                    reduceMotion = reduceMotion,
+                                    rankLabel = "%02d".format(idx + 1),
+                                    onPlay = { onPlayTrack(track, uniqueTracks) },
+                                    onMore = { onOpenTrackActions(track) },
+                                    onArtistClick = onOpenArtist
+                                )
                             }
                         }
                     }
@@ -430,13 +657,19 @@ fun HomeScreen(
     }
 }
 
+private sealed class QuickPickEntry {
+    data object Liked : QuickPickEntry()
+    data class Playlist(val id: String, val title: String, val isMixed: Boolean, val artworks: List<String>) : QuickPickEntry()
+    data class Track(val track: TrackEntity) : QuickPickEntry()
+}
+
 @Composable
 private fun QuickShortcutCard(
     title: String,
     artworkUri: String?,
     isLikedCard: Boolean,
     isActive: Boolean,
-    reduceMotion: Boolean,
+    isMixed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -447,7 +680,7 @@ private fun QuickShortcutCard(
         shape = RoundedCornerShape(6.dp),
         modifier = modifier
             .height(54.dp)
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -464,29 +697,35 @@ private fun QuickShortcutCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MusicNote,
+                        imageVector = if (isMixed) Icons.Rounded.Tune else Icons.Rounded.MusicNote,
                         contentDescription = null,
-                        tint = colors.textSecondary,
+                        tint = if (isMixed) colors.accentPrimary else colors.textSecondary,
                         modifier = Modifier.size(22.dp)
                     )
-                    if (!artworkUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = artworkUri,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    SpofyArtworkImage(
+                        uri = artworkUri,
+                        contentDescription = null,
+                        sizeDp = 54.dp,
+                        crossfade = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 10.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(horizontal = 9.dp)
             ) {
                 if (isActive) {
                     MiniEqualizerBars(color = colors.accentPrimary)
+                } else if (isMixed) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1ED760))
+                    )
                 }
                 Text(
                     text = title,

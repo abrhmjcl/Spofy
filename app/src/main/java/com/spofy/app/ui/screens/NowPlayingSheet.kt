@@ -52,6 +52,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.State
+import android.util.LruCache
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -212,6 +215,12 @@ fun NowPlayingPane(
             ambientMidTarget = Color(0xFF0E1314)
             return@LaunchedEffect
         }
+        val cached = ambientColorCache.get(artUrl)
+        if (cached != null) {
+            ambientTopTarget = cached.first
+            ambientMidTarget = cached.second
+            return@LaunchedEffect
+        }
         val extracted = withContext(Dispatchers.IO) {
             runCatching {
                 val loader = coil.Coil.imageLoader(context)
@@ -240,7 +249,7 @@ fun NowPlayingPane(
                 val sat = hsv[1].coerceIn(0.28f, 0.65f)
                 val topColor = Color(AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, hsv[2].coerceIn(0.26f, 0.42f))))
                 val midColor = Color(AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 18f) % 360f, sat * 0.72f, 0.16f)))
-                topColor to midColor
+                (topColor to midColor).also { ambientColorCache.put(artUrl, it) }
             }.getOrNull()
         }
         if (extracted != null) {
@@ -249,8 +258,8 @@ fun NowPlayingPane(
         }
     }
 
-    val ambientTop by animateColorAsState(ambientTopTarget, tween(420), label = "AmbientTop")
-    val ambientMid by animateColorAsState(ambientMidTarget, tween(420), label = "AmbientMid")
+    val ambientTopState = animateColorAsState(ambientTopTarget, tween(360), label = "AmbientTop")
+    val ambientMidState = animateColorAsState(ambientMidTarget, tween(360), label = "AmbientMid")
 
     Box(
         modifier = modifier
@@ -262,30 +271,11 @@ fun NowPlayingPane(
                 onClick = {}
             )
     ) {
-        // Silky banding-free Spicetify-style ambient color mesh (0ms GPU blur, zero posterization)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to ambientTop,
-                            0.46f to ambientMid,
-                            1.0f to Color(0xFF090A0C)
-                        )
-                    )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(ambientTop.copy(alpha = 0.36f), Color.Transparent),
-                        center = Offset(320f, 340f),
-                        radius = 1100f
-                    )
-                )
+        // Single draw-phase ambient backdrop (0 recompositions during 360ms track color fade)
+        AmbientBackdropLayer(
+            topColorState = ambientTopState,
+            midColorState = ambientMidState,
+            modifier = Modifier.fillMaxSize()
         )
 
         Column(
@@ -740,7 +730,7 @@ private fun SpotifyLiquidPlayerContent(
     var pinnedSaved by remember(track.id) { mutableStateOf(false) }
 
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
-    val totalMs = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val effectivePosMs by if (positionMsFlow != null) {
         rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
     } else {
@@ -916,7 +906,7 @@ private fun SpotifyLiquidPlayerContent(
             animationSpec = spring(dampingRatio = 0.72f),
             label = "ScrubberThumbSize"
         )
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(32.dp)
@@ -1324,7 +1314,7 @@ private fun KaraokeLyricsTab(
     var showSyncControls by remember { mutableStateOf(false) }
 
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
-    val totalMs = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val effectivePosMs by if (positionMsFlow != null) {
         rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
     } else {
@@ -1895,4 +1885,36 @@ private fun QueueTabContent(
             }
         }
     }
+}
+
+private val ambientColorCache = LruCache<String, Pair<Color, Color>>(32)
+
+@Composable
+private fun AmbientBackdropLayer(
+    topColorState: State<Color>,
+    midColorState: State<Color>,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier.drawBehind {
+            val top = topColorState.value
+            val mid = midColorState.value
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to top,
+                        0.46f to mid,
+                        1.0f to Color(0xFF090A0C)
+                    )
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(top.copy(alpha = 0.36f), Color.Transparent),
+                    center = Offset(size.width * 0.32f, size.height * 0.16f),
+                    radius = size.maxDimension * 0.62f
+                )
+            )
+        }
+    )
 }

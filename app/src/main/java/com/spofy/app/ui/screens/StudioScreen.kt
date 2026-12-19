@@ -95,6 +95,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -120,6 +121,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.spofy.app.audio.studio.EffectTransitionStyle
 import com.spofy.app.audio.studio.EqTransitionStyle
@@ -139,6 +141,10 @@ import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.tactileClickable
+import androidx.compose.runtime.collectAsState
+import com.spofy.app.audio.studio.StudioPlayheadState
+import com.spofy.app.ui.PlaylistTransitionEditContext
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -182,11 +188,17 @@ fun StudioScreen(
     onResetOffsets: () -> Unit = {},
     onResetTransition: () -> Unit,
     onTogglePlay: () -> Unit,
-    onExportMix: (String) -> Unit,
+    onExportMix: (String, Int, Int) -> Unit,
+    onClearMixError: () -> Unit = {},
+    estimateExportDurationMs: (Int, Int) -> Long = { _, _ -> 0L },
     onlineSearchResults: List<TrackEntity> = emptyList(),
     onlineSearchLoading: Boolean = false,
     onSearchOnlineTracks: (String) -> Unit = {},
-    onClearOnlineSearch: () -> Unit = {}
+    onClearOnlineSearch: () -> Unit = {},
+    playheadStateFlow: StateFlow<StudioPlayheadState>? = null,
+    playlistTransitionContext: PlaylistTransitionEditContext? = null,
+    onSavePlaylistTransition: () -> Unit = {},
+    onCancelPlaylistTransition: () -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
     val scope = rememberCoroutineScope()
@@ -196,28 +208,106 @@ fun StudioScreen(
     var showOverflowDeckSheet by remember { mutableStateOf(false) }
     var pickerForDeckA by remember { mutableStateOf<Boolean?>(null) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
     var exportTitle by remember { mutableStateOf("") }
+    var exportLeadSec by remember { mutableIntStateOf(4) }
+    var exportTailSec by remember { mutableIntStateOf(6) }
 
-    BackHandler(enabled = showSaveDialog) {
+    BackHandler(enabled = showDiscardDialog) {
+        showDiscardDialog = false
+    }
+    BackHandler(enabled = !showDiscardDialog && showSaveDialog) {
         showSaveDialog = false
     }
-    BackHandler(enabled = !showSaveDialog && showBarLengthSheet) {
+    BackHandler(enabled = !showDiscardDialog && !showSaveDialog && showBarLengthSheet) {
         showBarLengthSheet = false
     }
-    BackHandler(enabled = !showSaveDialog && !showBarLengthSheet && showOverflowDeckSheet) {
+    BackHandler(enabled = !showDiscardDialog && !showSaveDialog && !showBarLengthSheet && showOverflowDeckSheet) {
         showOverflowDeckSheet = false
     }
-    BackHandler(enabled = !showSaveDialog && !showBarLengthSheet && !showOverflowDeckSheet && pickerForDeckA != null) {
+    BackHandler(enabled = !showDiscardDialog && !showSaveDialog && !showBarLengthSheet && !showOverflowDeckSheet && pickerForDeckA != null) {
         pickerForDeckA = null
     }
     BackHandler(
-        enabled = !showSaveDialog &&
+        enabled = !showDiscardDialog &&
+            !showSaveDialog &&
             !showBarLengthSheet &&
             !showOverflowDeckSheet &&
             pickerForDeckA == null &&
             focusedParamTab != null
     ) {
         focusedParamTab = null
+    }
+    BackHandler(
+        enabled = !showDiscardDialog &&
+            !showSaveDialog &&
+            !showBarLengthSheet &&
+            !showOverflowDeckSheet &&
+            pickerForDeckA == null &&
+            focusedParamTab == null &&
+            playlistTransitionContext != null &&
+            studioState.canUndo
+    ) {
+        showDiscardDialog = true
+    }
+
+    if (showDiscardDialog) {
+        Dialog(onDismissRequest = { showDiscardDialog = false }) {
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Buang perubahan?",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF121212)
+                    )
+                    Text(
+                        text = "Jika kamu kembali sekarang, perubahanmu akan hilang.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFF525252)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = { showDiscardDialog = false },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF1ED760),
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text(
+                            text = "Lanjut edit",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            showDiscardDialog = false
+                            onCancelPlaylistTransition()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Buang",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF121212)
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val pagerState = rememberPagerState(
@@ -292,48 +382,62 @@ fun StudioScreen(
                         }
                     } else {
                         IconButton(
-                            onClick = onResetTransition,
+                            onClick = {
+                                if (playlistTransitionContext != null) {
+                                    if (studioState.canUndo) showDiscardDialog = true
+                                    else onCancelPlaylistTransition()
+                                } else {
+                                    onResetTransition()
+                                }
+                            },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Reset transisi",
+                                contentDescription = if (playlistTransitionContext != null) "Batal edit transisi" else "Reset transisi",
                                 tint = colors.textPrimary,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
                     }
 
-                    // Floating Liquid Glass Undo/Redo Pill
-                    Row(
-                        modifier = Modifier
-                            .liquidGlassContainer(colors = colors, shape = CircleShape)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // Contextual Liquid Glass Undo/Redo Pill (only visible once edits exist)
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        IconButton(
-                            onClick = onUndo,
-                            enabled = studioState.canUndo,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Undo,
-                                contentDescription = "Undo perubahan",
-                                tint = if (studioState.canUndo) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onRedo,
-                            enabled = studioState.canRedo,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Redo,
-                                contentDescription = "Redo perubahan",
-                                tint = if (studioState.canRedo) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp)
-                            )
+                        if (studioState.canUndo || studioState.canRedo) {
+                            Row(
+                                modifier = Modifier
+                                    .liquidGlassContainer(colors = colors, shape = CircleShape)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onUndo,
+                                    enabled = studioState.canUndo,
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                        contentDescription = "Undo perubahan",
+                                        tint = if (studioState.canUndo) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRedo,
+                                    enabled = studioState.canRedo,
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Redo,
+                                        contentDescription = "Redo perubahan",
+                                        tint = if (studioState.canRedo) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -373,7 +477,11 @@ fun StudioScreen(
                             modifier = Modifier
                                 .height(40.dp)
                                 .tactileClickable(reduceMotion = reduceMotion, enabled = canSave) {
-                                    showSaveDialog = true
+                                    if (playlistTransitionContext != null) {
+                                        onSavePlaylistTransition()
+                                    } else {
+                                        showSaveDialog = true
+                                    }
                                 }
                         ) {
                             Box(
@@ -381,7 +489,7 @@ fun StudioScreen(
                                 modifier = Modifier.padding(horizontal = 18.dp)
                             ) {
                                 Text(
-                                    text = "Save",
+                                    text = if (playlistTransitionContext != null) "Simpan" else "Save",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = if (canSave) Color.Black else Color.White.copy(alpha = 0.65f)
                                 )
@@ -400,6 +508,23 @@ fun StudioScreen(
                     ) {
                         Text(
                             text = studioState.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onError,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            if (mixRenderError != null && !showSaveDialog) {
+                item(key = "studio-render-error") {
+                    Surface(
+                        color = colors.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = mixRenderError,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onError,
                             modifier = Modifier.padding(12.dp)
@@ -460,6 +585,7 @@ fun StudioScreen(
             item(key = "rgb-waveform-editor") {
                 SpotifyDualWaveformWindow(
                     studioState = studioState,
+                    playheadStateFlow = playheadStateFlow,
                     focusedTab = focusedParamTab,
                     reduceMotion = reduceMotion,
                     onTogglePlay = onTogglePlay,
@@ -563,7 +689,10 @@ fun StudioScreen(
                                     modifier = Modifier
                                         .height(50.dp)
                                         .onPlaced { coords ->
-                                            presetBounds[idx] = coords.positionInParent().x to coords.size.width.toFloat()
+                                            val entry = coords.positionInParent().x to coords.size.width.toFloat()
+                                            if (presetBounds[idx] != entry) {
+                                                presetBounds[idx] = entry
+                                            }
                                         }
                                         .clip(RoundedCornerShape(10.dp))
                                         .tactileClickable(reduceMotion = reduceMotion) { onSelectPreset(preset) }
@@ -595,60 +724,76 @@ fun StudioScreen(
                     }
                 }
 
-                // Stacked 5 Color-Coded Rows matching WA0038..WA0057
+                // Stacked 5 Color-Coded Rows matching WA0038..WA0057 + No transition dimming (kf_1066)
                 item(key = "param-rows-stack") {
+                    val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         TransitionParameterRow(
                             title = "Volume",
-                            valueLabel = studioState.volumeStyle.label,
+                            valueLabel = if (isNoTransition) "None" else studioState.volumeStyle.label,
                             barColor = VolumeBlue,
                             reduceMotion = reduceMotion,
+                            dimmed = isNoTransition,
                             onClick = { focusedParamTab = TransitionParamTab.VOLUME }
                         )
                         TransitionParameterRow(
                             title = "EQ",
-                            valueLabel = studioState.eqStyle.label,
+                            valueLabel = if (isNoTransition) "None" else studioState.eqStyle.label,
                             barColor = EqAmber,
                             reduceMotion = reduceMotion,
+                            dimmed = isNoTransition,
                             onClick = { focusedParamTab = TransitionParamTab.EQ }
                         )
                         TransitionParameterRow(
                             title = "Filter",
-                            valueLabel = studioState.filterStyle.label,
+                            valueLabel = if (isNoTransition) "None" else studioState.filterStyle.label,
                             barColor = FilterViolet,
                             reduceMotion = reduceMotion,
+                            dimmed = isNoTransition,
                             onClick = { focusedParamTab = TransitionParamTab.FILTER }
                         )
                         TransitionParameterRow(
                             title = "Effects",
-                            valueLabel = studioState.effectStyle.label,
+                            valueLabel = if (isNoTransition) "None" else studioState.effectStyle.label,
                             barColor = EffectWhite,
                             reduceMotion = reduceMotion,
+                            dimmed = isNoTransition,
                             onClick = { focusedParamTab = TransitionParamTab.EFFECTS }
                         )
                         TransitionParameterRow(
                             title = "Looping",
-                            valueLabel = studioState.loopingStyle.label,
+                            valueLabel = if (isNoTransition) "None" else studioState.loopingStyle.label,
                             barColor = LoopGold,
                             reduceMotion = reduceMotion,
+                            dimmed = isNoTransition,
                             onClick = { focusedParamTab = TransitionParamTab.LOOPING }
                         )
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(if (isNoTransition) 60.dp else 52.dp)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Beatmatching",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                                color = colors.textPrimary
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Beatmatching",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = if (isNoTransition) colors.textPrimary.copy(alpha = 0.45f) else colors.textPrimary
+                                )
+                                if (isNoTransition) {
+                                    Text(
+                                        text = "Beatmatch unavailable",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary.copy(alpha = 0.7f)
+                                    )
+                                }
+                            }
                             Switch(
-                                checked = studioState.beatmatchingEnabled,
+                                checked = !isNoTransition && studioState.beatmatchingEnabled,
+                                enabled = !isNoTransition,
                                 onCheckedChange = onToggleBeatmatching,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.Black,
@@ -867,34 +1012,103 @@ fun StudioScreen(
     }
 
     if (showSaveDialog) {
+        val estimatedTotalMs = remember(
+            studioState.deckATrack?.id,
+            studioState.deckBTrack?.id,
+            studioState.transitionBars,
+            studioState.deckABpmTenths,
+            studioState.deckBBpmTenths,
+            exportLeadSec,
+            exportTailSec
+        ) {
+            estimateExportDurationMs(exportLeadSec, exportTailSec)
+        }
+        val leadOptions = listOf(0, 4, 8, 15)
+        val tailOptions = listOf(0, 6, 12, 20)
         AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
+            onDismissRequest = {
+                onClearMixError()
+                showSaveDialog = false
+            },
             containerColor = colors.surface,
             title = { Text("Export Transition Mix (.WAV)", color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier.imePadding(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Simpan transisi ${studioState.transitionBars} bar (${studioState.preset.label}) ke folder Music/Spofy/.",
+                        text = "Transisi ${studioState.transitionBars} bar (${studioState.preset.label}) · Estimasi durasi: ${formatDurationClock(estimatedTotalMs)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
                     SpofyInputField(
                         value = exportTitle,
-                        onValueChange = { exportTitle = it },
+                        onValueChange = {
+                            exportTitle = it
+                            if (mixRenderError != null) onClearMixError()
+                        },
                         label = "Nama file mix (tanpa .wav)",
                         placeholder = "Spofy_Transition_01",
                         errorText = mixRenderError
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Durasi sebelum transisi (Lead-in)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            leadOptions.forEach { sec ->
+                                val selected = exportLeadSec == sec
+                                Surface(
+                                    color = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .tactileClickable(reduceMotion = reduceMotion) { exportLeadSec = sec }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${sec}s",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (selected) colors.onAccent else colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Durasi sesudah transisi (Tail-out)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            tailOptions.forEach { sec ->
+                                val selected = exportTailSec == sec
+                                Surface(
+                                    color = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .tactileClickable(reduceMotion = reduceMotion) { exportTailSec = sec }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${sec}s",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (selected) colors.onAccent else colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onExportMix(exportTitle)
-                        if (exportTitle.isNotBlank()) {
+                        val trimmed = exportTitle.trim()
+                        val valid = com.spofy.app.data.cache.OfflineCacheManager.validateExportFilename(trimmed)
+                        onExportMix(exportTitle, exportLeadSec, exportTailSec)
+                        if (valid is com.spofy.app.data.cache.FilenameValidationResult.Valid) {
                             showSaveDialog = false
                         }
                     },
@@ -907,7 +1121,10 @@ fun StudioScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) {
+                TextButton(onClick = {
+                    onClearMixError()
+                    showSaveDialog = false
+                }) {
                     Text("Batal")
                 }
             }
@@ -1204,6 +1421,7 @@ private fun CompactDeckBadgeButton(
 @Composable
 private fun SpotifyDualWaveformWindow(
     studioState: StudioUiState,
+    playheadStateFlow: StateFlow<StudioPlayheadState>?,
     focusedTab: TransitionParamTab?,
     reduceMotion: Boolean,
     onTogglePlay: () -> Unit,
@@ -1338,32 +1556,43 @@ private fun SpotifyDualWaveformWindow(
                 val winRight = w * 0.85f
                 val winWidth = winRight - winLeft
 
-                // Center Frosted Glass Overlap Container
-                drawRoundRect(
-                    color = Color(0xFF202124).copy(alpha = 0.88f),
-                    topLeft = Offset(winLeft, 0f),
-                    size = Size(winWidth, h),
-                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
-                )
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.08f),
-                    topLeft = Offset(winLeft, 0f),
-                    size = Size(winWidth, h),
-                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                    style = Stroke(width = 0.6.dp.toPx())
-                )
-
-                // Dense Vertical Beatgrid Lines inside window
-                val gridCount = (studioState.transitionBars * 4).coerceIn(8, 32)
-                for (g in 1 until gridCount) {
-                    val gx = winLeft + (winWidth * g / gridCount.toFloat())
-                    val isBarBoundary = (g % 4 == 0)
+                val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
+                if (isNoTransition) {
+                    // Collapsed hairline seam matching Spotify "No transition" (kf_1066)
                     drawLine(
-                        color = Color.White.copy(alpha = if (isBarBoundary) 0.18f else 0.07f),
-                        start = Offset(gx, 8.dp.toPx()),
-                        end = Offset(gx, h - 8.dp.toPx()),
-                        strokeWidth = if (isBarBoundary) 1.1.dp.toPx() else 0.7.dp.toPx()
+                        color = Color.White.copy(alpha = 0.55f),
+                        start = Offset(w * 0.5f, 8.dp.toPx()),
+                        end = Offset(w * 0.5f, h - 8.dp.toPx()),
+                        strokeWidth = 1.5.dp.toPx()
                     )
+                } else {
+                    // Center Frosted Glass Overlap Container
+                    drawRoundRect(
+                        color = Color(0xFF202124).copy(alpha = 0.88f),
+                        topLeft = Offset(winLeft, 0f),
+                        size = Size(winWidth, h),
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.08f),
+                        topLeft = Offset(winLeft, 0f),
+                        size = Size(winWidth, h),
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        style = Stroke(width = 0.6.dp.toPx())
+                    )
+
+                    // Dense Vertical Beatgrid Lines inside window
+                    val gridCount = (studioState.transitionBars * 4).coerceIn(8, 32)
+                    for (g in 1 until gridCount) {
+                        val gx = winLeft + (winWidth * g / gridCount.toFloat())
+                        val isBarBoundary = (g % 4 == 0)
+                        drawLine(
+                            color = Color.White.copy(alpha = if (isBarBoundary) 0.18f else 0.07f),
+                            start = Offset(gx, 8.dp.toPx()),
+                            end = Offset(gx, h - 8.dp.toPx()),
+                            strokeWidth = if (isBarBoundary) 1.1.dp.toPx() else 0.7.dp.toPx()
+                        )
+                    }
                 }
 
                 // Draw Multi-Band RGB Stacked Waveforms (Deck A top, Deck B bottom)
@@ -1522,12 +1751,12 @@ private fun SpotifyDualWaveformWindow(
                     drawPath(pathB, color, style = stroke)
                 }
 
-                val showVolume = (focusedTab == null || focusedTab == TransitionParamTab.VOLUME)
-                val showEq = (focusedTab == null || focusedTab == TransitionParamTab.EQ) && studioState.eqStyle != EqTransitionStyle.NONE
-                val showFilter = (focusedTab == null || focusedTab == TransitionParamTab.FILTER) && studioState.filterStyle != FilterTransitionStyle.NONE
-                val showEffects = (focusedTab == null || focusedTab == TransitionParamTab.EFFECTS) && studioState.effectStyle != EffectTransitionStyle.NONE
+                val showVolume = !isNoTransition && (focusedTab == null || focusedTab == TransitionParamTab.VOLUME)
+                val showEq = !isNoTransition && (focusedTab == null || focusedTab == TransitionParamTab.EQ) && studioState.eqStyle != EqTransitionStyle.NONE
+                val showFilter = !isNoTransition && (focusedTab == null || focusedTab == TransitionParamTab.FILTER) && studioState.filterStyle != FilterTransitionStyle.NONE
+                val showEffects = !isNoTransition && (focusedTab == null || focusedTab == TransitionParamTab.EFFECTS) && studioState.effectStyle != EffectTransitionStyle.NONE
 
-                // EQ Yellow Curve (plus secondary band ribbons for 3-band fade like WA0040/WA0042)
+                // EQ Yellow Curve (plus independent mid & high curves for 3-band fade matching sec_0350)
                 if (showEq) {
                     val eqW = if (focusedTab == TransitionParamTab.EQ) 2.8f else 2.2f
                     if (studioState.eqStyle == EqTransitionStyle.THREE_BAND_FADE) {
@@ -1541,6 +1770,18 @@ private fun SpotifyDualWaveformWindow(
                             yMapperB = { f ->
                                 val e = TransitionCurveMath.evalEq(studioState.eqStyle, f, studioState.transitionBars, studioState.customEqSwapPos)
                                 botMaxY - (botMaxY - botMinY) * (0.25f + e.midHighInB * 0.35f)
+                            }
+                        )
+                        drawSampledCurve(
+                            color = EqAmber.copy(alpha = 0.28f),
+                            strokeWidthDp = 1.1f,
+                            yMapperA = { f ->
+                                val e = TransitionCurveMath.evalEq(studioState.eqStyle, f, studioState.transitionBars, studioState.customEqSwapPos)
+                                topMaxY - (topMaxY - topMinY) * (0.38f + e.highOutA * 0.40f)
+                            },
+                            yMapperB = { f ->
+                                val e = TransitionCurveMath.evalEq(studioState.eqStyle, f, studioState.transitionBars, studioState.customEqSwapPos)
+                                botMaxY - (botMaxY - botMinY) * (0.38f + e.highInB * 0.40f)
                             }
                         )
                     }
@@ -1629,16 +1870,14 @@ private fun SpotifyDualWaveformWindow(
                         }
                     )
                 }
-
-                // Vertical Emerald Playhead spanning left edge or active fraction
-                val playX = winLeft + winWidth * studioState.playheadFraction.coerceIn(0f, 1f)
-                drawLine(
-                    color = Color(0xFF1ED760),
-                    start = Offset(playX, 0f),
-                    end = Offset(playX, h),
-                    strokeWidth = 2.6.dp.toPx()
-                )
             }
+
+            // Isolated playhead overlay Canvas: ONLY this tiny 1-line overlay redraws at ~30Hz
+            StudioPlayheadOverlay(
+                playheadStateFlow = playheadStateFlow,
+                fallbackFraction = studioState.playheadFraction,
+                modifier = Modifier.fillMaxSize()
+            )
 
             // Center Play/Stop Pill inside main overview; anchored bottom-center when Parameter Carousel is open
             val playAlignment = if (focusedTab != null) Alignment.BottomCenter else Alignment.Center
@@ -1710,7 +1949,7 @@ private fun SpotifyDualWaveformWindow(
                     reduceMotion = reduceMotion,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(false, -500L)
+                        onSlipDeckOffset(false, -250L)
                     }
                 )
             }
@@ -1728,7 +1967,7 @@ private fun SpotifyDualWaveformWindow(
                     reduceMotion = reduceMotion,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(false, +500L)
+                        onSlipDeckOffset(false, +250L)
                     }
                 )
             }
@@ -1954,6 +2193,7 @@ private fun TransitionParameterRow(
     valueLabel: String,
     barColor: Color,
     reduceMotion: Boolean,
+    dimmed: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -1961,6 +2201,7 @@ private fun TransitionParameterRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
+            .alpha(if (dimmed) 0.45f else 1f)
             .clip(RoundedCornerShape(10.dp))
             .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
             .padding(horizontal = 4.dp),
@@ -2325,5 +2566,26 @@ private fun ParameterCheckRow(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun StudioPlayheadOverlay(
+    playheadStateFlow: StateFlow<StudioPlayheadState>?,
+    fallbackFraction: Float,
+    modifier: Modifier = Modifier
+) {
+    val liveState = playheadStateFlow?.collectAsState()
+    Canvas(modifier = modifier) {
+        val frac = (liveState?.value?.playheadFraction ?: fallbackFraction).coerceIn(0f, 1f)
+        val winLeft = size.width * 0.15f
+        val winWidth = size.width * 0.70f
+        val playX = winLeft + winWidth * frac
+        drawLine(
+            color = Color(0xFF1ED760),
+            start = Offset(playX, 0f),
+            end = Offset(playX, size.height),
+            strokeWidth = 2.6.dp.toPx()
+        )
     }
 }

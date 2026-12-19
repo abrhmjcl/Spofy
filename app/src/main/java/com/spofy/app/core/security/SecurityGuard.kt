@@ -12,6 +12,8 @@ import java.net.URI
  */
 object SecurityGuard {
 
+    private val IPV4_PATTERN = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
     private val ALLOWED_REMOTE_DOMAINS = setOf(
         "googlevideo.com",
         "youtube.com",
@@ -23,23 +25,32 @@ object SecurityGuard {
         "lrclib.net"
     )
 
-    fun isSafeRemoteHttpsUrl(rawUrl: String?): Boolean {
+    fun isSafeRemoteHttpsUrl(rawUrl: String?, resolveDns: Boolean = false): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
         if (host.isEmpty()) return false
-        if (host == "localhost" || isIpLiteralOrPrivateHost(host)) return false
-        return ALLOWED_REMOTE_DOMAINS.any { domain ->
+        val allowlisted = ALLOWED_REMOTE_DOMAINS.any { domain ->
             host == domain || host.endsWith(".$domain")
         }
+        if (host == "localhost" || isIpLiteralHost(host)) return false
+        if (!allowlisted) return false
+        if (resolveDns) {
+            val isPrivate = runCatching {
+                val addr = InetAddress.getByName(host)
+                addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress
+            }.getOrDefault(false)
+            if (isPrivate) return false
+        }
+        return true
     }
 
     fun isAllowedStreamUri(rawUri: String?): Boolean {
         if (rawUri.isNullOrBlank()) return false
         val lower = rawUri.trim().lowercase()
         return when {
-            lower.startsWith("https://") -> isSafeRemoteHttpsUrl(rawUri)
+            lower.startsWith("https://") -> isSafeRemoteHttpsUrl(rawUri, resolveDns = false)
             lower.startsWith("content://") || lower.startsWith("file://") -> true
             else -> false
         }
@@ -53,15 +64,8 @@ object SecurityGuard {
         }.getOrDefault(false)
     }
 
-    private fun isIpLiteralOrPrivateHost(host: String): Boolean {
+    private fun isIpLiteralHost(host: String): Boolean {
         val unbracketed = host.removePrefix("[").removeSuffix("]")
-        val ipv4Pattern = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
-        if (ipv4Pattern.matches(unbracketed) || unbracketed.contains(':')) {
-            return true
-        }
-        return runCatching {
-            val addr = InetAddress.getByName(unbracketed)
-            addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress
-        }.getOrDefault(false)
+        return IPV4_PATTERN.matches(unbracketed) || unbracketed.contains(':')
     }
 }

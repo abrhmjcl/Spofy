@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
 import android.os.Bundle
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,7 +24,9 @@ import com.spofy.app.SpofyApplication
 import com.spofy.app.audio.dsp.DspMathEngine
 import com.spofy.app.audio.service.OutputRouteInfo
 import com.spofy.app.audio.service.SpofyMediaSessionService
+import com.spofy.app.audio.studio.DualDeckStudioEngine
 import com.spofy.app.audio.studio.MixRenderWorker
+import com.spofy.app.audio.studio.StudioPlayheadState
 import com.spofy.app.audio.studio.StudioUiState
 import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.core.state.EffectHandler
@@ -39,6 +42,7 @@ import com.spofy.app.data.cache.FilenameValidationResult
 import com.spofy.app.data.cache.OfflineCacheManager
 import com.spofy.app.data.db.BluetoothOffsetEntity
 import com.spofy.app.data.db.CrossfadeCurve
+import com.spofy.app.data.db.ListeningStatsRow
 import com.spofy.app.data.db.LyricDocumentEntity
 import com.spofy.app.data.db.LyricOrigin
 import com.spofy.app.data.db.OfflineAssetRow
@@ -48,8 +52,11 @@ import com.spofy.app.data.db.PlaybackHistoryEntity
 import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.PlaylistTrackEntity
 import com.spofy.app.data.db.PlaylistTrackRow
+import com.spofy.app.data.db.PlaylistTransitionEntity
+import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SyncTier
+import com.spofy.app.data.db.TopArtistRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.db.escapeSqlLike
 import com.spofy.app.data.preferences.UserPreferences
@@ -73,12 +80,15 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -87,6 +97,7 @@ enum class HomeFilterMode {
     SONGS_ONLY, PERSONAL_TOP, VIDEOS_REMIX
 }
 
+@Immutable
 data class HomeUiState(
     val isLoading: Boolean = false,
     val tracks: List<TrackEntity> = emptyList(),
@@ -96,6 +107,7 @@ data class HomeUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class RecentSearchEntry(
     val key: String,
     val title: String,
@@ -106,6 +118,7 @@ data class RecentSearchEntry(
     val trackId: String? = null
 )
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val filterMode: SearchFilterMode = SearchFilterMode.SONGS,
@@ -128,6 +141,7 @@ data class SearchUiState(
     val detailLoading: Boolean = false
 )
 
+@Immutable
 data class LyricsUiState(
     val isLoading: Boolean = false,
     val parsed: ParsedLyrics = ParsedLyrics(SyncTier.NONE, emptyList()),
@@ -136,12 +150,32 @@ data class LyricsUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class SignalPathUiState(
     val sourceCodec: String = "-",
     val sourceSampleRateHz: Int = 0,
     val sourceBitrateKbps: Int = 0,
     val dspStage: String = "Float32 EQ + Limiter",
     val outputHardware: String = "Device Speaker"
+)
+
+@Immutable
+data class PlaylistTransitionEditContext(
+    val playlistId: String,
+    val playlistName: String,
+    val fromTrack: TrackEntity,
+    val toTrack: TrackEntity
+)
+
+@Immutable
+data class CategoryHubUiState(
+    val title: String,
+    val query: String,
+    val accentHex: Long,
+    val isLoading: Boolean = true,
+    val tracks: List<TrackEntity> = emptyList(),
+    val playlists: List<AlbumSummary> = emptyList(),
+    val errorMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -182,13 +216,18 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialFavoriteIds.toSet())
 
-    val favoriteTracks: StateFlow<List<TrackEntity>> = combine(
-        dao.observeAllTracks(),
-        _favoriteOrderIds
-    ) { allTracks, orderIds ->
-        val byId = allTracks.associateBy { it.id }
-        orderIds.mapNotNull { byId[it] }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+    val favoriteTracks: StateFlow<List<TrackEntity>> = _favoriteOrderIds
+        .mapLatest { orderIds ->
+            if (orderIds.isEmpty()) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.IO) {
+                    val byId = dao.getTracksByIds(orderIds).associateBy { it.id }
+                    orderIds.mapNotNull { byId[it] }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     private val _queue = MutableStateFlow<List<TrackEntity>>(emptyList())
     val queue: StateFlow<List<TrackEntity>> = _queue.asStateFlow()
@@ -246,7 +285,49 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    val allPlaylistTracksMap: StateFlow<Map<String, List<PlaylistTrackRow>>> = dao.observeAllPlaylistTracks()
+        .map { rows -> rows.groupBy { it.playlistId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
+
+    val selectedPlaylistTransitions: StateFlow<Map<String, PlaylistTransitionEntity>> = _selectedPlaylistId
+        .flatMapLatest { id ->
+            if (id == null) flow { emit(emptyList()) } else dao.observePlaylistTransitions(id)
+        }
+        .map { list -> list.associateBy { "${it.fromTrackId}->${it.toTrackId}" } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
+
+    val recentHistory: StateFlow<List<RecentHistoryRow>> = dao.observeRecentHistory(120)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    private val _statsRangeDays = MutableStateFlow(30)
+    val statsRangeDays: StateFlow<Int> = _statsRangeDays.asStateFlow()
+
+    val listeningStats: StateFlow<ListeningStatsRow> = _statsRangeDays
+        .flatMapLatest { days ->
+            val since = if (days <= 0) 0L else System.currentTimeMillis() - days.toLong() * 86_400_000L
+            dao.observeListeningStats(since)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ListeningStatsRow())
+
+    val topArtists: StateFlow<List<TopArtistRow>> = _statsRangeDays
+        .flatMapLatest { days ->
+            val since = if (days <= 0) 0L else System.currentTimeMillis() - days.toLong() * 86_400_000L
+            dao.observeTopArtists(since, 20)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    private val _activePlaylistTransitionContext = MutableStateFlow<PlaylistTransitionEditContext?>(null)
+    val activePlaylistTransitionContext: StateFlow<PlaylistTransitionEditContext?> =
+        _activePlaylistTransitionContext.asStateFlow()
+
+    private val _activePlaylistAutomixId = MutableStateFlow<String?>(null)
+    val activePlaylistAutomixId: StateFlow<String?> = _activePlaylistAutomixId.asStateFlow()
+
+    private val _categoryHubState = MutableStateFlow<CategoryHubUiState?>(null)
+    val categoryHubState: StateFlow<CategoryHubUiState?> = _categoryHubState.asStateFlow()
+
     val studioState: StateFlow<StudioUiState> = studioEngine.state
+    val studioPlayheadState: StateFlow<StudioPlayheadState> = studioEngine.playheadState
 
     private val _playbackPositionMs = MutableStateFlow(0L)
     val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
@@ -259,11 +340,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private var studioSearchJob: Job? = null
     private var suggestionsJob: Job? = null
+    private var mixRenderObserveJob: Job? = null
+    private var categoryHubJob: Job? = null
     private val playbackRequestSeq = AtomicLong(0L)
     private var prepareJob: Job? = null
     private var prewarmJob: Job? = null
     private var lyricJob: Job? = null
     private var progressJob: Job? = null
+    private var trackPlayStartedWallMs: Long = 0L
+    private var automixFadeOutTriggeredForTrackId: String? = null
+    private var automixFadeInUntilWallMs: Long = 0L
+    private var activePlaylistBlendSec: Int = 10
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var autoRecoveredTrackId: String? = null
@@ -569,14 +656,18 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadHomeCharts(forceRefresh: Boolean = true) {
         viewModelScope.launch {
-            val cached = dao.observeTracksBySource(SourceType.YT_MUSIC)
-            // Read snapshot once via dao query or first flow emission
-            val region = userPrefs.value.chartRegion
+            val region = if (forceRefresh) {
+                userPrefs.value.chartRegion
+            } else {
+                prefsRepo.preferences.first().chartRegion
+            }
             _homeState.value = _homeState.value.copy(isLoading = true, errorMessage = null)
 
-            val localSeed = runCatching {
-                dao.searchLocalTracksRaw("", false)
-            }.getOrDefault(emptyList()).filter { it.sourceType == SourceType.YT_MUSIC }
+            val localSeed = withContext(Dispatchers.IO) {
+                runCatching {
+                    dao.observeTracksBySource(SourceType.YT_MUSIC).first().take(40)
+                }.getOrDefault(emptyList())
+            }
 
             if (localSeed.isNotEmpty() && !forceRefresh) {
                 _homeState.value = _homeState.value.copy(tracks = localSeed)
@@ -815,13 +906,46 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun playTrack(track: TrackEntity, queueContext: List<TrackEntity> = emptyList()) {
+    fun playTrack(
+        track: TrackEntity,
+        queueContext: List<TrackEntity> = emptyList(),
+        fromMixedPlaylistId: String? = null,
+        mixedBlendSec: Int = 10
+    ) {
+        val prevTrack = _activeTrack.value
+        val prevStarted = trackPlayStartedWallMs
+        if (prevTrack != null && prevTrack.id != track.id && prevStarted > 0L) {
+            val listenedMs = (System.currentTimeMillis() - prevStarted).coerceAtLeast(0L)
+            if (listenedMs >= 20_000L) {
+                val completed = listenedMs >= 30_000L || (prevTrack.durationMs > 0L && listenedMs >= prevTrack.durationMs * 6L / 10L)
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        dao.insertHistory(
+                            PlaybackHistoryEntity(
+                                id = UUID.randomUUID().toString(),
+                                trackId = prevTrack.id,
+                                playedAtMs = System.currentTimeMillis(),
+                                listenDurationMs = listenedMs,
+                                completedFlag = completed
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        _activePlaylistAutomixId.value = fromMixedPlaylistId
+        activePlaylistBlendSec = mixedBlendSec.coerceIn(4, 24)
+        automixFadeOutTriggeredForTrackId = null
+        automixFadeInUntilWallMs = 0L
+        trackPlayStartedWallMs = System.currentTimeMillis()
         pendingResumePositionMs = null
         if (track.id != autoRecoveredTrackId) {
             autoRecoveredTrackId = null
         }
         viewModelScope.launch {
-            dao.upsertTracks(listOf(track))
+            withContext(Dispatchers.IO) {
+                runCatching { dao.upsertTracks(listOf(track)) }
+            }
             recordRecentTrack(track)
             val nextQueue = if (queueContext.isNotEmpty()) {
                 queueContext
@@ -832,6 +956,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             _queue.value = nextQueue
             _activeTrack.value = track
             _playbackPositionMs.value = 0L
+            runCatching { mediaController?.volume = 1f }
             playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(track.id, track.durationMs))
             loadLyricsForTrack(track)
         }
@@ -935,79 +1060,90 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         requestSeq: Long,
         dispatch: (PlaybackEvent) -> Unit
     ) {
-        val track: TrackEntity = dao.getTrackById(trackId)
-            ?: _activeTrack.value?.takeIf { it.id == trackId }
-            ?: run {
-                dispatch(PlaybackEvent.PlaybackFailed("404_TRACK_NOT_FOUND", "Track tidak ditemukan."))
-                return
-            }
+        val resolvedResult = withContext(Dispatchers.IO) {
+            val track: TrackEntity = dao.getTrackById(trackId)
+                ?: _activeTrack.value?.takeIf { it.id == trackId }
+                ?: return@withContext Result.failure<Pair<TrackEntity, String>>(
+                    IllegalStateException("404_TRACK_NOT_FOUND|Track tidak ditemukan.")
+                )
 
-        val cachedAsset = dao.getOfflineAsset(track.id)
-        var resolvedUri: String? = null
-        var updatedTrack: TrackEntity = track
+            val cachedAsset = dao.getOfflineAsset(track.id)
+            var resolvedUri: String? = null
+            var updatedTrack: TrackEntity = track
 
-        if (cachedAsset != null && cachedAsset.status == OfflineStatus.CACHED_VERIFIED &&
-            File(cachedAsset.localCachePath).exists()
-        ) {
-            resolvedUri = Uri.fromFile(File(cachedAsset.localCachePath)).toString()
-            dao.upsertOfflineAsset(cachedAsset.copy(lastAccessedMs = System.currentTimeMillis()))
-        } else if (track.sourceType != SourceType.YT_MUSIC) {
-            resolvedUri = track.streamOrUri
-        } else {
-            val now = System.currentTimeMillis()
-            val useM4aFallback = forceM4aFallbackTrackId == track.id
-            val excludeUrl = if (useM4aFallback) failedUrlToExclude else null
-            if (useM4aFallback) {
-                forceM4aFallbackTrackId = null
-                failedUrlToExclude = null
-            }
-            val canReuse = !useM4aFallback &&
-                track.streamOrUri.startsWith("https://") &&
-                !track.streamOrUri.contains("music.youtube.com/watch") &&
-                (track.streamExpiresAtMs ?: 0L) > now + 60_000L
-
-            if (canReuse) {
+            if (cachedAsset != null && cachedAsset.status == OfflineStatus.CACHED_VERIFIED &&
+                File(cachedAsset.localCachePath).exists()
+            ) {
+                resolvedUri = Uri.fromFile(File(cachedAsset.localCachePath)).toString()
+                dao.upsertOfflineAsset(cachedAsset.copy(lastAccessedMs = System.currentTimeMillis()))
+            } else if (track.sourceType != SourceType.YT_MUSIC) {
                 resolvedUri = track.streamOrUri
             } else {
-                val streamResult = runCatching {
-                    ytClient.resolveAudioStream(
-                        videoIdOrUrl = track.externalId,
-                        region = userPrefs.value.chartRegion,
-                        preferM4a = useM4aFallback,
-                        forceRefresh = useM4aFallback,
-                        excludeUrl = excludeUrl
-                    )
+                val now = System.currentTimeMillis()
+                val useM4aFallback = forceM4aFallbackTrackId == track.id
+                val excludeUrl = if (useM4aFallback) failedUrlToExclude else null
+                if (useM4aFallback) {
+                    forceM4aFallbackTrackId = null
+                    failedUrlToExclude = null
                 }
-                val stream = streamResult.getOrNull()
-                if (stream == null) {
-                    val err = streamResult.exceptionOrNull()
-                    if (playbackRequestSeq.get() == requestSeq) {
-                        dispatch(
-                            PlaybackEvent.PlaybackFailed(
-                                "403_STREAM_RESOLVE",
-                                "Gagal mengambil stream audio: ${err?.message ?: "coba lagi"}"
-                            )
+                val canReuse = !useM4aFallback &&
+                    track.streamOrUri.startsWith("https://") &&
+                    !track.streamOrUri.contains("music.youtube.com/watch") &&
+                    (track.streamExpiresAtMs ?: 0L) > now + 60_000L
+
+                if (canReuse) {
+                    resolvedUri = track.streamOrUri
+                } else {
+                    val streamResult = runCatching {
+                        ytClient.resolveAudioStream(
+                            videoIdOrUrl = track.externalId,
+                            region = userPrefs.value.chartRegion,
+                            preferM4a = useM4aFallback,
+                            forceRefresh = useM4aFallback,
+                            excludeUrl = excludeUrl
                         )
                     }
-                    return
+                    val stream = streamResult.getOrNull()
+                    if (stream == null) {
+                        val err = streamResult.exceptionOrNull()
+                        return@withContext Result.failure<Pair<TrackEntity, String>>(
+                            IllegalStateException("403_STREAM_RESOLVE|Gagal mengambil stream audio: ${err?.message ?: "coba lagi"}")
+                        )
+                    }
+                    resolvedUri = stream.streamUrl
+                    updatedTrack = track.copy(
+                        codec = stream.codec,
+                        bitrateKbps = stream.bitrateKbps,
+                        sampleRateHz = stream.sampleRateHz,
+                        streamOrUri = stream.streamUrl,
+                        streamExpiresAtMs = stream.expiresAtMs
+                    )
+                    dao.upsertTracks(listOf(updatedTrack))
                 }
-                resolvedUri = stream.streamUrl
-                updatedTrack = track.copy(
-                    codec = stream.codec,
-                    bitrateKbps = stream.bitrateKbps,
-                    sampleRateHz = stream.sampleRateHz,
-                    streamOrUri = stream.streamUrl,
-                    streamExpiresAtMs = stream.expiresAtMs
-                )
-                dao.upsertTracks(listOf(updatedTrack))
             }
+
+            if (resolvedUri.isNullOrBlank()) {
+                return@withContext Result.failure<Pair<TrackEntity, String>>(
+                    IllegalStateException("403_STREAM_RESOLVE|URI audio kosong.")
+                )
+            }
+            if (!SecurityGuard.isAllowedStreamUri(resolvedUri)) {
+                return@withContext Result.failure<Pair<TrackEntity, String>>(
+                    IllegalStateException("SEC_UNTRUSTED_URI|Sumber URI diblokir oleh kebijakan keamanan.")
+                )
+            }
+            Result.success(updatedTrack to resolvedUri)
         }
 
-        if (playbackRequestSeq.get() != requestSeq || resolvedUri.isNullOrBlank()) return
-        if (!SecurityGuard.isAllowedStreamUri(resolvedUri)) {
-            dispatch(PlaybackEvent.PlaybackFailed("SEC_UNTRUSTED_URI", "Sumber URI diblokir oleh kebijakan keamanan."))
+        if (playbackRequestSeq.get() != requestSeq) return
+        val pair = resolvedResult.getOrElse { err ->
+            val raw = err.message.orEmpty()
+            val code = raw.substringBefore('|', "403_STREAM_RESOLVE")
+            val msg = raw.substringAfter('|', "Gagal mengambil stream audio.")
+            dispatch(PlaybackEvent.PlaybackFailed(code, msg))
             return
         }
+        val (updatedTrack, resolvedUri) = pair
 
         _activeTrack.value = updatedTrack
         refreshSignalPath(updatedTrack)
@@ -1079,7 +1215,6 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private fun startProgressPolling() {
         if (progressJob?.isActive == true) return
         progressJob = viewModelScope.launch(Dispatchers.Main) {
-            var tickCount = 0
             while (isActive) {
                 val ctrl = mediaController
                 val model = playbackStore.model.value
@@ -1089,15 +1224,52 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     _playbackPositionMs.value = pos
                     if (dur != model.durationMs && _activeTrack.value != null) {
                         _activeTrack.value = _activeTrack.value?.copy(durationMs = dur)
-                    }
-                    // Dispatch heavier Mobius store update only once per second to stop full-app recomposition storms
-                    if (tickCount % 5 == 0 || dur != model.durationMs) {
                         playbackStore.dispatch(PlaybackEvent.ProgressTick(pos, dur))
                     }
-                    tickCount++
+
+                    // Live Mixed Playlist smooth equal-power transition bridge (50ms active ramp)
+                    var pollDelayMs = 200L
+                    val activeMixPlId = _activePlaylistAutomixId.value
+                    val curTrack = _activeTrack.value
+                    val nowMs = System.currentTimeMillis()
+                    if (automixFadeInUntilWallMs > nowMs) {
+                        pollDelayMs = 50L
+                        val remainIn = automixFadeInUntilWallMs - nowMs
+                        val frac = (1f - remainIn / 1_500f).coerceIn(0.05f, 1f)
+                        ctrl.volume = kotlin.math.sin(frac * (kotlin.math.PI / 2.0)).toFloat()
+                    } else if (activeMixPlId != null && curTrack != null && dur > 15_000L) {
+                        val remainingMs = (dur - pos).coerceAtLeast(0L)
+                        val q = _queue.value
+                        val curIdx = q.indexOfFirst { it.id == curTrack.id }
+                        val nextTr = q.getOrNull(curIdx + 1)
+                        val pairTrans = nextTr?.let { selectedPlaylistTransitions.value["${curTrack.id}->${it.id}"] }
+                        val skipFade = pairTrans?.presetName == "NO_TRANSITION"
+                        val fadeWindowMs = when {
+                            skipFade -> 0L
+                            pairTrans != null -> (pairTrans.transitionBars * 400L).coerceIn(1_800L, 4_500L)
+                            else -> (activePlaylistBlendSec * 250L).coerceIn(2_000L, 4_000L)
+                        }
+                        if (!skipFade && remainingMs in 1L..fadeWindowMs && q.size > 1) {
+                            pollDelayMs = 50L
+                            val x = (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0f, 1f)
+                            ctrl.volume = kotlin.math.sin(x * (kotlin.math.PI / 2.0)).toFloat().coerceAtLeast(0.05f)
+                            if (remainingMs <= 300L && automixFadeOutTriggeredForTrackId != curTrack.id) {
+                                automixFadeOutTriggeredForTrackId = curTrack.id
+                                automixFadeInUntilWallMs = nowMs + 1_500L
+                                advanceToNextTrack(fromCompletion = true)
+                            }
+                        } else if (ctrl.volume != 1f) {
+                            ctrl.volume = 1f
+                        }
+                    } else if (ctrl.volume != 1f) {
+                        ctrl.volume = 1f
+                    }
+                    delay(pollDelayMs)
+                    continue
                 } else if (model.state != PlaybackLifecycleState.PLAYING &&
                     model.state != PlaybackLifecycleState.BUFFERING
                 ) {
+                    runCatching { ctrl?.volume = 1f }
                     break
                 }
                 delay(200L)
@@ -1109,10 +1281,12 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         lyricJob?.cancel()
         lyricJob = viewModelScope.launch {
             _lyricsState.value = LyricsUiState(isLoading = true)
-            val cached = dao.getLyric(track.id)
+            val cached = withContext(Dispatchers.IO) { dao.getLyric(track.id) }
             if (cached != null) {
-                val parsed = runCatching { LrcParser.parse(cached.rawLrcContent) }
-                    .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                val parsed = withContext(Dispatchers.Default) {
+                    runCatching { LrcParser.parse(cached.rawLrcContent) }
+                        .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                }
                 _lyricsState.value = LyricsUiState(
                     isLoading = false,
                     parsed = parsed,
@@ -1147,8 +1321,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (remote != null) {
-                val parsed = runCatching { LrcParser.parse(remote.rawContent) }
-                    .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                val parsed = withContext(Dispatchers.Default) {
+                    runCatching { LrcParser.parse(remote.rawContent) }
+                        .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
+                }
                 runCatching {
                     dao.upsertLyric(
                         LyricDocumentEntity(
@@ -1315,8 +1491,67 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Playlists
-    fun createPlaylist(rawName: String) {
+    // Profile, Stats & Category Hub
+    fun updateProfile(name: String, bio: String, accentIndex: Int) {
+        viewModelScope.launch {
+            prefsRepo.setProfile(name, bio, accentIndex)
+            showBanner("Profil diperbarui.")
+        }
+    }
+
+    fun setStatsRangeDays(days: Int) {
+        _statsRangeDays.value = days
+    }
+
+    fun clearAllRecentSearches() {
+        _recentSearches.value = emptyList()
+        saveRecentSearches(emptyList())
+    }
+
+    fun openSearchCategoryHub(title: String, query: String, accentHex: Long) {
+        categoryHubJob?.cancel()
+        _categoryHubState.value = CategoryHubUiState(
+            title = title,
+            query = query,
+            accentHex = accentHex,
+            isLoading = true
+        )
+        categoryHubJob = viewModelScope.launch {
+            val region = userPrefs.value.chartRegion
+            val tracksRes = runCatching {
+                ytClient.search(query, SearchFilterMode.SONGS, region)
+            }.getOrNull()
+            val albumsRes = runCatching {
+                ytClient.search(query, SearchFilterMode.ALBUMS, region)
+            }.getOrNull()
+            val tracks = tracksRes?.tracks.orEmpty()
+            val albums = albumsRes?.albums.orEmpty()
+            if (tracks.isNotEmpty()) {
+                launch(Dispatchers.IO) { runCatching { dao.upsertTracks(tracks) } }
+            }
+            _categoryHubState.value = CategoryHubUiState(
+                title = title,
+                query = query,
+                accentHex = accentHex,
+                isLoading = false,
+                tracks = tracks,
+                playlists = albums,
+                errorMessage = if (tracks.isEmpty() && albums.isEmpty()) {
+                    "Konten kategori belum tersedia saat offline."
+                } else {
+                    null
+                }
+            )
+        }
+    }
+
+    fun closeSearchCategoryHub() {
+        categoryHubJob?.cancel()
+        _categoryHubState.value = null
+    }
+
+    // Playlists (Normal & Mixed)
+    fun createPlaylist(rawName: String, isMixed: Boolean = false) {
         val trimmed = rawName.trim()
         if (trimmed.isEmpty() || trimmed.length > 80) {
             showBanner("Nama playlist wajib 1-80 karakter.")
@@ -1329,12 +1564,105 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 PlaylistEntity(
                     id = id,
                     name = trimmed,
+                    automixEnabled = isMixed,
+                    blendDurationSec = if (isMixed) 10 else 12,
                     createdAtMs = now,
                     updatedAtMs = now
                 )
             )
-            showBanner("Playlist \"$trimmed\" dibuat.")
+            val label = if (isMixed) "Mixed playlist" else "Playlist"
+            showBanner("$label \"$trimmed\" dibuat.")
         }
+    }
+
+    fun togglePlaylistMixMode(playlistId: String) {
+        val existing = playlists.value.firstOrNull { it.id == playlistId } ?: return
+        val nextMixed = !existing.automixEnabled
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                dao.updatePlaylistMixMode(
+                    playlistId = playlistId,
+                    automixEnabled = nextMixed,
+                    blendDurationSec = existing.blendDurationSec.coerceIn(6, 20),
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                if (nextMixed) {
+                    val rows = dao.observePlaylistTracks(playlistId).first()
+                    rows.forEach { row ->
+                        if (row.track.bpmTenths == null || row.track.camelotKey.isNullOrBlank()) {
+                            val (bpm, key) = DualDeckStudioEngine.estimateBpmAndCamelotKey(row.track)
+                            dao.updateTrackBpmAndKey(row.track.id, bpm, key)
+                        }
+                    }
+                }
+            }
+            showBanner(
+                if (nextMixed) "Mode Mix aktif — transisi & BPM/Key ditampilkan."
+                else "Mode Mix dinonaktifkan (Normal playlist)."
+            )
+        }
+    }
+
+    fun sortPlaylistByBpmKey(playlistId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rows = runCatching { dao.observePlaylistTracks(playlistId).first() }.getOrDefault(emptyList())
+            if (rows.size < 2) return@launch
+            val enriched = rows.map { row ->
+                val (bpm, key) = DualDeckStudioEngine.estimateBpmAndCamelotKey(row.track)
+                if (row.track.bpmTenths == null || row.track.camelotKey.isNullOrBlank()) {
+                    runCatching { dao.updateTrackBpmAndKey(row.track.id, bpm, key) }
+                }
+                Triple(row.entryId, bpm, DualDeckStudioEngine.parseCamelotSortScore(key))
+            }
+            val sortedIds = enriched
+                .sortedWith(compareBy({ it.second }, { it.third }))
+                .map { it.first }
+            runCatching { dao.reorderPlaylistAtomic(sortedIds) }
+            showBanner("Urutan playlist diselaraskan berdasarkan BPM & Camelot Key.")
+        }
+    }
+
+    fun openPlaylistTransitionEditor(
+        playlistId: String,
+        playlistName: String,
+        fromTrack: TrackEntity,
+        toTrack: TrackEntity
+    ) {
+        _activePlaylistTransitionContext.value = PlaylistTransitionEditContext(
+            playlistId = playlistId,
+            playlistName = playlistName,
+            fromTrack = fromTrack,
+            toTrack = toTrack
+        )
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                dao.getPlaylistTransition(playlistId, fromTrack.id, toTrack.id)
+            }
+            studioEngine.applyTransitionEntity(saved)
+            studioEngine.loadTrackToDeck(isDeckA = true, track = fromTrack)
+            studioEngine.loadTrackToDeck(isDeckA = false, track = toTrack)
+        }
+    }
+
+    fun saveActivePlaylistTransition() {
+        val ctx = _activePlaylistTransitionContext.value ?: return
+        val entity = studioEngine.toPlaylistTransitionEntity(
+            playlistId = ctx.playlistId,
+            fromTrackId = ctx.fromTrack.id,
+            toTrackId = ctx.toTrack.id,
+            isCustom = true
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.upsertPlaylistTransition(entity) }
+        }
+        studioEngine.stopPlayback()
+        _activePlaylistTransitionContext.value = null
+        showBanner("Transisi \"${ctx.fromTrack.title}\" → \"${ctx.toTrack.title}\" tersimpan.")
+    }
+
+    fun cancelPlaylistTransitionEdit() {
+        studioEngine.stopPlayback()
+        _activePlaylistTransitionContext.value = null
     }
 
     fun selectPlaylist(playlistId: String?) {
@@ -1431,7 +1759,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportStudioMix(rawTitle: String) {
+    fun exportStudioMix(rawTitle: String, leadSeconds: Int = 4, tailSeconds: Int = 6) {
         val validation = OfflineCacheManager.validateExportFilename(rawTitle)
         if (validation is FilenameValidationResult.Invalid) {
             _mixRenderError.value = "${validation.code}: ${validation.message}"
@@ -1441,19 +1769,28 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         _mixRenderError.value = null
 
         val workRequest = OneTimeWorkRequestBuilder<MixRenderWorker>()
-            .setInputData(workDataOf(MixRenderWorker.KEY_EXPORT_FILENAME to cleanName))
+            .setInputData(
+                workDataOf(
+                    MixRenderWorker.KEY_EXPORT_FILENAME to cleanName,
+                    MixRenderWorker.KEY_LEAD_SECONDS to leadSeconds.coerceIn(0, 30),
+                    MixRenderWorker.KEY_TAIL_SECONDS to tailSeconds.coerceIn(0, 30)
+                )
+            )
             .build()
 
         val wm = WorkManager.getInstance(getApplication())
         wm.enqueueUniqueWork("spofy_mix_render", ExistingWorkPolicy.KEEP, workRequest)
         _mixRenderStatus.value = "Merender \"$cleanName.wav\" ke Music/Spofy..."
 
-        viewModelScope.launch {
-            wm.getWorkInfoByIdFlow(workRequest.id).collectLatest { info ->
-                if (info == null) return@collectLatest
+        mixRenderObserveJob?.cancel()
+        mixRenderObserveJob = viewModelScope.launch {
+            wm.getWorkInfosForUniqueWorkFlow("spofy_mix_render").collectLatest { infos ->
+                val info = infos.firstOrNull { !it.state.isFinished } ?: infos.firstOrNull() ?: return@collectLatest
                 when (info.state) {
                     WorkInfo.State.SUCCEEDED -> {
-                        _mixRenderStatus.value = "Mix \"$cleanName.wav\" tersimpan di Music/Spofy/."
+                        val durMs = info.outputData.getLong(MixRenderWorker.KEY_DURATION_MS, 0L)
+                        val durLabel = if (durMs > 0L) " (${durMs / 1000L} dtk)" else ""
+                        _mixRenderStatus.value = "Mix \"$cleanName.wav\"$durLabel tersimpan di Music/Spofy/."
                     }
                     WorkInfo.State.FAILED -> {
                         _mixRenderStatus.value = null
@@ -1700,8 +2037,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         progressJob?.cancel()
+        mixRenderObserveJob?.cancel()
+        categoryHubJob?.cancel()
         studioEngine.stopPlayback()
-        routeMonitor.release()
         controllerFuture?.let { MediaController.releaseFuture(it) }
     }
 }

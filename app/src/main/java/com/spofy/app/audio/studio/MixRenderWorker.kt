@@ -35,10 +35,13 @@ class MixRenderWorker(
         val studio = app.container.studioEngine
         val dao = app.container.dao
 
-        val state = studio.state.value
-        val durA = state.deckATrack?.durationMs ?: 0L
-        val durB = state.deckBTrack?.durationMs ?: 0L
-        val estBytes = maxOf(durA, durB).coerceAtLeast(30_000L) / 1000L * 176_400L
+        val leadSeconds = inputData.getInt(KEY_LEAD_SECONDS, DualDeckStudioEngine.DEFAULT_EXPORT_LEAD_SECONDS)
+            .coerceIn(0, DualDeckStudioEngine.MAX_EXPORT_LEAD_SECONDS)
+        val tailSeconds = inputData.getInt(KEY_TAIL_SECONDS, DualDeckStudioEngine.DEFAULT_EXPORT_TAIL_SECONDS)
+            .coerceIn(0, DualDeckStudioEngine.MAX_EXPORT_TAIL_SECONDS)
+
+        val estDurationMs = studio.estimateExportDurationMs(leadSeconds, tailSeconds).coerceAtLeast(3_000L)
+        val estBytes = ((estDurationMs / 1000L) * 176_400L) + 44L
 
         val stat = StatFs(applicationContext.cacheDir.absolutePath)
         val cacheGuard = OfflineCacheManager(applicationContext.cacheDir, dao)
@@ -48,11 +51,20 @@ class MixRenderWorker(
 
         val stagingFile = File(applicationContext.cacheDir, "mix_${UUID.randomUUID()}.wav")
         return try {
-            studio.renderOfflineMixToWav(stagingFile) { progress ->
-                setProgressAsync(workDataOf(KEY_PROGRESS to (progress * 100f).toInt()))
+            var lastReportedPct = -10
+            val renderedDurationMs = studio.renderOfflineMixToWav(
+                targetWavFile = stagingFile,
+                leadSeconds = leadSeconds,
+                tailSeconds = tailSeconds
+            ) { progress ->
+                val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                if (pct == 100 || pct - lastReportedPct >= 4) {
+                    lastReportedPct = pct
+                    setProgressAsync(workDataOf(KEY_PROGRESS to pct))
+                }
             }
 
-            val publishedUri = publishToMediaStore(stagingFile, "$cleanName.wav")
+            val publishedUri = publishToMediaStore(stagingFile, "$cleanName.wav", renderedDurationMs)
             val trackId = "mix:${UUID.randomUUID()}"
             dao.upsertTracks(
                 listOf(
@@ -63,7 +75,7 @@ class MixRenderWorker(
                         title = cleanName,
                         artist = "Spofy Studio Mix",
                         album = "Mix Exports",
-                        durationMs = maxOf(durA, durB),
+                        durationMs = renderedDurationMs,
                         codec = "WAV",
                         sampleRateHz = DualDeckStudioEngine.TARGET_SAMPLE_RATE,
                         bitDepth = 16,
@@ -74,7 +86,7 @@ class MixRenderWorker(
                     )
                 )
             )
-            Result.success(workDataOf(KEY_OUTPUT_URI to publishedUri))
+            Result.success(workDataOf(KEY_OUTPUT_URI to publishedUri, KEY_DURATION_MS to renderedDurationMs))
         } catch (t: Throwable) {
             Result.failure(workDataOf(KEY_ERROR to (t.message ?: "Render mix gagal.")))
         } finally {
@@ -82,11 +94,14 @@ class MixRenderWorker(
         }
     }
 
-    private fun publishToMediaStore(sourceFile: File, displayName: String): String {
+    private fun publishToMediaStore(sourceFile: File, displayName: String, durationMs: Long): String {
         val resolver = applicationContext.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+            if (durationMs > 0L) {
+                put(MediaStore.Audio.Media.DURATION, durationMs)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Spofy")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
@@ -117,6 +132,9 @@ class MixRenderWorker(
 
     companion object {
         const val KEY_EXPORT_FILENAME = "export_filename"
+        const val KEY_LEAD_SECONDS = "export_lead_seconds"
+        const val KEY_TAIL_SECONDS = "export_tail_seconds"
+        const val KEY_DURATION_MS = "rendered_duration_ms"
         const val KEY_PROGRESS = "render_progress"
         const val KEY_OUTPUT_URI = "output_uri"
         const val KEY_ERROR = "error_message"

@@ -48,4 +48,19 @@ class MobiusPlaybackTest {
         assertEquals(14_500L, afterTick.model.positionMs)
         assertEquals(212_000L, afterTick.model.durationMs)
     }
+
+    @Test
+    fun `progress tick replaces inflated duration with real decoder duration`() {
+        val playingInflated = PlaybackSessionModel(
+            state = PlaybackLifecycleState.PLAYING,
+            activeTrackId = "mix:test",
+            durationMs = 210_000L
+        )
+        val afterTick = PlaybackSessionUpdate.update(
+            playingInflated,
+            PlaybackEvent.ProgressTick(positionMs = 12_000L, durationMs = 26_000L)
+        )
+        assertEquals(12_000L, afterTick.model.positionMs)
+        assertEquals(26_000L, afterTick.model.durationMs)
+    }
 }

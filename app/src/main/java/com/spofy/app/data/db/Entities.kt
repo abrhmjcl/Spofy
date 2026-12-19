@@ -1,5 +1,6 @@
 package com.spofy.app.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -33,10 +34,13 @@ enum class OfflineStatus {
 /**
  * Core Track entity using integer-only audio/time units (Section 9.2).
  */
+@Immutable
 @Entity(
     tableName = "tracks",
     indices = [
         Index(value = ["source_type", "external_id"], unique = true),
+        Index(value = ["source_type", "is_available", "updated_at_ms"]),
+        Index(value = ["is_available", "updated_at_ms"]),
         Index(value = ["title", "artist"]),
         Index(value = ["is_lossless"])
     ]
@@ -58,10 +62,12 @@ data class TrackEntity(
     @ColumnInfo(name = "stream_expires_at_ms") val streamExpiresAtMs: Long? = null,
     @ColumnInfo(name = "artwork_uri") val artworkUri: String? = null,
     @ColumnInfo(name = "bpm_tenths") val bpmTenths: Int? = null,
+    @ColumnInfo(name = "camelot_key") val camelotKey: String? = null,
     @ColumnInfo(name = "is_available") val isAvailable: Boolean = true,
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long
 )
 
+@Immutable
 @Entity(
     tableName = "lyric_documents",
     foreignKeys = [
@@ -82,6 +88,7 @@ data class LyricDocumentEntity(
     @ColumnInfo(name = "fetched_at_ms") val fetchedAtMs: Long
 )
 
+@Immutable
 @Entity(
     tableName = "playlists",
     indices = [Index(value = ["updated_at_ms"])]
@@ -96,6 +103,7 @@ data class PlaylistEntity(
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long
 )
 
+@Immutable
 @Entity(
     tableName = "playlist_tracks",
     foreignKeys = [
@@ -126,6 +134,42 @@ data class PlaylistTrackEntity(
     @ColumnInfo(name = "added_at_ms") val addedAtMs: Long
 )
 
+@Immutable
+@Entity(
+    tableName = "playlist_transitions",
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlist_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["playlist_id", "from_track_id", "to_track_id"], unique = true),
+        Index(value = ["playlist_id"])
+    ]
+)
+data class PlaylistTransitionEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "playlist_id") val playlistId: String,
+    @ColumnInfo(name = "from_track_id") val fromTrackId: String,
+    @ColumnInfo(name = "to_track_id") val toTrackId: String,
+    @ColumnInfo(name = "preset_name") val presetName: String = "AUTO",
+    @ColumnInfo(name = "transition_bars") val transitionBars: Int = 4,
+    @ColumnInfo(name = "volume_style") val volumeStyle: String = "SMOOTH_CROSSFADE",
+    @ColumnInfo(name = "eq_style") val eqStyle: String = "CENTRE_BASS_SWAP",
+    @ColumnInfo(name = "filter_style") val filterStyle: String = "NONE",
+    @ColumnInfo(name = "effect_style") val effectStyle: String = "NONE",
+    @ColumnInfo(name = "looping_style") val loopingStyle: String = "NONE",
+    @ColumnInfo(name = "beatmatching_enabled") val beatmatchingEnabled: Boolean = true,
+    @ColumnInfo(name = "deck_a_offset_ms") val deckAOffsetMs: Long = 0L,
+    @ColumnInfo(name = "deck_b_offset_ms") val deckBOffsetMs: Long = 0L,
+    @ColumnInfo(name = "is_custom") val isCustom: Boolean = false,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long
+)
+
+@Immutable
 @Entity(
     tableName = "mix_projects",
     indices = [Index(value = ["updated_at_ms", "status"])]
@@ -148,6 +192,7 @@ data class MixProjectEntity(
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long
 )
 
+@Immutable
 @Entity(
     tableName = "playback_history",
     foreignKeys = [
@@ -158,7 +203,11 @@ data class MixProjectEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["track_id", "played_at_ms"])]
+    indices = [
+        Index(value = ["track_id", "played_at_ms"]),
+        Index(value = ["completed_flag", "played_at_ms", "track_id"]),
+        Index(value = ["played_at_ms"])
+    ]
 )
 data class PlaybackHistoryEntity(
     @PrimaryKey val id: String,
@@ -168,6 +217,7 @@ data class PlaybackHistoryEntity(
     @ColumnInfo(name = "completed_flag") val completedFlag: Boolean
 )
 
+@Immutable
 @Entity(
     tableName = "offline_assets",
     foreignKeys = [
@@ -190,6 +240,7 @@ data class OfflineAssetEntity(
     @ColumnInfo(name = "last_accessed_ms") val lastAccessedMs: Long
 )
 
+@Immutable
 @Entity(tableName = "bt_device_offsets")
 data class BluetoothOffsetEntity(
     @PrimaryKey @ColumnInfo(name = "device_key") val deviceKey: String,

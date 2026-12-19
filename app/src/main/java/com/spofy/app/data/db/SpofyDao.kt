@@ -1,5 +1,6 @@
 package com.spofy.app.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -11,14 +12,42 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+@Immutable
 data class PersonalTopRow(
     val trackId: String,
     val title: String,
     val artist: String,
     val playCount: Int,
-    val totalListenMs: Long
+    val totalListenMs: Long,
+    val artworkUri: String? = null
 )
 
+@Immutable
+data class RecentHistoryRow(
+    val historyId: String,
+    val playedAtMs: Long,
+    val listenDurationMs: Long,
+    val completedFlag: Boolean,
+    @Embedded val track: TrackEntity
+)
+
+@Immutable
+data class ListeningStatsRow(
+    val totalPlays: Int = 0,
+    val totalListenMs: Long = 0L,
+    val uniqueTracks: Int = 0,
+    val uniqueArtists: Int = 0
+)
+
+@Immutable
+data class TopArtistRow(
+    val artist: String,
+    val playCount: Int,
+    val totalListenMs: Long,
+    val sampleArtworkUri: String? = null
+)
+
+@Immutable
 data class PlaylistTrackRow(
     val entryId: String,
     val playlistId: String,
@@ -26,6 +55,7 @@ data class PlaylistTrackRow(
     @Embedded val track: TrackEntity
 )
 
+@Immutable
 data class OfflineAssetRow(
     @Embedded val asset: OfflineAssetEntity,
     val title: String,
@@ -45,6 +75,9 @@ interface SpofyDao {
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun getTrackById(id: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun getTracksByIds(ids: List<String>): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE source_type = :sourceType AND is_available = 1 ORDER BY updated_at_ms DESC")
     fun observeTracksBySource(sourceType: SourceType): Flow<List<TrackEntity>>
 
@@ -53,6 +86,9 @@ interface SpofyDao {
 
     @Query("UPDATE tracks SET is_available = 0 WHERE id = :trackId")
     suspend fun markTrackUnavailable(trackId: String)
+
+    @Query("UPDATE tracks SET bpm_tenths = :bpmTenths, camelot_key = :camelotKey WHERE id = :trackId")
+    suspend fun updateTrackBpmAndKey(trackId: String, bpmTenths: Int?, camelotKey: String?)
 
     /**
      * Parameterized search escaping LIKE wildcards ('%', '_', '\') per FR-02.
@@ -76,7 +112,8 @@ interface SpofyDao {
     @Query(
         """
         SELECT t.id AS trackId, t.title AS title, t.artist AS artist,
-               COUNT(h.id) AS playCount, SUM(h.listen_duration_ms) AS totalListenMs
+               COUNT(h.id) AS playCount, SUM(h.listen_duration_ms) AS totalListenMs,
+               MAX(t.artwork_uri) AS artworkUri
         FROM playback_history h
         INNER JOIN tracks t ON t.id = h.track_id
         WHERE h.completed_flag = 1 AND h.played_at_ms >= :sinceMs
@@ -90,7 +127,8 @@ interface SpofyDao {
     @Query(
         """
         SELECT t.id AS trackId, t.title AS title, t.artist AS artist,
-               COUNT(h.id) AS playCount, SUM(h.listen_duration_ms) AS totalListenMs
+               COUNT(h.id) AS playCount, SUM(h.listen_duration_ms) AS totalListenMs,
+               MAX(t.artwork_uri) AS artworkUri
         FROM playback_history h
         INNER JOIN tracks t ON t.id = h.track_id
         WHERE h.completed_flag = 1 AND h.played_at_ms >= :sinceMs
@@ -101,6 +139,48 @@ interface SpofyDao {
     )
     fun observePersonalTopSongs(sinceMs: Long): Flow<List<PersonalTopRow>>
 
+    @Query(
+        """
+        SELECT h.id AS historyId, h.played_at_ms AS playedAtMs,
+               h.listen_duration_ms AS listenDurationMs, h.completed_flag AS completedFlag,
+               t.*
+        FROM playback_history h
+        INNER JOIN tracks t ON t.id = h.track_id
+        ORDER BY h.played_at_ms DESC
+        LIMIT :limit
+        """
+    )
+    fun observeRecentHistory(limit: Int = 100): Flow<List<RecentHistoryRow>>
+
+    @Query(
+        """
+        SELECT COUNT(h.id) AS totalPlays,
+               COALESCE(SUM(h.listen_duration_ms), 0) AS totalListenMs,
+               COUNT(DISTINCT h.track_id) AS uniqueTracks,
+               COUNT(DISTINCT t.artist) AS uniqueArtists
+        FROM playback_history h
+        INNER JOIN tracks t ON t.id = h.track_id
+        WHERE h.played_at_ms >= :sinceMs
+        """
+    )
+    fun observeListeningStats(sinceMs: Long): Flow<ListeningStatsRow>
+
+    @Query(
+        """
+        SELECT t.artist AS artist,
+               COUNT(h.id) AS playCount,
+               COALESCE(SUM(h.listen_duration_ms), 0) AS totalListenMs,
+               MAX(t.artwork_uri) AS sampleArtworkUri
+        FROM playback_history h
+        INNER JOIN tracks t ON t.id = h.track_id
+        WHERE h.played_at_ms >= :sinceMs AND TRIM(t.artist) != ''
+        GROUP BY t.artist
+        ORDER BY playCount DESC, totalListenMs DESC
+        LIMIT :limit
+        """
+    )
+    fun observeTopArtists(sinceMs: Long, limit: Int = 20): Flow<List<TopArtistRow>>
+
     @Upsert
     suspend fun upsertPlaylist(playlist: PlaylistEntity)
 
@@ -109,6 +189,20 @@ interface SpofyDao {
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: String)
+
+    @Query(
+        """
+        UPDATE playlists
+        SET automix_enabled = :automixEnabled, blend_duration_sec = :blendDurationSec, updated_at_ms = :updatedAtMs
+        WHERE id = :playlistId
+        """
+    )
+    suspend fun updatePlaylistMixMode(
+        playlistId: String,
+        automixEnabled: Boolean,
+        blendDurationSec: Int,
+        updatedAtMs: Long
+    )
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity)
@@ -130,6 +224,16 @@ interface SpofyDao {
     )
     fun observePlaylistTracks(playlistId: String): Flow<List<PlaylistTrackRow>>
 
+    @Query(
+        """
+        SELECT pt.id AS entryId, pt.playlist_id AS playlistId, pt.sort_order AS sortOrder, t.*
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.track_id
+        ORDER BY pt.playlist_id ASC, pt.sort_order ASC
+        """
+    )
+    fun observeAllPlaylistTracks(): Flow<List<PlaylistTrackRow>>
+
     @Query("UPDATE playlist_tracks SET sort_order = :newOrder WHERE id = :entryId")
     suspend fun updatePlaylistSortOrder(entryId: String, newOrder: Int)
 
@@ -143,6 +247,37 @@ interface SpofyDao {
             updatePlaylistSortOrder(entryId, index)
         }
     }
+
+    @Upsert
+    suspend fun upsertPlaylistTransition(transition: PlaylistTransitionEntity)
+
+    @Query("SELECT * FROM playlist_transitions WHERE playlist_id = :playlistId")
+    fun observePlaylistTransitions(playlistId: String): Flow<List<PlaylistTransitionEntity>>
+
+    @Query(
+        """
+        SELECT * FROM playlist_transitions
+        WHERE playlist_id = :playlistId AND from_track_id = :fromTrackId AND to_track_id = :toTrackId
+        LIMIT 1
+        """
+    )
+    suspend fun getPlaylistTransition(
+        playlistId: String,
+        fromTrackId: String,
+        toTrackId: String
+    ): PlaylistTransitionEntity?
+
+    @Query(
+        """
+        DELETE FROM playlist_transitions
+        WHERE playlist_id = :playlistId AND from_track_id = :fromTrackId AND to_track_id = :toTrackId
+        """
+    )
+    suspend fun deletePlaylistTransition(
+        playlistId: String,
+        fromTrackId: String,
+        toTrackId: String
+    )
 
     @Upsert
     suspend fun upsertLyric(doc: LyricDocumentEntity)
@@ -213,12 +348,13 @@ fun escapeSqlLike(raw: String): String = raw
         LyricDocumentEntity::class,
         PlaylistEntity::class,
         PlaylistTrackEntity::class,
+        PlaylistTransitionEntity::class,
         MixProjectEntity::class,
         PlaybackHistoryEntity::class,
         OfflineAssetEntity::class,
         BluetoothOffsetEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SpofyDatabase : RoomDatabase() {

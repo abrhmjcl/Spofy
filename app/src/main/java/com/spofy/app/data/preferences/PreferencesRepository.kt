@@ -1,6 +1,7 @@
 package com.spofy.app.data.preferences
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.spofyDataStore: DataStore<Preferences> by preferencesDataStore(name = "spofy_prefs")
 
+@Immutable
 data class UserPreferences(
     val darkTheme: Boolean = true,
     val chartRegion: String = "ID",
@@ -26,7 +28,10 @@ data class UserPreferences(
     val automixBlendSec: Int = 12,
     val crossfadeCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
     val vocalReductionLevel: Int = 0, // 0..100 integer percent
-    val screenSecurityEnabled: Boolean = false
+    val screenSecurityEnabled: Boolean = false,
+    val profileName: String = "Spofy User",
+    val profileBio: String = "Personal Music & Mix Studio",
+    val profileAvatarAccent: Int = 0
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -46,6 +51,9 @@ class PreferencesRepository(private val context: Context) {
         val CROSSFADE_CURVE = stringPreferencesKey("crossfade_curve")
         val VOCAL_REDUCTION_PCT = intPreferencesKey("vocal_reduction_pct")
         val SCREEN_SECURITY = booleanPreferencesKey("screen_security")
+        val PROFILE_NAME = stringPreferencesKey("profile_name")
+        val PROFILE_BIO = stringPreferencesKey("profile_bio")
+        val PROFILE_AVATAR_ACCENT = intPreferencesKey("profile_avatar_accent")
     }
 
     val preferences: Flow<UserPreferences> = context.spofyDataStore.data.map { prefs ->
@@ -69,7 +77,10 @@ class PreferencesRepository(private val context: Context) {
             automixBlendSec = (prefs[Keys.AUTOMIX_BLEND_SEC] ?: 12).coerceIn(4, 24),
             crossfadeCurve = curve,
             vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
-            screenSecurityEnabled = prefs[Keys.SCREEN_SECURITY] ?: false
+            screenSecurityEnabled = prefs[Keys.SCREEN_SECURITY] ?: false,
+            profileName = prefs[Keys.PROFILE_NAME]?.takeIf { it.isNotBlank() } ?: "Spofy User",
+            profileBio = prefs[Keys.PROFILE_BIO]?.takeIf { it.isNotBlank() } ?: "Personal Music & Mix Studio",
+            profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5)
         )
     }
 
@@ -142,5 +153,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setScreenSecurityEnabled(enabled: Boolean) {
         context.spofyDataStore.edit { it[Keys.SCREEN_SECURITY] = enabled }
+    }
+
+    suspend fun setProfile(name: String, bio: String, accentIndex: Int) {
+        context.spofyDataStore.edit {
+            it[Keys.PROFILE_NAME] = name.trim().ifBlank { "Spofy User" }.take(32)
+            it[Keys.PROFILE_BIO] = bio.trim().ifBlank { "Personal Music & Mix Studio" }.take(80)
+            it[Keys.PROFILE_AVATAR_ACCENT] = accentIndex.coerceIn(0, 5)
+        }
     }
 }

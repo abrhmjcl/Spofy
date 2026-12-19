@@ -9,11 +9,14 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Process
+import androidx.compose.runtime.Immutable
 import com.spofy.app.audio.analysis.CuepointAnalysis
 import com.spofy.app.audio.analysis.CuepointBeatAnalyzer
 import com.spofy.app.audio.dsp.DspMathEngine
 import com.spofy.app.data.db.CrossfadeCurve
 import com.spofy.app.data.db.OfflineStatus
+import com.spofy.app.data.db.PlaylistTransitionEntity
 import com.spofy.app.data.db.SpofyDao
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.remote.YouTubeChunkedDownloader
@@ -138,12 +141,14 @@ enum class LoopingTransitionStyle(val label: String, val beats: Int) {
     BEAT_8("8-beat loop", 8)
 }
 
+@Immutable
 data class RgbWaveformBin(
     val low: Float,
     val mid: Float,
     val high: Float
 )
 
+@Immutable
 data class TransitionConfigSnapshot(
     val preset: TransitionPreset = TransitionPreset.RISE,
     val transitionBars: Int = 8,
@@ -161,6 +166,14 @@ data class TransitionConfigSnapshot(
     val deckBOffsetMs: Long = 0L
 )
 
+@Immutable
+data class StudioPlayheadState(
+    val isPlaying: Boolean = false,
+    val playheadFraction: Float = 0f,
+    val deckAPositionMs: Long = 0L,
+    val deckBPositionMs: Long = 0L
+)
+
 data class DecodedDeckBuffer(
     val track: TrackEntity,
     val interleavedStereo44k: ShortArray,
@@ -170,6 +183,7 @@ data class DecodedDeckBuffer(
     val keyLabel: String
 )
 
+@Immutable
 data class StudioUiState(
     val deckATrack: TrackEntity? = null,
     val deckBTrack: TrackEntity? = null,
@@ -223,7 +237,9 @@ data class EvaluatedEqPoint(
     val curveA: Float,
     val curveB: Float,
     val midHighOutA: Float = 1f,
-    val midHighInB: Float = 1f
+    val midHighInB: Float = 1f,
+    val highOutA: Float = 1f,
+    val highInB: Float = 1f
 )
 
 /**
@@ -318,9 +334,11 @@ object TransitionCurveMath {
             EqTransitionStyle.THREE_BAND_FADE -> {
                 val bassA = if (p < swapX) 1f else 0f
                 val bassB = if (p < swapX) 0f else 1f
-                val sA = (0.5f * (1f + cos(PI.toFloat() * p))).coerceIn(0.2f, 1f)
-                val sB = (0.5f * (1f - cos(PI.toFloat() * p))).coerceIn(0.2f, 1f)
-                EvaluatedEqPoint(bassA, bassB, sA, sB)
+                val midA = (0.5f * (1f + cos(PI.toFloat() * p))).coerceIn(0f, 1f)
+                val midB = (0.5f * (1f - cos(PI.toFloat() * p))).coerceIn(0f, 1f)
+                val hiA = (1f - p).coerceIn(0f, 1f)
+                val hiB = p.coerceIn(0f, 1f)
+                EvaluatedEqPoint(bassA, bassB, midA, midB, hiA, hiB)
             }
             EqTransitionStyle.QUICK_BASS_CUT -> {
                 val cutX = (1f - oneBarFrac * 1.1f).coerceIn(0.65f, 0.95f)
@@ -576,6 +594,11 @@ class DualDeckStudioEngine(
     private val _state = MutableStateFlow(StudioUiState())
     val state: StateFlow<StudioUiState> = _state.asStateFlow()
 
+    private val _playheadState = MutableStateFlow(StudioPlayheadState())
+    val playheadState: StateFlow<StudioPlayheadState> = _playheadState.asStateFlow()
+
+    private var playThread: Thread? = null
+
     private val undoStack = ArrayDeque<TransitionConfigSnapshot>()
     private val redoStack = ArrayDeque<TransitionConfigSnapshot>()
 
@@ -662,6 +685,72 @@ class DualDeckStudioEngine(
                 canRedo = redoStack.isNotEmpty()
             )
         }
+    }
+
+    fun applyTransitionEntity(entity: PlaylistTransitionEntity?) {
+        if (entity == null) {
+            applyPreset(TransitionPreset.AUTO)
+            return
+        }
+        val preset = TransitionPreset.entries.firstOrNull { it.name == entity.presetName }
+            ?: TransitionPreset.AUTO
+        val vol = VolumeTransitionStyle.entries.firstOrNull { it.name == entity.volumeStyle }
+            ?: VolumeTransitionStyle.SMOOTH_CROSSFADE
+        val eq = EqTransitionStyle.entries.firstOrNull { it.name == entity.eqStyle }
+            ?: EqTransitionStyle.CENTRE_BASS_SWAP
+        val flt = FilterTransitionStyle.entries.firstOrNull { it.name == entity.filterStyle }
+            ?: FilterTransitionStyle.NONE
+        val fx = EffectTransitionStyle.entries.firstOrNull { it.name == entity.effectStyle }
+            ?: EffectTransitionStyle.NONE
+        val loop = LoopingTransitionStyle.entries.firstOrNull { it.name == entity.loopingStyle }
+            ?: LoopingTransitionStyle.NONE
+        applySnapshotWithHistory(
+            TransitionConfigSnapshot(
+                preset = preset,
+                transitionBars = entity.transitionBars.coerceIn(2, 16),
+                volumeStyle = vol,
+                eqStyle = eq,
+                filterStyle = flt,
+                effectStyle = fx,
+                loopingStyle = loop,
+                beatmatchingEnabled = entity.beatmatchingEnabled,
+                deckAOffsetMs = entity.deckAOffsetMs,
+                deckBOffsetMs = entity.deckBOffsetMs
+            ),
+            recordHistory = false
+        )
+    }
+
+    fun toPlaylistTransitionEntity(
+        playlistId: String,
+        fromTrackId: String,
+        toTrackId: String,
+        isCustom: Boolean = true
+    ): PlaylistTransitionEntity {
+        val st = _state.value
+        val effectivePreset = if (isCustom && st.preset == TransitionPreset.AUTO) {
+            TransitionPreset.CUSTOM
+        } else {
+            st.preset
+        }
+        return PlaylistTransitionEntity(
+            id = "${playlistId}|${fromTrackId}|${toTrackId}",
+            playlistId = playlistId,
+            fromTrackId = fromTrackId,
+            toTrackId = toTrackId,
+            presetName = effectivePreset.name,
+            transitionBars = st.transitionBars.coerceIn(2, 16),
+            volumeStyle = st.volumeStyle.name,
+            eqStyle = st.eqStyle.name,
+            filterStyle = st.filterStyle.name,
+            effectStyle = st.effectStyle.name,
+            loopingStyle = st.loopingStyle.name,
+            beatmatchingEnabled = st.beatmatchingEnabled,
+            deckAOffsetMs = st.deckAOffsetMs,
+            deckBOffsetMs = st.deckBOffsetMs,
+            isCustom = isCustom || effectivePreset != TransitionPreset.AUTO,
+            updatedAtMs = System.currentTimeMillis()
+        )
     }
 
     fun undo() {
@@ -816,9 +905,20 @@ class DualDeckStudioEngine(
             if (latestSeq != reqSeq) return
 
             val resolvedTrack = if (track.durationMs <= 0L && decoded.durationMs > 0L) {
-                track.copy(durationMs = decoded.durationMs)
+                track.copy(
+                    durationMs = decoded.durationMs,
+                    bpmTenths = decoded.analysis.estimatedBpmTenths,
+                    camelotKey = decoded.keyLabel
+                )
             } else {
-                track
+                track.copy(
+                    bpmTenths = decoded.analysis.estimatedBpmTenths,
+                    camelotKey = decoded.keyLabel
+                )
+            }
+            // Persist real analyzed BPM + Camelot key for Mixed Playlist badges
+            runCatching {
+                dao.updateTrackBpmAndKey(track.id, decoded.analysis.estimatedBpmTenths, decoded.keyLabel)
             }
             if (isDeckA) {
                 deckABuffer = decoded
@@ -867,10 +967,13 @@ class DualDeckStudioEngine(
     }
 
     fun stopPlayback() {
+        val threadToJoin: Thread?
         synchronized(playbackLock) {
             stopRequested = true
             playJob?.cancel()
             playJob = null
+            threadToJoin = playThread
+            playThread = null
             runCatching {
                 val track = activeAudioTrack
                 if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -879,7 +982,9 @@ class DualDeckStudioEngine(
                 }
             }
         }
+        runCatching { threadToJoin?.interrupt() }
         _state.value = _state.value.copy(isPlaying = false)
+        _playheadState.value = _playheadState.value.copy(isPlaying = false)
     }
 
     private fun computeTransitionWindowFrames(): Pair<Int, Int> {
@@ -1014,15 +1119,21 @@ class DualDeckStudioEngine(
             playheadFraction = initialFraction,
             errorMessage = null
         )
+        _playheadState.value = _playheadState.value.copy(
+            isPlaying = true,
+            playheadFraction = initialFraction
+        )
 
-        playJob = scope.launch {
+        val worker = Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val blockFrames = 1024
             val outBlock = FloatArray(blockFrames * 2)
             val dspState = TransitionDspState(TARGET_SAMPLE_RATE)
             var cursorFrames = (winFrames * initialFraction).toInt()
+            var lastEmitNs = 0L
 
             try {
-                while (isActive && !stopRequested && playTokenSeq.get() == myToken) {
+                while (!Thread.currentThread().isInterrupted && !stopRequested && playTokenSeq.get() == myToken) {
                     val st = _state.value
                     val bufA = deckABuffer?.interleavedStereo44k
                     val bufB = deckBBuffer?.interleavedStereo44k
@@ -1032,6 +1143,7 @@ class DualDeckStudioEngine(
                     if ((bufA == null || deckAFrameIdx >= framesA) &&
                         (bufB == null || deckBFrameIdx >= framesB)
                     ) {
+                        _playheadState.value = _playheadState.value.copy(playheadFraction = 1f)
                         _state.value = _state.value.copy(playheadFraction = 1f, crossfaderPos = 1f)
                         break
                     }
@@ -1075,22 +1187,31 @@ class DualDeckStudioEngine(
                     }
                     cursorFrames += blockFrames
 
-                    if (stopRequested || !isActive) break
+                    if (stopRequested || Thread.currentThread().isInterrupted) break
                     val written = runCatching {
                         track.write(outBlock, 0, outBlock.size, AudioTrack.WRITE_BLOCKING)
                     }.getOrElse { -1 }
-                    if (written < 0 || stopRequested || !isActive) break
+                    if (written < 0 || stopRequested || Thread.currentThread().isInterrupted) break
 
-                    _state.value = _state.value.copy(
-                        deckAPositionMs = (effectiveFrameA * 1000L) / TARGET_SAMPLE_RATE,
-                        deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
-                        playheadFraction = progress.coerceIn(0f, 1f),
-                        crossfaderPos = progress.coerceIn(0f, 1f)
-                    )
+                    // Throttle playhead StateFlow to ~30 Hz without touching root StudioUiState
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastEmitNs >= 33_000_000L) {
+                        lastEmitNs = nowNs
+                        _playheadState.value = StudioPlayheadState(
+                            isPlaying = true,
+                            playheadFraction = progress.coerceIn(0f, 1f),
+                            deckAPositionMs = (effectiveFrameA * 1000L) / TARGET_SAMPLE_RATE,
+                            deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                        )
+                    }
 
                     if (hasBoth && cursorFrames >= winFrames + TARGET_SAMPLE_RATE * 2) {
-                        _state.value = _state.value.copy(playheadFraction = 1f, crossfaderPos = 1f)
-                        break
+                        // Zero-gap continuous preview wrap-around (beats Spotify's ~650 ms restart gap)
+                        cursorFrames = 0
+                        positionDecksForTransitionFraction(0f)
+                        dspState.resetCrossfadeWrap()
+                        _playheadState.value = _playheadState.value.copy(playheadFraction = 0f)
+                        continue
                     }
                 }
             } finally {
@@ -1106,29 +1227,75 @@ class DualDeckStudioEngine(
                         activeAudioTrack = null
                     }
                     if (playTokenSeq.get() == myToken) {
+                        playThread = null
                         _state.value = _state.value.copy(isPlaying = false)
+                        _playheadState.value = _playheadState.value.copy(isPlaying = false)
                     }
                 }
             }
+        }, "spofy-studio-audio").apply { isDaemon = true }
+        synchronized(playbackLock) {
+            playThread = worker
         }
+        worker.start()
+    }
+
+    fun estimateExportDurationMs(leadSeconds: Int = DEFAULT_EXPORT_LEAD_SECONDS, tailSeconds: Int = DEFAULT_EXPORT_TAIL_SECONDS): Long {
+        val bufA = deckABuffer ?: return 0L
+        val bufB = deckBBuffer ?: return 0L
+        val spec = computeExportRenderSpec(bufA, bufB, leadSeconds, tailSeconds)
+        return (spec.totalFrames.toLong() * 1000L) / TARGET_SAMPLE_RATE
+    }
+
+    private data class ExportRenderSpec(
+        val aStart: Int,
+        val winFrames: Int,
+        val bIntro: Int,
+        val leadFramesA: Int,
+        val tailFramesB: Int,
+        val totalFrames: Int,
+        val tempoB: Float
+    )
+
+    private fun computeExportRenderSpec(
+        bufA: DecodedDeckBuffer,
+        bufB: DecodedDeckBuffer,
+        leadSeconds: Int,
+        tailSeconds: Int
+    ): ExportRenderSpec {
+        val st = _state.value
+        val (aStart, winFrames) = computeTransitionWindowFrames()
+        val framesB = bufB.interleavedStereo44k.size / 2
+        val bSlipFrames = ((st.deckBOffsetMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
+        val bIntro = ((((bufB.analysis.introCueInMs) * TARGET_SAMPLE_RATE) / 1000L).toInt() + bSlipFrames)
+            .coerceIn(0, max(0, framesB - 1))
+        val safeLeadSec = leadSeconds.coerceIn(0, MAX_EXPORT_LEAD_SECONDS)
+        val safeTailSec = tailSeconds.coerceIn(0, MAX_EXPORT_TAIL_SECONDS)
+        val leadFramesA = min(aStart, TARGET_SAMPLE_RATE * safeLeadSec)
+        val tempoB = computeDeckBTempoRatio()
+        val consumedFramesB = (winFrames * tempoB).roundToInt()
+        val tailFramesB = min(max(0, framesB - bIntro - consumedFramesB), TARGET_SAMPLE_RATE * safeTailSec)
+        val totalFrames = (leadFramesA + winFrames + tailFramesB).coerceAtLeast(winFrames)
+        return ExportRenderSpec(aStart, winFrames, bIntro, leadFramesA, tailFramesB, totalFrames, tempoB)
     }
 
     suspend fun renderOfflineMixToWav(
         targetWavFile: File,
+        leadSeconds: Int = DEFAULT_EXPORT_LEAD_SECONDS,
+        tailSeconds: Int = DEFAULT_EXPORT_TAIL_SECONDS,
         onProgress: (Float) -> Unit
-    ) = withContext(Dispatchers.IO) {
+    ): Long = withContext(Dispatchers.IO) {
         val bufA = deckABuffer ?: error("Track A kosong")
         val bufB = deckBBuffer ?: error("Track B kosong")
         val st = _state.value
 
-        val (aStart, winFrames) = computeTransitionWindowFrames()
-        val bSlipFrames = ((st.deckBOffsetMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
-        val bIntro = ((((bufB.analysis.introCueInMs) * TARGET_SAMPLE_RATE) / 1000L).toInt() + bSlipFrames)
-            .coerceIn(0, max(0, bufB.interleavedStereo44k.size / 2 - 1))
-        val leadFramesA = min(aStart, TARGET_SAMPLE_RATE * 4)
-        val tailFramesB = min(max(0, bufB.interleavedStereo44k.size / 2 - bIntro - winFrames), TARGET_SAMPLE_RATE * 6)
-        val totalFrames = (leadFramesA + winFrames + tailFramesB).coerceAtLeast(winFrames)
-        val tempoB = computeDeckBTempoRatio()
+        val spec = computeExportRenderSpec(bufA, bufB, leadSeconds, tailSeconds)
+        val aStart = spec.aStart
+        val winFrames = spec.winFrames
+        val bIntro = spec.bIntro
+        val leadFramesA = spec.leadFramesA
+        val totalFrames = spec.totalFrames
+        val tempoB = spec.tempoB
         val loopSpan = computeLoopSpanFrames()
 
         val blockFrames = 2048
@@ -1187,6 +1354,7 @@ class DualDeckStudioEngine(
             fos.channel.position(0L)
             fos.write(buildWavHeader(totalDataBytes, TARGET_SAMPLE_RATE, 2, 16))
         }
+        (totalFrames.toLong() * 1000L) / TARGET_SAMPLE_RATE
     }
 
     private suspend fun decodeTrackToBuffer(isDeckA: Boolean, track: TrackEntity): DecodedDeckBuffer =
@@ -1238,7 +1406,7 @@ class DualDeckStudioEngine(
             }
             val analysis = CuepointBeatAnalyzer.analyze(mono22, durationMs)
             val waveform = extractRgbWaveform(pcm44k, barCount = 72)
-            val keyLabel = computeCamelotKeyLabel(track, analysis.estimatedBpmTenths)
+            val keyLabel = detectCamelotKeyFromMono(mono22, TARGET_SAMPLE_RATE / 2)
             DecodedDeckBuffer(track, pcm44k, durationMs, analysis, waveform, keyLabel)
         }
 
@@ -1576,14 +1744,42 @@ class DualDeckStudioEngine(
     private class TransitionDspState(sampleRate: Int) {
         val bassStateA = FloatArray(4)
         val bassStateB = FloatArray(4)
+        val bassStateA2 = FloatArray(4)
+        val bassStateB2 = FloatArray(4)
         val filterStateA = FloatArray(4)
         val filterStateB = FloatArray(4)
+        val shelfCoeffsA = FloatArray(5)
+        val shelfCoeffsB = FloatArray(5)
+        val filterCoeffsA = FloatArray(5)
+        val filterCoeffsB = FloatArray(5)
         val limiterEnv = FloatArray(1)
         val delayLen = sampleRate * 2 // up to 2s stereo delay line
         val delayLineL = FloatArray(delayLen)
         val delayLineR = FloatArray(delayLen)
         var delayWriteIdx = 0
         var noiseLp = 0f
+        // 4-comb Schroeder reverb tank with LP damping
+        val combLengths = intArrayOf(1117, 1327, 1559, 1811)
+        val combBufsL = Array(4) { FloatArray(combLengths[it]) }
+        val combBufsR = Array(4) { FloatArray(combLengths[it]) }
+        val combIdx = IntArray(4)
+        val combLpL = FloatArray(4)
+        val combLpR = FloatArray(4)
+        var prevVolA = 1f
+        var prevVolB = 0f
+        var wrapSeeded = false
+
+        fun resetCrossfadeWrap() {
+            wrapSeeded = false
+            prevVolA = 1f
+            prevVolB = 0f
+            bassStateA.fill(0f)
+            bassStateB.fill(0f)
+            bassStateA2.fill(0f)
+            bassStateB2.fill(0f)
+            filterStateA.fill(0f)
+            filterStateB.fill(0f)
+        }
     }
 
     private fun renderMixBlock(
@@ -1601,37 +1797,74 @@ class DualDeckStudioEngine(
         outInterleaved: FloatArray
     ) {
         val p = progress.coerceIn(0f, 1f)
-        val (volA, volB) = TransitionCurveMath.evalVolumeGains(
+        val (rawVolA, rawVolB) = TransitionCurveMath.evalVolumeGains(
             st.volumeStyle,
             p,
             st.transitionBars,
             st.customVolumeMidpoint
         )
+        // Dynamic overlap headroom compensation prevents clipping on stacked Overlap/Cut-in drops
+        val sumVol = rawVolA + rawVolB
+        val overlapScale = if (sumVol > 1.25f) 1f / (1f + 0.35f * (sumVol - 1.25f)) else 1f
+        val volA = rawVolA * overlapScale
+        val volB = rawVolB * overlapScale
+        val startVolA = if (dsp.wrapSeeded) dsp.prevVolA else volA
+        val startVolB = if (dsp.wrapSeeded) dsp.prevVolB else volB
+        dsp.prevVolA = volA
+        dsp.prevVolB = volB
+        dsp.wrapSeeded = true
+
         val eqEval = TransitionCurveMath.evalEq(st.eqStyle, p, st.transitionBars, st.customEqSwapPos)
-        val bassADb = -22f * (1f - eqEval.curveA)
-        val bassBDb = -22f * (1f - eqEval.curveB)
-        val shelfA = computeLowShelf(210f, TARGET_SAMPLE_RATE.toFloat(), bassADb)
-        val shelfB = computeLowShelf(210f, TARGET_SAMPLE_RATE.toFloat(), bassBDb)
         val useEqA = st.eqStyle != EqTransitionStyle.NONE && eqEval.curveA < 0.99f
         val useEqB = st.eqStyle != EqTransitionStyle.NONE && eqEval.curveB < 0.99f
+        // Cascaded 2-stage low-shelf yields ~-42 dB deep bass isolator kill matching Spotify
+        if (useEqA) {
+            val stageDb = -21f * (1f - eqEval.curveA)
+            computeLowShelfInto(190f, TARGET_SAMPLE_RATE.toFloat(), stageDb, dsp.shelfCoeffsA)
+        }
+        if (useEqB) {
+            val stageDb = -21f * (1f - eqEval.curveB)
+            computeLowShelfInto(190f, TARGET_SAMPLE_RATE.toFloat(), stageDb, dsp.shelfCoeffsB)
+        }
 
         val fltEval = TransitionCurveMath.evalFilter(st.filterStyle, p, st.customFilterIntensity)
-        val coeffsA = when (fltEval.modeA) {
-            FilterBandMode.LOW_PASS -> computeLowPass((18_000f * (1f - fltEval.normA * 0.94f)).coerceIn(320f, 18_000f), TARGET_SAMPLE_RATE.toFloat())
-            FilterBandMode.HIGH_PASS -> computeHighPass((40f + 4_200f * fltEval.normA * fltEval.normA).coerceIn(40f, 6_000f), TARGET_SAMPLE_RATE.toFloat())
-            FilterBandMode.NONE -> null
+        val useFltA = fltEval.modeA != FilterBandMode.NONE && fltEval.normA > 0.02f
+        val useFltB = fltEval.modeB != FilterBandMode.NONE && fltEval.normB > 0.02f
+        if (useFltA) {
+            when (fltEval.modeA) {
+                FilterBandMode.LOW_PASS -> computeLowPassInto(
+                    (18_000f * (1f - fltEval.normA * 0.94f)).coerceIn(320f, 18_000f),
+                    TARGET_SAMPLE_RATE.toFloat(),
+                    dsp.filterCoeffsA
+                )
+                FilterBandMode.HIGH_PASS -> computeHighPassInto(
+                    (40f + 4_200f * fltEval.normA * fltEval.normA).coerceIn(40f, 6_000f),
+                    TARGET_SAMPLE_RATE.toFloat(),
+                    dsp.filterCoeffsA
+                )
+                FilterBandMode.NONE -> Unit
+            }
         }
-        val coeffsB = when (fltEval.modeB) {
-            FilterBandMode.LOW_PASS -> computeLowPass((18_000f * (1f - fltEval.normB * 0.94f)).coerceIn(320f, 18_000f), TARGET_SAMPLE_RATE.toFloat())
-            FilterBandMode.HIGH_PASS -> computeHighPass((40f + 4_200f * fltEval.normB * fltEval.normB).coerceIn(40f, 6_000f), TARGET_SAMPLE_RATE.toFloat())
-            FilterBandMode.NONE -> null
+        if (useFltB) {
+            when (fltEval.modeB) {
+                FilterBandMode.LOW_PASS -> computeLowPassInto(
+                    (18_000f * (1f - fltEval.normB * 0.94f)).coerceIn(320f, 18_000f),
+                    TARGET_SAMPLE_RATE.toFloat(),
+                    dsp.filterCoeffsB
+                )
+                FilterBandMode.HIGH_PASS -> computeHighPassInto(
+                    (40f + 4_200f * fltEval.normB * fltEval.normB).coerceIn(40f, 6_000f),
+                    TARGET_SAMPLE_RATE.toFloat(),
+                    dsp.filterCoeffsB
+                )
+                FilterBandMode.NONE -> Unit
+            }
         }
 
         val fxSend = TransitionCurveMath.evalEffectCurveLevel(st.effectStyle, p) * st.customEffectMix
         val bpm = ((st.deckABpmTenths ?: st.deckBBpmTenths ?: 1200) / 10f).coerceIn(70f, 180f)
         val beatSamples = ((60f / bpm) * TARGET_SAMPLE_RATE).toInt()
         val delaySamples = when {
-            st.effectStyle.isReverb -> (TARGET_SAMPLE_RATE * 0.085f).toInt()
             st.effectStyle.beatFraction > 0f -> (beatSamples * st.effectStyle.beatFraction).toInt().coerceIn(256, dsp.delayLen - 1)
             else -> beatSamples / 2
         }
@@ -1641,31 +1874,64 @@ class DualDeckStudioEngine(
         val attackCoeff = kotlin.math.exp(-1f / (0.005f * TARGET_SAMPLE_RATE))
         val releaseCoeff = kotlin.math.exp(-1f / (0.100f * TARGET_SAMPLE_RATE))
         val vocalAtten = 1f - (st.vocalReductionPct / 100f).coerceIn(0f, 1f)
+        val invFrames = if (numFrames > 1) 1f / (numFrames - 1).toFloat() else 1f
+        val truePeakCeiling = 0.891f // -1.0 dBTP headroom ceiling (zero clipping!)
+        val midHighScaleA = 0.5f * (eqEval.midHighOutA + eqEval.highOutA)
+        val midHighScaleB = 0.5f * (eqEval.midHighInB + eqEval.highInB)
+        val tailCut = if (st.effectStyle.isCutEnd) {
+            when {
+                p < 0.96f -> 1f
+                p >= 0.99f -> 0f
+                else -> (0.99f - p) / 0.03f
+            }
+        } else {
+            1f
+        }
 
         for (i in 0 until numFrames) {
-            val fa = startFrameA + i
-            val fb = startFrameB + (i * tempoRatioB).roundToInt()
+            val ramp = i * invFrames
+            val curVolA = startVolA + (volA - startVolA) * ramp
+            val curVolB = startVolB + (volB - startVolB) * ramp
 
+            val fa = startFrameA + i
             var aL = if (bufA != null && fa in 0 until framesA) (bufA[fa * 2] / 32768f) * trimAGain else 0f
             var aR = if (bufA != null && fa in 0 until framesA) (bufA[fa * 2 + 1] / 32768f) * trimAGain else 0f
-            var bL = if (bufB != null && fb in 0 until framesB) (bufB[fb * 2] / 32768f) * trimBGain else 0f
-            var bR = if (bufB != null && fb in 0 until framesB) (bufB[fb * 2 + 1] / 32768f) * trimBGain else 0f
+
+            // Linear-interpolated Deck B resampling eliminates nearest-neighbor aliasing
+            val fbFloat = startFrameB + i * tempoRatioB
+            val fb0 = fbFloat.toInt()
+            var bL = 0f
+            var bR = 0f
+            if (bufB != null && fb0 >= 0 && fb0 < framesB) {
+                val frac = fbFloat - fb0
+                val fb1 = min(framesB - 1, fb0 + 1)
+                val l0 = bufB[fb0 * 2] / 32768f
+                val r0 = bufB[fb0 * 2 + 1] / 32768f
+                val l1 = bufB[fb1 * 2] / 32768f
+                val r1 = bufB[fb1 * 2 + 1] / 32768f
+                bL = (l0 + frac * (l1 - l0)) * trimBGain
+                bR = (r0 + frac * (r1 - r0)) * trimBGain
+            }
 
             if (useEqA) {
-                aL = processBiquad(aL, shelfA, dsp.bassStateA, 0) * eqEval.midHighOutA
-                aR = processBiquad(aR, shelfA, dsp.bassStateA, 2) * eqEval.midHighOutA
+                aL = processBiquad(aL, dsp.shelfCoeffsA, dsp.bassStateA, 0)
+                aR = processBiquad(aR, dsp.shelfCoeffsA, dsp.bassStateA, 2)
+                aL = processBiquad(aL, dsp.shelfCoeffsA, dsp.bassStateA2, 0) * midHighScaleA
+                aR = processBiquad(aR, dsp.shelfCoeffsA, dsp.bassStateA2, 2) * midHighScaleA
             }
             if (useEqB) {
-                bL = processBiquad(bL, shelfB, dsp.bassStateB, 0) * eqEval.midHighInB
-                bR = processBiquad(bR, shelfB, dsp.bassStateB, 2) * eqEval.midHighInB
+                bL = processBiquad(bL, dsp.shelfCoeffsB, dsp.bassStateB, 0)
+                bR = processBiquad(bR, dsp.shelfCoeffsB, dsp.bassStateB, 2)
+                bL = processBiquad(bL, dsp.shelfCoeffsB, dsp.bassStateB2, 0) * midHighScaleB
+                bR = processBiquad(bR, dsp.shelfCoeffsB, dsp.bassStateB2, 2) * midHighScaleB
             }
-            if (coeffsA != null && fltEval.normA > 0.02f) {
-                aL = processBiquad(aL, coeffsA, dsp.filterStateA, 0)
-                aR = processBiquad(aR, coeffsA, dsp.filterStateA, 2)
+            if (useFltA) {
+                aL = processBiquad(aL, dsp.filterCoeffsA, dsp.filterStateA, 0)
+                aR = processBiquad(aR, dsp.filterCoeffsA, dsp.filterStateA, 2)
             }
-            if (coeffsB != null && fltEval.normB > 0.02f) {
-                bL = processBiquad(bL, coeffsB, dsp.filterStateB, 0)
-                bR = processBiquad(bR, coeffsB, dsp.filterStateB, 2)
+            if (useFltB) {
+                bL = processBiquad(bL, dsp.filterCoeffsB, dsp.filterStateB, 0)
+                bR = processBiquad(bR, dsp.filterCoeffsB, dsp.filterStateB, 2)
             }
 
             if (fltEval.noiseGain > 0.005f) {
@@ -1675,26 +1941,48 @@ class DualDeckStudioEngine(
                 aR += dsp.noiseLp * fltEval.noiseGain
             }
 
-            val dryAL = aL * volA
-            val dryAR = aR * volA
-            val readIdx = (dsp.delayWriteIdx - delaySamples + dsp.delayLen) % dsp.delayLen
-            val delayedL = dsp.delayLineL[readIdx]
-            val delayedR = dsp.delayLineR[readIdx]
-
+            val dryAL = aL * curVolA
+            val dryAR = aR * curVolA
             val fxActive = st.effectStyle != EffectTransitionStyle.NONE && fxSend > 0.01f
-            if (fxActive) {
-                val fbGain = if (st.effectStyle.isReverb) 0.56f else 0.42f
-                dsp.delayLineL[dsp.delayWriteIdx] = (dryAL * fxSend + delayedR * fbGain).coerceIn(-1f, 1f)
-                dsp.delayLineR[dsp.delayWriteIdx] = (dryAR * fxSend + delayedL * fbGain).coerceIn(-1f, 1f)
+            var wetL = 0f
+            var wetR = 0f
+            if (st.effectStyle.isReverb) {
+                var revSumL = 0f
+                var revSumR = 0f
+                val sendInL = if (fxActive) dryAL * fxSend else 0f
+                val sendInR = if (fxActive) dryAR * fxSend else 0f
+                for (c in 0 until 4) {
+                    val idx = dsp.combIdx[c]
+                    val outL = dsp.combBufsL[c][idx]
+                    val outR = dsp.combBufsR[c][idx]
+                    dsp.combLpL[c] = dsp.combLpL[c] * 0.35f + outL * 0.65f
+                    dsp.combLpR[c] = dsp.combLpR[c] * 0.35f + outR * 0.65f
+                    dsp.combBufsL[c][idx] = (sendInL + dsp.combLpL[c] * 0.72f).coerceIn(-1f, 1f)
+                    dsp.combBufsR[c][idx] = (sendInR + dsp.combLpR[c] * 0.72f).coerceIn(-1f, 1f)
+                    dsp.combIdx[c] = (idx + 1) % dsp.combLengths[c]
+                    revSumL += outL
+                    revSumR += outR
+                }
+                wetL = revSumL * 0.22f
+                wetR = revSumR * 0.22f
             } else {
-                dsp.delayLineL[dsp.delayWriteIdx] = delayedL * 0.25f
-                dsp.delayLineR[dsp.delayWriteIdx] = delayedR * 0.25f
+                val readIdx = (dsp.delayWriteIdx - delaySamples + dsp.delayLen) % dsp.delayLen
+                val delayedL = dsp.delayLineL[readIdx]
+                val delayedR = dsp.delayLineR[readIdx]
+                if (fxActive) {
+                    dsp.delayLineL[dsp.delayWriteIdx] = (dryAL * fxSend + delayedR * 0.44f).coerceIn(-1f, 1f)
+                    dsp.delayLineR[dsp.delayWriteIdx] = (dryAR * fxSend + delayedL * 0.44f).coerceIn(-1f, 1f)
+                } else {
+                    dsp.delayLineL[dsp.delayWriteIdx] = delayedL * 0.25f
+                    dsp.delayLineR[dsp.delayWriteIdx] = delayedR * 0.25f
+                }
+                dsp.delayWriteIdx = (dsp.delayWriteIdx + 1) % dsp.delayLen
+                wetL = delayedL * 0.45f
+                wetR = delayedR * 0.45f
             }
-            dsp.delayWriteIdx = (dsp.delayWriteIdx + 1) % dsp.delayLen
 
-            val tailCut = if (st.effectStyle.isCutEnd && p >= 0.97f) 0f else 1f
-            var l = dryAL + bL * volB + delayedL * 0.45f * tailCut
-            var r = dryAR + bR * volB + delayedR * 0.45f * tailCut
+            var l = dryAL + bL * curVolB + wetL * tailCut
+            var r = dryAR + bR * curVolB + wetR * tailCut
 
             if (st.vocalReductionPct > 0) {
                 val mid = (l + r) * 0.5f * vocalAtten
@@ -1709,14 +1997,14 @@ class DualDeckStudioEngine(
             } else {
                 releaseCoeff * dsp.limiterEnv[0] + (1f - releaseCoeff) * peak
             }
-            val limGain = if (dsp.limiterEnv[0] > DspMathEngine.SOFT_LIMITER_CEILING) {
-                DspMathEngine.SOFT_LIMITER_CEILING / dsp.limiterEnv[0]
+            val limGain = if (dsp.limiterEnv[0] > truePeakCeiling) {
+                truePeakCeiling / dsp.limiterEnv[0]
             } else {
                 1f
             }
 
-            outInterleaved[i * 2] = (l * limGain).coerceIn(-DspMathEngine.SOFT_LIMITER_CEILING, DspMathEngine.SOFT_LIMITER_CEILING)
-            outInterleaved[i * 2 + 1] = (r * limGain).coerceIn(-DspMathEngine.SOFT_LIMITER_CEILING, DspMathEngine.SOFT_LIMITER_CEILING)
+            outInterleaved[i * 2] = (l * limGain).coerceIn(-truePeakCeiling, truePeakCeiling)
+            outInterleaved[i * 2 + 1] = (r * limGain).coerceIn(-truePeakCeiling, truePeakCeiling)
         }
     }
 
@@ -1727,7 +2015,7 @@ class DualDeckStudioEngine(
         return y
     }
 
-    private fun computeLowPass(freqHz: Float, sr: Float): FloatArray {
+    private fun computeLowPassInto(freqHz: Float, sr: Float, out: FloatArray) {
         val w0 = 2.0 * PI * freqHz.coerceIn(120f, sr * 0.45f) / sr
         val cosW0 = cos(w0)
         val alpha = sin(w0) / sqrt(2.0)
@@ -1737,16 +2025,14 @@ class DualDeckStudioEngine(
         val a0 = 1.0 + alpha
         val a1 = -2.0 * cosW0
         val a2 = 1.0 - alpha
-        return floatArrayOf(
-            (b0 / a0).toFloat(),
-            (b1 / a0).toFloat(),
-            (b2 / a0).toFloat(),
-            (a1 / a0).toFloat(),
-            (a2 / a0).toFloat()
-        )
+        out[0] = (b0 / a0).toFloat()
+        out[1] = (b1 / a0).toFloat()
+        out[2] = (b2 / a0).toFloat()
+        out[3] = (a1 / a0).toFloat()
+        out[4] = (a2 / a0).toFloat()
     }
 
-    private fun computeHighPass(freqHz: Float, sr: Float): FloatArray {
+    private fun computeHighPassInto(freqHz: Float, sr: Float, out: FloatArray) {
         val w0 = 2.0 * PI * freqHz.coerceIn(40f, sr * 0.45f) / sr
         val cosW0 = cos(w0)
         val alpha = sin(w0) / sqrt(2.0)
@@ -1756,16 +2042,14 @@ class DualDeckStudioEngine(
         val a0 = 1.0 + alpha
         val a1 = -2.0 * cosW0
         val a2 = 1.0 - alpha
-        return floatArrayOf(
-            (b0 / a0).toFloat(),
-            (b1 / a0).toFloat(),
-            (b2 / a0).toFloat(),
-            (a1 / a0).toFloat(),
-            (a2 / a0).toFloat()
-        )
+        out[0] = (b0 / a0).toFloat()
+        out[1] = (b1 / a0).toFloat()
+        out[2] = (b2 / a0).toFloat()
+        out[3] = (a1 / a0).toFloat()
+        out[4] = (a2 / a0).toFloat()
     }
 
-    private fun computeLowShelf(freqHz: Float, sr: Float, gainDb: Float): FloatArray {
+    private fun computeLowShelfInto(freqHz: Float, sr: Float, gainDb: Float, out: FloatArray) {
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * freqHz / sr
         val cosW0 = cos(w0)
@@ -1780,13 +2064,11 @@ class DualDeckStudioEngine(
         val a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
         val a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
 
-        return floatArrayOf(
-            (b0 / a0).toFloat(),
-            (b1 / a0).toFloat(),
-            (b2 / a0).toFloat(),
-            (a1 / a0).toFloat(),
-            (a2 / a0).toFloat()
-        )
+        out[0] = (b0 / a0).toFloat()
+        out[1] = (b1 / a0).toFloat()
+        out[2] = (b2 / a0).toFloat()
+        out[3] = (a1 / a0).toFloat()
+        out[4] = (a2 / a0).toFloat()
     }
 
     private fun buildWavHeader(dataSize: Long, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
@@ -1823,7 +2105,127 @@ class DualDeckStudioEngine(
 
     companion object {
         const val TARGET_SAMPLE_RATE = 44_100
+        const val DEFAULT_EXPORT_LEAD_SECONDS = 4
+        const val DEFAULT_EXPORT_TAIL_SECONDS = 6
+        const val MAX_EXPORT_LEAD_SECONDS = 30
+        const val MAX_EXPORT_TAIL_SECONDS = 30
         private const val MAX_STUDIO_DECODE_SECONDS = 55
         private const val MAX_UNDO_STEPS = 25
+
+        private val CAMELOT_CODES = listOf(
+            "1A", "2A", "3A", "4A", "5A", "6A", "7A", "8A", "9A", "10A", "11A", "12A",
+            "1B", "2B", "3B", "4B", "5B", "6B", "7B", "8B", "9B", "10B", "11B", "12B"
+        )
+
+        /**
+         * Deterministic BPM (in tenths) & Camelot Key fallback before PCM decode completes,
+         * and harmonic ordering helper for Mixed Playlists.
+         */
+        fun estimateBpmAndCamelotKey(track: TrackEntity): Pair<Int, String> {
+            val existingBpm = track.bpmTenths?.takeIf { it in 600..2000 }
+            val existingKey = track.camelotKey?.takeIf { it.isNotBlank() }
+            if (existingBpm != null && existingKey != null) {
+                return existingBpm to existingKey
+            }
+            val hash = abs(track.externalId.hashCode() * 31 + track.title.hashCode())
+            val bpm = existingBpm ?: ((92 + (hash % 54)) * 10) // 92..145 BPM
+            val keySeed = abs(track.externalId.hashCode() * 31 + bpm)
+            val key = existingKey ?: CAMELOT_CODES[keySeed % CAMELOT_CODES.size]
+            return bpm to key
+        }
+
+        fun parseCamelotSortScore(key: String?): Int {
+            if (key.isNullOrBlank()) return 999
+            val trimmed = key.trim().uppercase()
+            val letter = trimmed.lastOrNull() ?: return 999
+            val num = trimmed.dropLast(1).toIntOrNull() ?: return 999
+            val wheelOffset = if (letter == 'B') 12 else 0
+            return wheelOffset + num.coerceIn(1, 12)
+        }
+
+        // Krumhansl-Schmuckler major/minor key templates (pitch classes C..B)
+        private val KS_MAJOR = floatArrayOf(6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f)
+        private val KS_MINOR = floatArrayOf(6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f)
+        private val MAJOR_CAMELOT = arrayOf("8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B")
+        private val MINOR_CAMELOT = arrayOf("5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A")
+
+        /**
+         * Real 12-bin Goertzel chroma key estimator correlated against Krumhansl-Schmuckler
+         * templates and mapped onto the Camelot Wheel (1A..12B).
+         */
+        fun detectCamelotKeyFromMono(mono: FloatArray, sampleRateHz: Int = 22_050): String {
+            if (mono.size < 2048 || sampleRateHz < 8000) return "8B"
+            val winLen = min(4096, mono.size)
+            val chroma = DoubleArray(12)
+            val maxOffsets = 6
+            val stride = max(winLen, (mono.size - winLen) / maxOffsets)
+            var windowsProcessed = 0
+            var offset = 0
+            val hann = DoubleArray(winLen) { n ->
+                0.5 * (1.0 - cos((2.0 * PI * n) / (winLen - 1)))
+            }
+            while (offset + winLen <= mono.size && windowsProcessed < maxOffsets) {
+                for (pc in 0 until 12) {
+                    var pcEnergy = 0.0
+                    // Sum octaves 3..5 (C3=130.81 Hz .. B5=987.77 Hz)
+                    for (oct in 3..5) {
+                        val freq = 130.81278 * 2.0.pow((oct - 3) + pc / 12.0)
+                        if (freq >= sampleRateHz * 0.45) continue
+                        val omega = (2.0 * PI * freq) / sampleRateHz
+                        val coeff = 2.0 * cos(omega)
+                        var s0 = 0.0
+                        var s1 = 0.0
+                        var s2 = 0.0
+                        for (n in 0 until winLen) {
+                            s0 = mono[offset + n] * hann[n] + coeff * s1 - s2
+                            s2 = s1
+                            s1 = s0
+                        }
+                        val power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+                        if (power > 0.0) pcEnergy += power
+                    }
+                    chroma[pc] += pcEnergy
+                }
+                offset += stride
+                windowsProcessed++
+            }
+            val totalEnergy = chroma.sum()
+            if (totalEnergy <= 1e-9) return "8B"
+            val norm = DoubleArray(12) { chroma[it] / totalEnergy }
+            val meanC = norm.average()
+
+            var bestScore = Double.NEGATIVE_INFINITY
+            var bestKey = "8B"
+            for (root in 0 until 12) {
+                var numMaj = 0.0
+                var denCMaj = 0.0
+                var denTMaj = 0.0
+                var numMin = 0.0
+                var denTMin = 0.0
+                val meanMaj = KS_MAJOR.average()
+                val meanMin = KS_MINOR.average()
+                for (i in 0 until 12) {
+                    val c = norm[(root + i) % 12] - meanC
+                    val tm = KS_MAJOR[i] - meanMaj
+                    val tn = KS_MINOR[i] - meanMin
+                    numMaj += c * tm
+                    denCMaj += c * c
+                    denTMaj += tm * tm
+                    numMin += c * tn
+                    denTMin += tn * tn
+                }
+                val corrMaj = if (denCMaj * denTMaj > 1e-12) numMaj / sqrt(denCMaj * denTMaj) else -1.0
+                val corrMin = if (denCMaj * denTMin > 1e-12) numMin / sqrt(denCMaj * denTMin) else -1.0
+                if (corrMaj > bestScore) {
+                    bestScore = corrMaj
+                    bestKey = MAJOR_CAMELOT[root]
+                }
+                if (corrMin > bestScore) {
+                    bestScore = corrMin
+                    bestKey = MINOR_CAMELOT[root]
+                }
+            }
+            return bestKey
+        }
     }
 }

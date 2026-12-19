@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import com.spofy.app.core.security.SecurityGuard
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.EOFException
@@ -20,7 +21,11 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 class StreamForbiddenException(
@@ -88,10 +93,6 @@ object YouTubeChunkedDownloader {
                         if (resp.isSuccessful || resp.code == 206) {
                             val learnedTotal = totalBytesKnown ?: parseContentRangeTotal(resp.header("Content-Range"))
                             val bytes = resp.body?.bytes() ?: ByteArray(0)
-                            Log.i(
-                                "SpofyStream",
-                                "OK off=$offset req=$chunkSize got=${bytes.size} code=${resp.code} proto=${resp.protocol} total=$learnedTotal"
-                            )
                             return bytes to learnedTotal
                         }
                         lastCode = resp.code
@@ -226,6 +227,9 @@ private class RollingStreamSession(
     @Volatile
     private var started: Boolean = false
 
+    @Volatile
+    private var activeCall: Call? = null
+
     fun ensureStarted() {
         synchronized(lock) {
             if (started) return
@@ -236,6 +240,7 @@ private class RollingStreamSession(
 
     private fun runSequentialDownload() {
         var raf: RandomAccessFile? = null
+        val ioBuf = ByteArray(32 * 1024)
         try {
             file.parentFile?.mkdirs()
             raf = RandomAccessFile(file, "rw")
@@ -252,13 +257,10 @@ private class RollingStreamSession(
                     break
                 }
 
-                val (bytes, learnedTotal) = YouTubeChunkedDownloader.fetchAdaptiveChunk(
-                    okHttpClient = okHttpClient,
-                    url = url,
-                    offset = offset,
-                    totalBytesKnown = totalLength
-                )
-                if (bytes.isEmpty()) {
+                val streamed = streamNextChunk(raf, offset, knownTotal, ioBuf)
+                val chunkBytes = streamed.first
+                val learnedTotal = streamed.second
+                if (chunkBytes <= 0L) {
                     synchronized(lock) {
                         if (totalLength == null && learnedTotal != null) {
                             totalLength = learnedTotal
@@ -271,9 +273,7 @@ private class RollingStreamSession(
                     break
                 }
 
-                raf.write(bytes)
-                offset += bytes.size.toLong()
-
+                offset += chunkBytes
                 synchronized(lock) {
                     if (totalLength == null && learnedTotal != null) {
                         totalLength = learnedTotal
@@ -301,8 +301,92 @@ private class RollingStreamSession(
                 lock.notifyAll()
             }
         } finally {
+            activeCall = null
             runCatching { raf?.close() }
         }
+    }
+
+    private fun streamNextChunk(
+        raf: RandomAccessFile,
+        offset: Long,
+        totalBytesKnown: Long?,
+        ioBuf: ByteArray
+    ): Pair<Long, Long?> {
+        val sizesToTry = if (offset == 0L) {
+            YouTubeChunkedDownloader.ADAPTIVE_CHUNK_SIZES
+        } else {
+            longArrayOf(524_288L, 262_144L, 131_072L)
+        }
+        var lastError: IOException? = null
+        var lastCode = 0
+        var forbiddenCount = 0
+
+        for (chunkSize in sizesToTry) {
+            val endInclusive = if (totalBytesKnown != null) {
+                min(offset + chunkSize - 1L, totalBytesKnown - 1L)
+            } else {
+                offset + chunkSize - 1L
+            }
+            for (attempt in 0 until 3) {
+                if (cancelled) throw IOException("Stream cancelled")
+                var trySmallerChunk = false
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Range", "bytes=$offset-$endInclusive")
+                        .header("Connection", "keep-alive")
+                        .build()
+                    val call = okHttpClient.newCall(req)
+                    activeCall = call
+                    call.execute().use { resp ->
+                        if (resp.isSuccessful || resp.code == 206) {
+                            val learnedTotal = totalBytesKnown
+                                ?: YouTubeChunkedDownloader.parseContentRangeTotal(resp.header("Content-Range"))
+                            val bodyStream = resp.body?.byteStream() ?: return 0L to learnedTotal
+                            var chunkWritten = 0L
+                            while (!cancelled) {
+                                val read = bodyStream.read(ioBuf)
+                                if (read <= 0) break
+                                raf.write(ioBuf, 0, read)
+                                chunkWritten += read.toLong()
+                                synchronized(lock) {
+                                    if (totalLength == null && learnedTotal != null) {
+                                        totalLength = learnedTotal
+                                    }
+                                    downloadedBytes = offset + chunkWritten
+                                    lock.notifyAll()
+                                }
+                            }
+                            return chunkWritten to learnedTotal
+                        }
+                        lastCode = resp.code
+                        if (resp.code == 403) {
+                            forbiddenCount++
+                            lastError = StreamForbiddenException(offset, 403)
+                            if (forbiddenCount >= 2) throw lastError!!
+                            trySmallerChunk = true
+                        } else if (resp.code == 404 || resp.code == 410) {
+                            trySmallerChunk = true
+                        } else {
+                            lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                        }
+                    }
+                } catch (sfe: StreamForbiddenException) {
+                    throw sfe
+                } catch (io: IOException) {
+                    if (cancelled) throw io
+                    lastError = io
+                } finally {
+                    activeCall = null
+                }
+                if (trySmallerChunk) break
+                if (attempt < 2 && !cancelled) {
+                    runCatching { Thread.sleep(140L * (attempt + 1)) }
+                }
+            }
+        }
+        if (lastCode == 403) throw StreamForbiddenException(offset, 403)
+        throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
     }
 
     fun awaitOffsetAvailable(targetOffset: Long, readerClosed: () -> Boolean) {
@@ -322,8 +406,10 @@ private class RollingStreamSession(
     }
 
     fun cancelAndDelete() {
+        val callToCancel: Call?
         synchronized(lock) {
             cancelled = true
+            callToCancel = activeCall
             lock.notifyAll()
             if (activeReaders == 0) {
                 runCatching { file.delete() }
@@ -331,10 +417,24 @@ private class RollingStreamSession(
                 deletePending = true
             }
         }
+        runCatching { callToCancel?.cancel() }
     }
 
     private companion object {
-        val executor = Executors.newCachedThreadPool()
+        val threadSeq = AtomicInteger(1)
+        val executor = ThreadPoolExecutor(
+            2,
+            2,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+            ThreadFactory { r ->
+                Thread(r, "spofy-stream-${threadSeq.getAndIncrement()}").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY
+                }
+            }
+        ).apply { allowCoreThreadTimeOut(true) }
     }
 }
 

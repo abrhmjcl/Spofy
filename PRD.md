@@ -685,3 +685,66 @@ Setiap layar (`SCR-01`..`SCR-08`) wajib mengimplementasikan kelima state berikut
 | Local Library, Playlists & 2-Level Cache | `FR-06`, `FR-07`, `NFR-SEC-01` | `BR-08`, `BR-11`, `BR-12` | `SCR-04`, `SCR-05`, `SCR-08` (Destructive modal) | `PlaylistEntity`, `PlaylistTrackEntity`, `OfflineAssetEntity` | `SecurityAndCacheTest` path traversal & 2-level hex layout (`TC-12`..`15`) |
 | Dual-Deck Mixer, Automix & Mix Export (`P1`) | `FR-08`..`FR-11` | `BR-06`, `BR-09`, `BR-11` | `SCR-06` (Equal-Power, Bass-Swap, Soft Limiter) | `MixProjectEntity`, `TrackEntity` | `DspMathEngineTest` limiter/Automix/mono bypass (`TC-16`..`20`) |
 | Dual-Theme WCAG Contrast & Liquid Glass Motion | `NFR-A11Y-01`, `NFR-PERF-01` | - | Light/OLED Dark (`>= 4.5:1`), 2-layer glass cap, `360ms` sync, Reduce Motion | Theme Tokens (`SpofyTheme`) | `contrast-check.py` 20/20 pairs PASS + visual breakpoint/motion audit (`TC-21`..`22`) |
+
+
+---
+
+## 15. Addendum v2.0 — Spotify Android UX Parity (Steps 1–4) & 120Hz Performance Architecture
+
+*Pembaruan berdasarkan observasi langsung aplikasi Spotify Android pada perangkat `Samsung SM-A556E` (`RRCX500YJCD`, 18 screenshot bukti) dan audit performa kode `loomplay-android`.*
+
+### 15.1 Tambahan Layar & Fitur (`SCR-09`..`SCR-13`)
+
+| Screen ID | Route / Overlay | Deskripsi & Komponen Utama |
+| :--- | :--- | :--- |
+| `SCR-09` | `profile_overlay` | Header gradasi terracotta-ke-`#121212`, avatar bulat `104 dp`, nama tampilan & bio yang bisa diedit, tombol `Edit`, daftar Playlist (kolase 2×2 + badge Mixed), daftar Artis yang baru diputar |
+| `SCR-10` | `listening_stats` | Chip periode (`7 Hari`, `30 Hari`, `Semua`), kartu KPI 2×2 (Menit Dengar, Total Putar, Artis Unik, Lagu Unik), daftar Lagu Teratas (dapat diketuk untuk putar) & Artis Teratas |
+| `SCR-11` | `recents_history` | Riwayat pemutaran kronologis (`playback_history`, termasuk pindah lagu >= 20 dtk) dikelompokkan per hari (`Hari ini`, `Kemarin`, `Minggu ini`, `Lebih lama`) |
+| `SCR-12` | `full_settings` | Pengaturan & Privasi penuh berkategori: *Profil*, *Pemutaran & Wilayah*, *Equalizer & Audio DSP*, *Penyimpanan & Cache Offline*, *Tampilan & Privasi* |
+| `SCR-13` | `category_hub` | Halaman hub kategori/genre dari Search (hero gradasi diagonal, shelf rilis/album pilihan, daftar lagu terpopuler tanpa mengubah teks pencarian; tanpa ikon/fitur kamera) |
+
+### 15.2 Spesifikasi Normal Playlist vs Mixed Playlist (Room Schema v2)
+
+* **Migrasi Room `v1 → v2` (`MIGRATION_1_2`):**
+  * Kolom baru `tracks.camelot_key TEXT` untuk notasi kunci harmonis Camelot (`1A..12B`).
+  * Indeks komposit baru pada `tracks(source_type, is_available, updated_at_ms)`, `tracks(is_available, updated_at_ms)`, `playback_history(completed_flag, played_at_ms, track_id)`, dan `playback_history(played_at_ms)`.
+  * Tabel baru `playlist_transitions` (`id`, `playlist_id` FK CASCADE, `from_track_id`, `to_track_id`, `preset_name`, `transition_bars`, `volume_style`, `eq_style`, `filter_style`, `effect_style`, `looping_style`, `beatmatching_enabled`, `deck_a_offset_ms`, `deck_b_offset_ms`, `is_custom`, `updated_at_ms`).
+* **Perbedaan UI & Perilaku:**
+  * **Normal Playlist:** Subtitle `Playlist • N lagu`, tombol Play hijau solid `#1ED760`, daftar lagu bersih tanpa telemetri DJ.
+  * **Mixed Playlist (`automix_enabled = true`):** Subtitle ikon fader + `Mixed playlist • N lagu`, byline `Mixed by <nama>`, **`MixedPlayFab`** (piringan CDJ metalik + halo neon `#1ED760`), pill `Mix` ber-border chrome-beveled, tombol `Urutkan BPM`, telemetri `<bpm> bpm` + badge warna `CamelotKeyBadge` pada setiap lagu, garis timeline vertikal + pill `Auto` / `Custom` antar lagu yang membuka `StudioScreen` dalam mode simpan transisi ke playlist, serta transisi volume Automix halus saat pemutaran live.
+
+### 15.3 Arsitektur Performa 120Hz (`NFR-PERF-03`..`06`)
+
+* **`NFR-PERF-03` (Zero-Allocation Audio Hot Path):** `SpofyAudioProcessor` menggunakan pre-allocated biquad array, caching koefisien (`delta > 1e-4`), dan direct buffer copy fast-path saat bypass atau flat.
+* **`NFR-PERF-04` (No Main-Thread DNS & Fast TTFB):** `SecurityGuard.isSafeRemoteHttpsUrl()` menghindari `InetAddress.getByName()` sinkron di Main thread; `YouTubeChunkedDataSource` memakai `ThreadPoolExecutor` terbatas 2 thread, pembatalan `activeCall`, dan streaming bertahap 32 KiB.
+* **`NFR-PERF-05` (Low-Churn Compose Tree):** Menghapus 23 `animateColorAsState` di `SpofyTheme`, mengganti `Modifier.composed` dengan modifier ringan, draw-phase `MiniEqualizerBars` & `AmbientBackdropLayer` + LRU cache warna, binary search lirik `O(log n)`, `SpofyArtworkImage` berukuran presisi tanpa crossfade list, meratakan seluruh loop `forEach` di `LazyColumn`, memisahkan `StudioPlayheadState` (~30 Hz) dari `StudioUiState`, mengganti `AnimatedContent` tab utama dengan `SaveableStateHolder`, serta menghentikan ticker Mini-Player saat layar Now Playing terbuka.
+* **`NFR-PERF-06` (Isolated OkHttp & Throttled Progress):** Pool OkHttp Coil terpisah (`maxRequestsPerHost = 12`) dari streaming/API; `MixRenderWorker` menulis progres DB minimal tiap selisih `>= 4%`.
+
+
+---
+
+## 16. Addendum v2.1 — Video+Audio Frame-by-Frame Fidelity (19:59.88 Spotify Study)
+
+*Disusun dari dekomposisi 1.200 frame (1 fps, 100 contact sheet) dan analisis audio `48 kHz` stereo pada rekaman `Screen_Recording_20261219_163207_Spotify.mp4` (`00:00–19:59.88`). Mayoritas segmen `00:19.9–18:54.0` membedah Mix Transition Editor Spotify (*Thriller* `119 bpm / 12A` -> *Wake Me Up* `111 bpm / 8B`) di seluruh parameter Volume, EQ, Filter, Effects, Looping, dan 12 preset (`Auto..No transition`).*
+
+### 16.1 Peningkatan Audio & DSP (`DualDeckStudioEngine`, `SpofyAudioProcessor`, `SpofyViewModel`)
+
+* **Normalisasi Loudness Dinamis (`SpofyAudioProcessor.kt`):** Menambahkan `setTrackLoudness(measuredLufs, peakLinear)` dengan ramping gain per blok (`targetNormGain` -> `smoothedNormGain`) dan flush state `wasActiveDsp` saat transisi aktif ke bypass/flat.
+* **True 3-Band EQ Fade (`DualDeckStudioEngine.kt`):** Menambahkan `highOutA`/`highInB` terpisah pada `EvaluatedEqPoint` agar pita bass, mid, dan high pada `THREE_BAND_FADE` bergerak independen.
+* **Isolator Bass Dalam & Headroom Bebas Kliping:** Cascaded 2-stage low-shelf (`-42 dB @ 190 Hz`), per-sample gain ramp, redaman overlap dinamis saat `sumVol > 1.25f`, dan batas puncak `-1.0 dBTP` (`0.891f`) untuk mencegah 8 sampel clipping yang terukur pada `Overlap` / `Cut in fade out` Spotify.
+* **Zero-Gap Preview Wrap-Around:** Memanggil `positionDecksForTransitionFraction(0f)` dan `dspState.resetCrossfadeWrap()` saat loop selesai, menghilangkan jeda sunyi `400–1.150 ms` (median `650 ms`) yang terjadi pada editor Spotify.
+* **Resampling Halus, Reverb, & Deteksi Kunci Nyata:** Interpolasi linear fraksional pada Deck B, reverb 4-comb Schroeder (`1117, 1327, 1559, 1811`) dengan low-pass damping + tail-cut ramp `3%`, serta detektor Camelot `detectCamelotKeyFromMono()` berbasis Goertzel 12-bin dengan **window Hann + `omega` kontinu eksak** yang dikorelasikan ke profil Krumhansl-Schmuckler.
+* **Automix Live Playlist (`SpofyViewModel.kt`):** Polling `50 ms` selama jendela fade (`200 ms` saat idle), melewati fade pada transisi `NO_TRANSITION`, dan memakai kurva equal-power `sin(x * PI/2)`.
+
+### 16.2 Peningkatan UI & Interaksi (`StudioScreen.kt`, `LibraryScreen.kt`)
+
+* **Undo/Redo Kontekstual (`StudioScreen.kt`):** Pill `[↶ | ↷]` hanya muncul saat `canUndo || canRedo`; posisi ikon `×` di kiri dan `[⋮][Save]` di kanan tetap stabil.
+* **State `No transition` (`kf_1066`):** Lima baris parameter meredup ke `"None"`, switch Beatmatching nonaktif dengan subjudul `"Beatmatch unavailable"`, serta kotak overlap menyusut menjadi garis vertikal tipis.
+* **Dialog `"Buang perubahan?"` (`kf_1104`):** Muncul pada ketukan `×` atau `BackHandler` saat mengedit transisi playlist dengan perubahan belum tersimpan (kartu putih `24 dp`, pill hijau `#1ED760` `"Lanjut edit"`, tombol teks `"Buang"`).
+* **Kurva 3-Band Fade & Nudge Presisi (`sec_0350`, `kf_1134`):** Menambahkan kurva ketiga `highOutA`/`highInB` tipis translucent pada `THREE_BAND_FADE`, serta memperhalus langkah nudge Deck B ke `±250 ms`.
+* **Sticky Header, Pill `Custom` Monokrom, & Filter Playlist (`LibraryScreen.kt`, `kf_1105`):** Header sticky semi-transparan dengan judul terpusat dan tombol Play/`MixedPlayFab` yang muncul saat di-scroll; ikon `Custom` memakai `GraphicEq` putih polos di atas pill `#2A2A2A` tanpa kotak sian; pill `"Cari"` membuka filter `"Cari di playlist"` langsung di bawah hero.
+
+### 16.3 Hasil Verifikasi & Roadmap Lanjutan
+
+* **Build & Unit Test:** `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` -> **BUILD SUCCESSFUL** (`28/28` unit test lulus, `0` gagal, `0` error; `app-debug.apk` `24.204.210` byte / `23,08 MB`).
+* **Roadmap Berikutnya (di luar cakupan v2.1):** Pemutaran live dual-ExoPlayer true crossfade, time-stretch pitch-preserving berbasis WSOLA/Sonic (menyamai temuan Spotify *Wake Me Up* `+7.2%` tetap `8B`), dan pipeline studio native `48 kHz`.

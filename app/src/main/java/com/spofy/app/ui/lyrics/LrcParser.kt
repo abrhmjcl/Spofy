@@ -1,13 +1,16 @@
 package com.spofy.app.ui.lyrics
 
+import androidx.compose.runtime.Immutable
 import com.spofy.app.data.db.SyncTier
 
+@Immutable
 data class LyricWord(
     val startMs: Long,
     val endMs: Long,
     val text: String
 )
 
+@Immutable
 data class LyricLine(
     val startMs: Long,
     val endMs: Long,
@@ -15,6 +18,7 @@ data class LyricLine(
     val words: List<LyricWord> = emptyList()
 )
 
+@Immutable
 data class ParsedLyrics(
     val tier: SyncTier,
     val lines: List<LyricLine>
@@ -79,6 +83,28 @@ object LrcParser {
             tier = if (hasWordTags) SyncTier.WORD else SyncTier.LINE,
             lines = normalized
         )
+    }
+
+    /**
+     * O(log n) binary search for the active lyric line on startMs-sorted lines.
+     * Returns -1 when empty or position is before the first line.
+     */
+    fun findActiveLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        if (positionMs < lines[0].startMs) return -1
+        var lo = 0
+        var hi = lines.lastIndex
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].startMs <= positionMs) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return ans
     }
 
     private fun toMs(minStr: String, secStr: String, fracStr: String): Long {

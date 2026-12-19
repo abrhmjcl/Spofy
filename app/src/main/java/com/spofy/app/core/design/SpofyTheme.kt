@@ -4,9 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -201,74 +198,45 @@ fun SpofyTheme(
     val reduceMotion = remember(context) { isReduceMotionEnabled(context) }
 
     val target = if (darkTheme) DarkOledSpofyPalette else LightSpofyPalette
-    val animSpec = if (reduceMotion) {
-        tween<Color>(durationMillis = 120)
-    } else {
-        tween<Color>(durationMillis = 360, easing = FastOutSlowInEasing)
-    }
 
-    val animatedPalette = SpofyPalette(
-        background = animateColorAsState(target.background, animSpec, label = "bg").value,
-        surface = animateColorAsState(target.surface, animSpec, label = "surface").value,
-        surfaceMuted = animateColorAsState(target.surfaceMuted, animSpec, label = "surfaceMuted").value,
-        textPrimary = animateColorAsState(target.textPrimary, animSpec, label = "textPrimary").value,
-        textSecondary = animateColorAsState(target.textSecondary, animSpec, label = "textSecondary").value,
-        accentPrimary = animateColorAsState(target.accentPrimary, animSpec, label = "accentPrimary").value,
-        onAccent = animateColorAsState(target.onAccent, animSpec, label = "onAccent").value,
-        accentTint = animateColorAsState(target.accentTint, animSpec, label = "accentTint").value,
-        onAccentTint = animateColorAsState(target.onAccentTint, animSpec, label = "onAccentTint").value,
-        divider = animateColorAsState(target.divider, animSpec, label = "divider").value,
-        errorContainer = animateColorAsState(target.errorContainer, animSpec, label = "errorContainer").value,
-        onError = animateColorAsState(target.onError, animSpec, label = "onError").value,
-        errorPrimary = animateColorAsState(target.errorPrimary, animSpec, label = "errorPrimary").value,
-        onErrorPrimary = animateColorAsState(target.onErrorPrimary, animSpec, label = "onErrorPrimary").value,
-        successContainer = animateColorAsState(target.successContainer, animSpec, label = "successContainer").value,
-        onSuccess = animateColorAsState(target.onSuccess, animSpec, label = "onSuccess").value,
-        glassContainerTint = animateColorAsState(target.glassContainerTint, animSpec, label = "glassTint").value,
-        glassContainerFallback = animateColorAsState(target.glassContainerFallback, animSpec, label = "glassFallback").value,
-        glassTopSheen = animateColorAsState(target.glassTopSheen, animSpec, label = "glassTopSheen").value,
-        glassBottomTint = animateColorAsState(target.glassBottomTint, animSpec, label = "glassBottomTint").value,
-        glassSpecularStart = animateColorAsState(target.glassSpecularStart, animSpec, label = "glassSpecStart").value,
-        glassSpecularEnd = animateColorAsState(target.glassSpecularEnd, animSpec, label = "glassSpecEnd").value,
-        glassTextScrim = animateColorAsState(target.glassTextScrim, animSpec, label = "glassScrim").value
-    )
-
-    val m3Scheme = if (darkTheme) {
-        darkColorScheme(
-            primary = animatedPalette.accentPrimary,
-            onPrimary = animatedPalette.onAccent,
-            primaryContainer = animatedPalette.accentTint,
-            onPrimaryContainer = animatedPalette.onAccentTint,
-            background = animatedPalette.background,
-            onBackground = animatedPalette.textPrimary,
-            surface = animatedPalette.surface,
-            onSurface = animatedPalette.textPrimary,
-            surfaceVariant = animatedPalette.surfaceMuted,
-            onSurfaceVariant = animatedPalette.textSecondary,
-            outlineVariant = animatedPalette.divider,
-            error = animatedPalette.errorPrimary,
-            onError = animatedPalette.onErrorPrimary,
-            errorContainer = animatedPalette.errorContainer,
-            onErrorContainer = animatedPalette.onError
-        )
-    } else {
-        lightColorScheme(
-            primary = animatedPalette.accentPrimary,
-            onPrimary = animatedPalette.onAccent,
-            primaryContainer = animatedPalette.accentTint,
-            onPrimaryContainer = animatedPalette.onAccentTint,
-            background = animatedPalette.background,
-            onBackground = animatedPalette.textPrimary,
-            surface = animatedPalette.surface,
-            onSurface = animatedPalette.textPrimary,
-            surfaceVariant = animatedPalette.surfaceMuted,
-            onSurfaceVariant = animatedPalette.textSecondary,
-            outlineVariant = animatedPalette.divider,
-            error = animatedPalette.errorPrimary,
-            onError = animatedPalette.onErrorPrimary,
-            errorContainer = animatedPalette.errorContainer,
-            onErrorContainer = animatedPalette.onError
-        )
+    val m3Scheme = remember(darkTheme) {
+        if (darkTheme) {
+            darkColorScheme(
+                primary = target.accentPrimary,
+                onPrimary = target.onAccent,
+                primaryContainer = target.accentTint,
+                onPrimaryContainer = target.onAccentTint,
+                background = target.background,
+                onBackground = target.textPrimary,
+                surface = target.surface,
+                onSurface = target.textPrimary,
+                surfaceVariant = target.surfaceMuted,
+                onSurfaceVariant = target.textSecondary,
+                outlineVariant = target.divider,
+                error = target.errorPrimary,
+                onError = target.onErrorPrimary,
+                errorContainer = target.errorContainer,
+                onErrorContainer = target.onError
+            )
+        } else {
+            lightColorScheme(
+                primary = target.accentPrimary,
+                onPrimary = target.onAccent,
+                primaryContainer = target.accentTint,
+                onPrimaryContainer = target.onAccentTint,
+                background = target.background,
+                onBackground = target.textPrimary,
+                surface = target.surface,
+                onSurface = target.textPrimary,
+                surfaceVariant = target.surfaceMuted,
+                onSurfaceVariant = target.textSecondary,
+                outlineVariant = target.divider,
+                error = target.errorPrimary,
+                onError = target.onErrorPrimary,
+                errorContainer = target.errorContainer,
+                onErrorContainer = target.onError
+            )
+        }
     }
 
     if (!view.isInEditMode) {
@@ -282,7 +250,7 @@ fun SpofyTheme(
     }
 
     CompositionLocalProvider(
-        LocalSpofyColors provides animatedPalette,
+        LocalSpofyColors provides target,
         LocalReduceMotion provides reduceMotion
     ) {
         MaterialTheme(

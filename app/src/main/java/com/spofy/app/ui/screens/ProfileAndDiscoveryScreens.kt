@@ -1,0 +1,1027 @@
+package com.spofy.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.spofy.app.core.design.LocalSpofyColors
+import com.spofy.app.data.db.ListeningStatsRow
+import com.spofy.app.data.db.PersonalTopRow
+import com.spofy.app.data.db.PlaylistEntity
+import com.spofy.app.data.db.PlaylistTrackRow
+import com.spofy.app.data.db.RecentHistoryRow
+import com.spofy.app.data.db.TopArtistRow
+import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.preferences.UserPreferences
+import com.spofy.app.ui.components.PlaylistCollageArtwork
+import com.spofy.app.ui.components.SpofyArtworkImage
+import com.spofy.app.ui.components.formatBytesHuman
+import com.spofy.app.ui.components.formatDurationClock
+import com.spofy.app.ui.components.profileAvatarGradient
+import com.spofy.app.ui.components.profileInitials
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ProfileOverlayScreen(
+    prefs: UserPreferences,
+    playlists: List<PlaylistEntity>,
+    playlistTracksMap: Map<String, List<PlaylistTrackRow>>,
+    topArtists: List<TopArtistRow>,
+    favoriteCount: Int,
+    onBack: () -> Unit,
+    onSaveProfile: (name: String, bio: String, accentIndex: Int) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onManagePlaylists: () -> Unit,
+    onArtistClick: (String) -> Unit,
+    onOpenStats: () -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+) {
+    val colors = LocalSpofyColors.current
+    var showEditDialog by remember { mutableStateOf(false) }
+    val avatarColors = remember(prefs.profileAvatarAccent) { profileAvatarGradient(prefs.profileAvatarAccent) }
+    val initials = remember(prefs.profileName) { profileInitials(prefs.profileName) }
+    val heroTint = avatarColors.first().copy(alpha = 0.55f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomContentPadding)
+        ) {
+            item(key = "profile_hero", contentType = "hero") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF8C3B2B).copy(alpha = 0.90f),
+                                    heroTint.copy(alpha = 0.35f),
+                                    colors.background
+                                )
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Kembali",
+                                    tint = colors.textPrimary
+                                )
+                            }
+                            TextButton(onClick = onOpenStats) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Statistik", color = colors.textPrimary)
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(avatarColors)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initials,
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.Black
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = prefs.profileName,
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${playlists.size} playlist • $favoriteCount disukai",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = prefs.profileBio,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showEditDialog = true },
+                                border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.6f)),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Edit",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Pengaturan",
+                                    tint = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "pl_header", contentType = "header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Playlist",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary
+                    )
+                    TextButton(onClick = onManagePlaylists) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Kelola", color = colors.textPrimary)
+                    }
+                }
+            }
+
+            if (playlists.isEmpty()) {
+                item(key = "pl_empty", contentType = "empty") {
+                    Text(
+                        text = "Belum ada playlist dibuat.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(
+                    items = playlists,
+                    key = { "prof_pl_${it.id}" },
+                    contentType = { "playlist_row" }
+                ) { pl ->
+                    val tracks = playlistTracksMap[pl.id].orEmpty()
+                    val arts = remember(tracks) { tracks.mapNotNull { it.track.artworkUri } }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenPlaylist(pl.id) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        PlaylistCollageArtwork(
+                            artworkUris = arts,
+                            size = 56.dp,
+                            isMixed = pl.automixEnabled
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (pl.automixEnabled) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = colors.accentPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (pl.automixEnabled) {
+                                        "Mixed playlist • ${tracks.size} lagu"
+                                    } else {
+                                        "Playlist • ${tracks.size} lagu"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "artists_header", contentType = "header") {
+                Text(
+                    text = "Artis yang baru diputar",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 10.dp)
+                )
+            }
+
+            if (topArtists.isEmpty()) {
+                item(key = "artists_empty", contentType = "empty") {
+                    Text(
+                        text = "Putar beberapa lagu untuk menampilkan artis favoritmu di sini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            } else {
+                items(
+                    items = topArtists.take(10),
+                    key = { "prof_ar_${it.artist}" },
+                    contentType = { "artist_row" }
+                ) { artist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onArtistClick(artist.artist) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            SpofyArtworkImage(
+                                uri = artist.sampleArtworkUri,
+                                contentDescription = null,
+                                sizeDp = 52.dp,
+                                crossfade = false,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = artist.artist,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${artist.playCount}× diputar • ${(artist.totalListenMs / 60_000L)} mnt",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditDialog) {
+        var nameInput by remember(prefs.profileName) { mutableStateOf(prefs.profileName) }
+        var bioInput by remember(prefs.profileBio) { mutableStateOf(prefs.profileBio) }
+        var accentInput by remember(prefs.profileAvatarAccent) { mutableIntStateOf(prefs.profileAvatarAccent) }
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            containerColor = colors.surface,
+            title = { Text("Edit Profil", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it.take(32) },
+                        label = { Text("Nama tampilan") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = bioInput,
+                        onValueChange = { bioInput = it.take(80) },
+                        label = { Text("Bio singkat") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Warna avatar", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        (0..5).forEach { idx ->
+                            val grad = profileAvatarGradient(idx)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(grad))
+                                    .clickable { accentInput = idx },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (accentInput == idx) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveProfile(nameInput, bioInput, accentInput)
+                        showEditDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccent)
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+@Composable
+fun ListeningStatsOverlayScreen(
+    rangeDays: Int,
+    stats: ListeningStatsRow,
+    topTracks: List<PersonalTopRow>,
+    topArtists: List<TopArtistRow>,
+    onBack: () -> Unit,
+    onSelectRangeDays: (Int) -> Unit,
+    onPlayTopTrack: (PersonalTopRow) -> Unit,
+    onArtistClick: (String) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+) {
+    val colors = LocalSpofyColors.current
+    val ranges = remember { listOf(7 to "7 Hari", 30 to "30 Hari", 0 to "Semua") }
+    val totalMinutes = (stats.totalListenMs / 60_000L).toInt()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
+            }
+            Text(
+                text = "Statistik Mendengarkan",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ranges.forEach { (days, label) ->
+                val active = rangeDays == days
+                Surface(
+                    shape = CircleShape,
+                    color = if (active) colors.accentPrimary else colors.surfaceMuted,
+                    modifier = Modifier.clickable { onSelectRangeDays(days) }
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (active) colors.onAccent else colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "stats_kpis", contentType = "kpis") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        StatKpiCard("Menit Dengar", "$totalMinutes mnt", Modifier.weight(1f))
+                        StatKpiCard("Total Putar", "${stats.totalPlays}×", Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        StatKpiCard("Artis Unik", "${stats.uniqueArtists}", Modifier.weight(1f))
+                        StatKpiCard("Lagu Unik", "${stats.uniqueTracks}", Modifier.weight(1f))
+                    }
+                }
+            }
+
+            item(key = "top_tracks_hdr", contentType = "header") {
+                Text(
+                    text = "Lagu Teratas",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+
+            if (topTracks.isEmpty()) {
+                item(key = "top_tracks_empty", contentType = "empty") {
+                    Text(
+                        text = "Belum ada riwayat putar cukup panjang pada periode ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                items(
+                    items = topTracks.take(15),
+                    key = { "stat_tr_${it.trackId}" },
+                    contentType = { "stat_track" }
+                ) { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onPlayTopTrack(row) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                            SpofyArtworkImage(row.artworkUri, null, Modifier.fillMaxSize(), 48.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(row.title, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(row.artist, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            text = "${row.playCount}×",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accentPrimary
+                        )
+                    }
+                }
+            }
+
+            item(key = "top_artists_hdr", contentType = "header") {
+                Text(
+                    text = "Artis Teratas",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+
+            items(
+                items = topArtists.take(10),
+                key = { "stat_ar_${it.artist}" },
+                contentType = { "stat_artist" }
+            ) { artist ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onArtistClick(artist.artist) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceMuted),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Person, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                        SpofyArtworkImage(artist.sampleArtworkUri, null, Modifier.fillMaxSize(), 46.dp)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(artist.artist, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${artist.playCount}× • ${(artist.totalListenMs / 60_000L)} mnt", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatKpiCard(label: String, value: String, modifier: Modifier = Modifier) {
+    val colors = LocalSpofyColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceMuted.copy(alpha = 0.7f)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text(
+                value,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = colors.accentPrimary
+            )
+        }
+    }
+}
+
+@Composable
+fun RecentsOverlayScreen(
+    history: List<RecentHistoryRow>,
+    onBack: () -> Unit,
+    onPlayTrack: (TrackEntity) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+) {
+    val colors = LocalSpofyColors.current
+    val grouped = remember(history) { groupHistoryByDay(history) }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
+            }
+            Text(
+                text = "Baru Diputar",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary
+            )
+        }
+
+        if (history.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.History, null, tint = colors.textSecondary, modifier = Modifier.size(40.dp))
+                    Text("Belum ada riwayat pemutaran.", color = colors.textSecondary)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding)
+            ) {
+                grouped.forEach { (sectionTitle, rows) ->
+                    item(key = "rec_hdr_$sectionTitle", contentType = "header") {
+                        Text(
+                            text = sectionTitle,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                        )
+                    }
+                    items(
+                        items = rows,
+                        key = { it.historyId },
+                        contentType = { "recent_row" }
+                    ) { row ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayTrack(row.track) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.surfaceMuted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                                SpofyArtworkImage(row.track.artworkUri, null, Modifier.fillMaxSize(), 48.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.track.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${row.track.artist} • ${formatDurationClock(row.listenDurationMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = timeFmt.format(Date(row.playedAtMs)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun groupHistoryByDay(rows: List<RecentHistoryRow>): List<Pair<String, List<RecentHistoryRow>>> {
+    val todayCal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = todayCal.timeInMillis
+    val yesterdayStart = todayStart - 86_400_000L
+    val weekStart = todayStart - 6L * 86_400_000L
+    val buckets = linkedMapOf<String, MutableList<RecentHistoryRow>>()
+    rows.forEach { r ->
+        val label = when {
+            r.playedAtMs >= todayStart -> "Hari ini"
+            r.playedAtMs >= yesterdayStart -> "Kemarin"
+            r.playedAtMs >= weekStart -> "Minggu ini"
+            else -> "Lebih lama"
+        }
+        buckets.getOrPut(label) { mutableListOf() }.add(r)
+    }
+    return buckets.entries.map { it.key to it.value }
+}
+
+@Composable
+fun FullSettingsOverlayScreen(
+    prefs: UserPreferences,
+    totalCacheBytes: Long,
+    onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleLoudnessNorm: (Boolean) -> Unit,
+    onToggleDspBypass: (Boolean) -> Unit,
+    onToggleScreenSecurity: (Boolean) -> Unit,
+    onSetCacheQuota: (Long) -> Unit,
+    onClearUnpinnedCache: () -> Unit,
+    onResetBtOffsets: () -> Unit,
+    onSetChartRegion: (String) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+) {
+    val colors = LocalSpofyColors.current
+    val quotaOptions = remember {
+        listOf(
+            512L * 1024L * 1024L to "512 MB",
+            1024L * 1024L * 1024L to "1 GB",
+            2L * 1024L * 1024L * 1024L to "2 GB",
+            5L * 1024L * 1024L * 1024L to "5 GB"
+        )
+    }
+    val regions = remember { listOf("ID" to "Indonesia", "US" to "US", "GLOBAL" to "Global") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
+            }
+            Text(
+                text = "Pengaturan dan Privasi",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "set_profile") {
+                SettingsSectionCard("Profil") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenProfile)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val grad = profileAvatarGradient(prefs.profileAvatarAccent)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(grad)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(profileInitials(prefs.profileName), color = Color.Black, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(prefs.profileName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Ketuk untuk edit nama, bio & warna avatar", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+
+            item(key = "set_playback") {
+                SettingsSectionCard("Pemutaran & Wilayah") {
+                    Text("Wilayah Chart Beranda", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                        regions.forEach { (code, label) ->
+                            val selected = prefs.chartRegion == code
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) colors.accentPrimary else colors.surface,
+                                modifier = Modifier.clickable { onSetChartRegion(code) }
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (selected) colors.onAccent else colors.textPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
+                    SettingsSwitchRow(
+                        title = "Normalisasi Loudness (-14 LUFS)",
+                        subtitle = "Menyamakan volume antar lagu secara halus",
+                        checked = prefs.loudnessNormEnabled,
+                        onCheckedChange = onToggleLoudnessNorm
+                    )
+                }
+            }
+
+            item(key = "set_audio") {
+                SettingsSectionCard("Equalizer & Audio DSP") {
+                    SettingsSwitchRow(
+                        title = "Bypass DSP (Bit-Transparent)",
+                        subtitle = "Lewati EQ & limiter untuk output langsung",
+                        checked = prefs.dspBypass,
+                        onCheckedChange = onToggleDspBypass
+                    )
+                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenEqualizer)
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, null, tint = colors.accentPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Buka Equalizer 5-Band & Vocal Cut", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Atur 60Hz – 14kHz secara real-time", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    TextButton(onClick = onResetBtOffsets) {
+                        Text("Reset Kalibrasi Delay Bluetooth", color = colors.accentPrimary)
+                    }
+                }
+            }
+
+            item(key = "set_storage") {
+                SettingsSectionCard("Penyimpanan & Cache Offline") {
+                    Text(
+                        text = "Terpakai: ${formatBytesHuman(totalCacheBytes)} dari ${formatBytesHuman(prefs.cacheQuotaBytes)}",
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        quotaOptions.forEach { (bytes, label) ->
+                            val selected = prefs.cacheQuotaBytes == bytes
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) colors.accentPrimary else colors.surface,
+                                modifier = Modifier.clickable { onSetCacheQuota(bytes) }
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (selected) colors.onAccent else colors.textPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = onClearUnpinnedCache) {
+                        Icon(Icons.Rounded.DeleteSweep, null, tint = colors.errorPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Bersihkan Cache Non-Pinned", color = colors.errorPrimary)
+                    }
+                }
+            }
+
+            item(key = "set_privacy") {
+                SettingsSectionCard("Tampilan & Privasi") {
+                    SettingsSwitchRow(
+                        title = "Mode Gelap OLED",
+                        subtitle = "Tampilan gelap kontras tinggi ala Spotify",
+                        checked = prefs.darkTheme,
+                        onCheckedChange = onToggleDarkTheme
+                    )
+                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                    SettingsSwitchRow(
+                        title = "Proteksi Layar (FLAG_SECURE)",
+                        subtitle = "Blokir tangkapan layar aplikasi",
+                        checked = prefs.screenSecurityEnabled,
+                        onCheckedChange = onToggleScreenSecurity
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(title: String, content: @Composable () -> Unit) {
+    val colors = LocalSpofyColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceMuted.copy(alpha = 0.65f)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.accentPrimary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = colors.accentPrimary
+            )
+        )
+    }
+}

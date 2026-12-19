@@ -87,6 +87,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -141,10 +147,14 @@ import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
 import com.spofy.app.ui.screens.DiagnosticsAndEqSheetContent
 import com.spofy.app.ui.screens.FavoritesDetailOverlay
+import com.spofy.app.ui.screens.FullSettingsOverlayScreen
 import com.spofy.app.ui.screens.HomeScreen
 import com.spofy.app.ui.screens.LibraryScreen
+import com.spofy.app.ui.screens.ListeningStatsOverlayScreen
 import com.spofy.app.ui.screens.NowPlayingPane
 import com.spofy.app.ui.screens.PlaylistDetailOverlay
+import com.spofy.app.ui.screens.ProfileOverlayScreen
+import com.spofy.app.ui.screens.RecentsOverlayScreen
 import com.spofy.app.ui.screens.SearchDetailModalSheet
 import com.spofy.app.ui.screens.SearchScreen
 import com.spofy.app.ui.screens.SettingsSheetContent
@@ -242,12 +252,23 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val selectedPlaylistId by viewModel.selectedPlaylistId.collectAsStateWithLifecycle()
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
+    val allPlaylistTracksMap by viewModel.allPlaylistTracksMap.collectAsStateWithLifecycle()
+    val selectedPlaylistTransitions by viewModel.selectedPlaylistTransitions.collectAsStateWithLifecycle()
+    val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+    val statsRangeDays by viewModel.statsRangeDays.collectAsStateWithLifecycle()
+    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+    val topArtists by viewModel.topArtists.collectAsStateWithLifecycle()
+    val activeTransitionCtx by viewModel.activePlaylistTransitionContext.collectAsStateWithLifecycle()
+    val categoryHubState by viewModel.categoryHubState.collectAsStateWithLifecycle()
     val offlineAssets by viewModel.offlineAssets.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val mixExports by viewModel.mixExports.collectAsStateWithLifecycle()
     val studioState by viewModel.studioState.collectAsStateWithLifecycle()
     val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
     val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
+
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val homeListState = rememberLazyListState()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val selectedTab = SpofyTab.entries.getOrElse(selectedTabIndex) { SpofyTab.HOME }
@@ -256,6 +277,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 
     var showNowPlayingSheet by rememberSaveable { mutableStateOf(false) }
     var showFavoritesView by rememberSaveable { mutableStateOf(false) }
+    var showProfileOverlay by rememberSaveable { mutableStateOf(false) }
+    var showStatsOverlay by rememberSaveable { mutableStateOf(false) }
+    var showRecentsOverlay by rememberSaveable { mutableStateOf(false) }
+    var showFullSettingsOverlay by rememberSaveable { mutableStateOf(false) }
     var lastOverlayIsPlaylist by remember { mutableStateOf(false) }
     var lastOverlayPlaylistId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(showFavoritesView, selectedPlaylistId) {
@@ -269,6 +294,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     LaunchedEffect(selectedTabIndex) {
         if (selectedTab != SpofyTab.LIBRARY) {
             showFavoritesView = false
+            libraryCreateTrigger = 0
             viewModel.selectPlaylist(null)
         }
     }
@@ -305,6 +331,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 modifier = Modifier.fillMaxWidth(0.82f)
             ) {
                 SpofyDrawerContent(
+                    profileName = prefs.profileName,
+                    profileAvatarAccent = prefs.profileAvatarAccent,
                     darkTheme = prefs.darkTheme,
                     routeLabel = if (outputRoute.isBluetooth) {
                         "${outputRoute.displayName} (${bluetoothOffsetMs} ms)"
@@ -312,10 +340,17 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         outputRoute.displayName
                     },
                     dspBypass = prefs.dspBypass,
+                    onViewProfile = {
+                        scope.launch { drawerState.close() }
+                        showProfileOverlay = true
+                    },
+                    onOpenStats = {
+                        scope.launch { drawerState.close() }
+                        showStatsOverlay = true
+                    },
                     onRecentPlayed = {
                         scope.launch { drawerState.close() }
-                        viewModel.setHomeFilter(HomeFilterMode.PERSONAL_TOP)
-                        selectedTabIndex = SpofyTab.HOME.ordinal
+                        showRecentsOverlay = true
                     },
                     onOpenDiagnostics = {
                         scope.launch { drawerState.close() }
@@ -335,19 +370,20 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
-                        showSettingsSheet = true
+                        showFullSettingsOverlay = true
                     }
                 )
             }
         }
     ) {
-        BoxWithConstraints(
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.background)
         ) {
-            val isTabletRail = maxWidth >= 600.dp && maxWidth < 840.dp
-            val isDesktopTwoPane = maxWidth >= 840.dp
+            val isTabletRail = screenWidthDp >= 600.dp && screenWidthDp < 840.dp
+            val isDesktopTwoPane = screenWidthDp >= 840.dp
             val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane
             val bottomReserve = when {
                 isDesktopTwoPane -> 24.dp
@@ -362,7 +398,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         reduceMotion = reduceMotion,
                         onSelectTab = { selectedTabIndex = it.ordinal },
                         onOpenDiagnostics = { showDiagnosticsSheet = true },
-                        onOpenSettings = { showSettingsSheet = true }
+                        onOpenSettings = { showFullSettingsOverlay = true }
                     )
                 }
 
@@ -372,143 +408,175 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         .fillMaxHeight()
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        SpofyTopHeader(
-                            selectedTab = selectedTab,
-                            dspActive = !prefs.dspBypass,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenDiagnostics = { showDiagnosticsSheet = true },
-                            onQuickSearch = { selectedTabIndex = SpofyTab.SEARCH.ordinal },
-                            onQuickCreatePlaylist = { libraryCreateTrigger++ }
-                        )
+                        if (selectedTab == SpofyTab.STUDIO) {
+                            SpofyTopHeader(
+                                selectedTab = selectedTab,
+                                dspActive = !prefs.dspBypass,
+                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                onOpenDiagnostics = { showDiagnosticsSheet = true },
+                                onQuickSearch = { selectedTabIndex = SpofyTab.SEARCH.ordinal },
+                                onQuickCreatePlaylist = { libraryCreateTrigger++ }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
+                        }
 
-                        AnimatedContent(
-                            targetState = selectedTab,
-                            transitionSpec = {
-                                if (reduceMotion) {
-                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                } else {
-                                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                    (slideInHorizontally(
-                                        animationSpec = tween(160, easing = FastOutSlowInEasing),
-                                        initialOffsetX = { (it * 0.045f * dir).toInt() }
-                                    ) + fadeIn(tween(150, easing = FastOutSlowInEasing))) togetherWith (slideOutHorizontally(
-                                        animationSpec = tween(130, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { -(it * 0.035f * dir).toInt() }
-                                    ) + fadeOut(tween(120, easing = FastOutSlowInEasing)))
+                        // Warm tab container via SaveableStateHolder (instant 0ms switch, preserves scroll positions)
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            saveableStateHolder.SaveableStateProvider(selectedTab.name) {
+                                when (selectedTab) {
+                                    SpofyTab.HOME -> HomeScreen(
+                                        homeState = homeState,
+                                        chartRegion = prefs.chartRegion,
+                                        activeTrackId = activeTrack?.id,
+                                        reduceMotion = reduceMotion,
+                                        bottomReserve = bottomReserve,
+                                        profileName = prefs.profileName,
+                                        profileAvatarAccent = prefs.profileAvatarAccent,
+                                        playlists = playlists,
+                                        playlistTracksMap = allPlaylistTracksMap,
+                                        recentHistory = recentHistory,
+                                        favoriteTracks = favoriteTracks,
+                                        offlineAssets = offlineAssets,
+                                        localTracks = localTracks,
+                                        listState = homeListState,
+                                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                                        onOpenEq = { showDiagnosticsSheet = true },
+                                        onSelectFilter = viewModel::setHomeFilter,
+                                        onSelectRegion = viewModel::setChartRegion,
+                                        onRefresh = { viewModel.loadHomeCharts(forceRefresh = true) },
+                                        onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
+                                        onPlayTopTrack = { row ->
+                                            val match = (homeState.tracks + localTracks + favoriteTracks).firstOrNull { it.id == row.trackId }
+                                            if (match != null) {
+                                                viewModel.playTrack(match)
+                                            } else {
+                                                viewModel.updateSearchQuery(row.title)
+                                                selectedTabIndex = SpofyTab.SEARCH.ordinal
+                                            }
+                                        },
+                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        onOpenPlaylist = { plId ->
+                                            libraryInitialSubTab = 0
+                                            selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                                            viewModel.selectPlaylist(plId)
+                                        },
+                                        onOpenRecents = { showRecentsOverlay = true },
+                                        onOpenOfflineLibrary = {
+                                            libraryInitialSubTab = 1
+                                            selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                                        },
+                                        onOpenArtist = viewModel::openArtistByName
+                                    )
+
+                                    SpofyTab.SEARCH -> SearchScreen(
+                                        state = searchState,
+                                        recentSearches = recentSearches,
+                                        activeTrackId = activeTrack?.id,
+                                        reduceMotion = reduceMotion,
+                                        bottomReserve = bottomReserve,
+                                        profileName = prefs.profileName,
+                                        profileAvatarAccent = prefs.profileAvatarAccent,
+                                        categoryHubState = categoryHubState,
+                                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                                        onOpenCategoryHub = viewModel::openSearchCategoryHub,
+                                        onCloseCategoryHub = viewModel::closeSearchCategoryHub,
+                                        onClearAllRecents = viewModel::clearAllRecentSearches,
+                                        onQueryChange = viewModel::updateSearchQuery,
+                                        onSelectFilter = viewModel::updateSearchFilter,
+                                        onToggleLosslessLocal = viewModel::toggleLosslessLocalOnly,
+                                        onOpenAlbum = viewModel::openAlbumDetail,
+                                        onOpenArtist = viewModel::openArtistDetail,
+                                        onOpenArtistByName = viewModel::openArtistByName,
+                                        onOpenRecentEntry = viewModel::openRecentEntry,
+                                        onRemoveRecentEntry = viewModel::removeRecentSearch,
+                                        onCloseDetail = viewModel::closeSearchDetail,
+                                        onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
+                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        hostDetailSheetExternally = true
+                                    )
+
+                                    SpofyTab.LIBRARY -> LibraryScreen(
+                                        playlists = playlists,
+                                        selectedPlaylistId = selectedPlaylistId,
+                                        selectedPlaylistTracks = selectedPlaylistTracks,
+                                        playlistTracksMap = allPlaylistTracksMap,
+                                        favoriteTracks = favoriteTracks,
+                                        offlineAssets = offlineAssets,
+                                        localTracks = localTracks,
+                                        mixExports = mixExports,
+                                        cacheQuotaBytes = prefs.cacheQuotaBytes,
+                                        localScanRunning = localScanRunning,
+                                        activeTrackId = activeTrack?.id,
+                                        reduceMotion = reduceMotion,
+                                        bottomReserve = bottomReserve,
+                                        profileName = prefs.profileName,
+                                        profileAvatarAccent = prefs.profileAvatarAccent,
+                                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                                        onCreatePlaylist = viewModel::createPlaylist,
+                                        onRenamePlaylist = viewModel::renamePlaylist,
+                                        onSelectPlaylist = viewModel::selectPlaylist,
+                                        onDeletePlaylist = viewModel::deletePlaylist,
+                                        onMovePlaylistTrack = viewModel::movePlaylistEntry,
+                                        onRemovePlaylistTrack = viewModel::removePlaylistEntry,
+                                        onDownloadTracksOffline = viewModel::pinTracksOffline,
+                                        onDeleteOfflineAsset = viewModel::unpinOrDeleteOffline,
+                                        onClearUnpinnedCache = viewModel::clearUnpinnedCache,
+                                        onScanMediaStore = viewModel::scanDeviceMediaStore,
+                                        onScanSafTree = viewModel::scanSafFolder,
+                                        onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
+                                        onOpenTrackActions = { actionTargetTrack = it },
+                                        onOpenArtist = viewModel::openArtistByName,
+                                        onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                        availableAddTracks = availableStudioTracks,
+                                        initialSubTab = libraryInitialSubTab,
+                                        createDialogSignal = libraryCreateTrigger,
+                                        onConsumeCreateDialogSignal = { libraryCreateTrigger = 0 },
+                                        onOpenFavorites = {
+                                            viewModel.selectPlaylist(null)
+                                            showFavoritesView = true
+                                        }
+                                    )
+
+                                    SpofyTab.STUDIO -> StudioScreen(
+                                        studioState = studioState,
+                                        availableTracks = availableStudioTracks,
+                                        reduceMotion = reduceMotion,
+                                        bottomReserve = bottomReserve,
+                                        mixRenderStatus = mixRenderStatus,
+                                        mixRenderError = mixRenderError,
+                                        onLoadDeck = viewModel::loadStudioDeck,
+                                        onSelectPreset = viewModel.studioEngine::applyPreset,
+                                        onSelectBars = viewModel.studioEngine::setTransitionBars,
+                                        onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                                        onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
+                                        onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
+                                        onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
+                                        onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                                        onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
+                                        onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                                        onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
+                                        onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
+                                        onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
+                                        onUndo = viewModel.studioEngine::undo,
+                                        onRedo = viewModel.studioEngine::redo,
+                                        onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
+                                        onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
+                                        onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
+                                        onResetTransition = viewModel.studioEngine::resetTransition,
+                                        onTogglePlay = viewModel.studioEngine::togglePlayPause,
+                                        onExportMix = { title, leadSec, tailSec ->
+                                            viewModel.exportStudioMix(title, leadSec, tailSec)
+                                        },
+                                        onClearMixError = viewModel::clearMixMessages,
+                                        estimateExportDurationMs = viewModel.studioEngine::estimateExportDurationMs,
+                                        onlineSearchResults = studioSearchResults,
+                                        onlineSearchLoading = studioSearchLoading,
+                                        onSearchOnlineTracks = viewModel::searchTracksForStudio,
+                                        onClearOnlineSearch = viewModel::clearStudioSearch,
+                                        playheadStateFlow = viewModel.studioPlayheadState
+                                    )
                                 }
-                            },
-                            label = "MainTabTransition",
-                            modifier = Modifier.weight(1f)
-                        ) { tab ->
-                            when (tab) {
-                                SpofyTab.HOME -> HomeScreen(
-                                    homeState = homeState,
-                                    chartRegion = prefs.chartRegion,
-                                    activeTrackId = activeTrack?.id,
-                                    reduceMotion = reduceMotion,
-                                    bottomReserve = bottomReserve,
-                                    onSelectFilter = viewModel::setHomeFilter,
-                                    onSelectRegion = viewModel::setChartRegion,
-                                    onRefresh = { viewModel.loadHomeCharts(forceRefresh = true) },
-                                    onPlayTrack = viewModel::playTrack,
-                                    onOpenTrackActions = { actionTargetTrack = it },
-                                    onOpenOfflineLibrary = {
-                                        libraryInitialSubTab = 1
-                                        selectedTabIndex = SpofyTab.LIBRARY.ordinal
-                                    },
-                                    onOpenArtist = viewModel::openArtistByName
-                                )
-
-                                SpofyTab.SEARCH -> SearchScreen(
-                                    state = searchState,
-                                    recentSearches = recentSearches,
-                                    activeTrackId = activeTrack?.id,
-                                    reduceMotion = reduceMotion,
-                                    bottomReserve = bottomReserve,
-                                    onQueryChange = viewModel::updateSearchQuery,
-                                    onSelectFilter = viewModel::updateSearchFilter,
-                                    onToggleLosslessLocal = viewModel::toggleLosslessLocalOnly,
-                                    onOpenAlbum = viewModel::openAlbumDetail,
-                                    onOpenArtist = viewModel::openArtistDetail,
-                                    onOpenArtistByName = viewModel::openArtistByName,
-                                    onOpenRecentEntry = viewModel::openRecentEntry,
-                                    onRemoveRecentEntry = viewModel::removeRecentSearch,
-                                    onCloseDetail = viewModel::closeSearchDetail,
-                                    onPlayTrack = viewModel::playTrack,
-                                    onOpenTrackActions = { actionTargetTrack = it },
-                                    hostDetailSheetExternally = true
-                                )
-
-                                SpofyTab.LIBRARY -> LibraryScreen(
-                                    playlists = playlists,
-                                    selectedPlaylistId = selectedPlaylistId,
-                                    selectedPlaylistTracks = selectedPlaylistTracks,
-                                    favoriteTracks = favoriteTracks,
-                                    offlineAssets = offlineAssets,
-                                    localTracks = localTracks,
-                                    mixExports = mixExports,
-                                    cacheQuotaBytes = prefs.cacheQuotaBytes,
-                                    localScanRunning = localScanRunning,
-                                    activeTrackId = activeTrack?.id,
-                                    reduceMotion = reduceMotion,
-                                    bottomReserve = bottomReserve,
-                                    onCreatePlaylist = viewModel::createPlaylist,
-                                    onRenamePlaylist = viewModel::renamePlaylist,
-                                    onSelectPlaylist = viewModel::selectPlaylist,
-                                    onDeletePlaylist = viewModel::deletePlaylist,
-                                    onMovePlaylistTrack = viewModel::movePlaylistEntry,
-                                    onRemovePlaylistTrack = viewModel::removePlaylistEntry,
-                                    onDownloadTracksOffline = viewModel::pinTracksOffline,
-                                    onDeleteOfflineAsset = viewModel::unpinOrDeleteOffline,
-                                    onClearUnpinnedCache = viewModel::clearUnpinnedCache,
-                                    onScanMediaStore = viewModel::scanDeviceMediaStore,
-                                    onScanSafTree = viewModel::scanSafFolder,
-                                    onPlayTrack = viewModel::playTrack,
-                                    onOpenTrackActions = { actionTargetTrack = it },
-                                    onOpenArtist = viewModel::openArtistByName,
-                                    onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
-                                    availableAddTracks = availableStudioTracks,
-                                    initialSubTab = libraryInitialSubTab,
-                                    createDialogSignal = libraryCreateTrigger,
-                                    onOpenFavorites = {
-                                        viewModel.selectPlaylist(null)
-                                        showFavoritesView = true
-                                    }
-                                )
-
-                                SpofyTab.STUDIO -> StudioScreen(
-                                    studioState = studioState,
-                                    availableTracks = availableStudioTracks,
-                                    reduceMotion = reduceMotion,
-                                    bottomReserve = bottomReserve,
-                                    mixRenderStatus = mixRenderStatus,
-                                    mixRenderError = mixRenderError,
-                                    onLoadDeck = viewModel::loadStudioDeck,
-                                    onSelectPreset = viewModel.studioEngine::applyPreset,
-                                    onSelectBars = viewModel.studioEngine::setTransitionBars,
-                                    onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
-                                    onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
-                                    onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
-                                    onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
-                                    onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
-                                    onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
-                                    onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
-                                    onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
-                                    onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
-                                    onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
-                                    onUndo = viewModel.studioEngine::undo,
-                                    onRedo = viewModel.studioEngine::redo,
-                                    onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
-                                    onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
-                                    onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
-                                    onResetTransition = viewModel.studioEngine::resetTransition,
-                                    onTogglePlay = viewModel.studioEngine::togglePlayPause,
-                                    onExportMix = viewModel::exportStudioMix,
-                                    onlineSearchResults = studioSearchResults,
-                                    onlineSearchLoading = studioSearchLoading,
-                                    onSearchOnlineTracks = viewModel::searchTracksForStudio,
-                                    onClearOnlineSearch = viewModel::clearStudioSearch
-                                )
                             }
                         }
                     }
@@ -554,6 +622,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 activeTrackId = activeTrack?.id,
                                 reduceMotion = reduceMotion,
                                 bottomReserve = bottomReserve,
+                                profileName = prefs.profileName,
+                                transitionsMap = selectedPlaylistTransitions,
+                                onlineAddResults = studioSearchResults,
+                                onlineAddLoading = studioSearchLoading,
+                                onSearchOnlineForAdd = viewModel::searchTracksForStudio,
+                                onToggleMixMode = viewModel::togglePlaylistMixMode,
+                                onSortByBpmKey = viewModel::sortPlaylistByBpmKey,
+                                onOpenTransitionEditor = viewModel::openPlaylistTransitionEditor,
                                 onClose = { viewModel.selectPlaylist(null) },
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
@@ -561,7 +637,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onRemovePlaylistTrack = viewModel::removePlaylistEntry,
                                 onDownloadTracksOffline = viewModel::pinTracksOffline,
                                 onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
-                                onPlayTrack = viewModel::playTrack,
+                                onPlayTrack = { tr, q, mixPlId, blendSec ->
+                                    viewModel.playTrack(tr, q, fromMixedPlaylistId = mixPlId, mixedBlendSec = blendSec)
+                                },
                                 onOpenTrackActions = { actionTargetTrack = it },
                                 onOpenArtist = viewModel::openArtistByName
                             )
@@ -634,6 +712,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         lyricsState = lyricsState,
                                         bluetoothOffsetMs = bluetoothOffsetMs,
                                         reduceMotion = reduceMotion,
+                                        tickersActive = !showNowPlayingSheet,
                                         onOpenNowPlaying = { showNowPlayingSheet = true },
                                         onTogglePlayPause = viewModel::togglePlayPause,
                                         onSkipPrev = viewModel::skipPrevious,
@@ -703,11 +782,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         } else {
             slideInVertically(
                 animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = Spring.StiffnessMediumLow
+                    dampingRatio = 0.92f,
+                    stiffness = 800f
                 ),
                 initialOffsetY = { it }
-            ) + fadeIn(tween(220))
+            ) + fadeIn(tween(180))
         },
         exit = if (reduceMotion) {
             fadeOut(tween(1))
@@ -833,15 +912,143 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         }
     }
 
+    // Step 1 Overlays: View Profile, Listening Stats, Chronological Recents, Categorized Settings
+    if (showProfileOverlay) {
+        BackHandler { showProfileOverlay = false }
+        ProfileOverlayScreen(
+            prefs = prefs,
+            playlists = playlists,
+            playlistTracksMap = allPlaylistTracksMap,
+            topArtists = topArtists,
+            favoriteCount = favoriteTracks.size,
+            onBack = { showProfileOverlay = false },
+            onSaveProfile = viewModel::updateProfile,
+            onOpenSettings = { showProfileOverlay = false; showFullSettingsOverlay = true },
+            onOpenPlaylist = { plId ->
+                showProfileOverlay = false
+                libraryInitialSubTab = 0
+                selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                viewModel.selectPlaylist(plId)
+            },
+            onManagePlaylists = {
+                showProfileOverlay = false
+                libraryInitialSubTab = 0
+                selectedTabIndex = SpofyTab.LIBRARY.ordinal
+            },
+            onArtistClick = { artist ->
+                showProfileOverlay = false
+                viewModel.openArtistByName(artist)
+            },
+            onOpenStats = { showProfileOverlay = false; showStatsOverlay = true }
+        )
+    }
+
+    if (showStatsOverlay) {
+        BackHandler { showStatsOverlay = false }
+        ListeningStatsOverlayScreen(
+            rangeDays = statsRangeDays,
+            stats = listeningStats,
+            topTracks = homeState.personalTop,
+            topArtists = topArtists,
+            onBack = { showStatsOverlay = false },
+            onSelectRangeDays = viewModel::setStatsRangeDays,
+            onPlayTopTrack = { row ->
+                val match = (homeState.tracks + localTracks + favoriteTracks).firstOrNull { it.id == row.trackId }
+                if (match != null) {
+                    viewModel.playTrack(match)
+                    showStatsOverlay = false
+                }
+            },
+            onArtistClick = { artist ->
+                showStatsOverlay = false
+                viewModel.openArtistByName(artist)
+            }
+        )
+    }
+
+    if (showRecentsOverlay) {
+        BackHandler { showRecentsOverlay = false }
+        RecentsOverlayScreen(
+            history = recentHistory,
+            onBack = { showRecentsOverlay = false },
+            onPlayTrack = { tr -> viewModel.playTrack(tr) }
+        )
+    }
+
+    if (showFullSettingsOverlay) {
+        BackHandler { showFullSettingsOverlay = false }
+        val totalCache = remember(offlineAssets) { offlineAssets.sumOf { it.asset.fileSizeBytes } }
+        FullSettingsOverlayScreen(
+            prefs = prefs,
+            totalCacheBytes = totalCache,
+            onBack = { showFullSettingsOverlay = false },
+            onOpenProfile = { showFullSettingsOverlay = false; showProfileOverlay = true },
+            onOpenEqualizer = { showFullSettingsOverlay = false; showDiagnosticsSheet = true },
+            onToggleDarkTheme = viewModel::setDarkTheme,
+            onToggleLoudnessNorm = viewModel::setLoudnessNorm,
+            onToggleDspBypass = viewModel::setDspBypass,
+            onToggleScreenSecurity = viewModel::setScreenSecurity,
+            onSetCacheQuota = viewModel::setCacheQuota,
+            onClearUnpinnedCache = viewModel::clearUnpinnedCache,
+            onResetBtOffsets = viewModel::resetBluetoothOffsets,
+            onSetChartRegion = viewModel::setChartRegion
+        )
+    }
+
+    // Step 4 Overlay: Playlist Transition Editor reusing StudioScreen in Save-to-Playlist mode
+    if (activeTransitionCtx != null) {
+        BackHandler { viewModel.cancelPlaylistTransitionEdit() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            StudioScreen(
+                studioState = studioState,
+                availableTracks = availableStudioTracks,
+                reduceMotion = reduceMotion,
+                bottomReserve = 32.dp,
+                mixRenderStatus = null,
+                mixRenderError = null,
+                onLoadDeck = viewModel::loadStudioDeck,
+                onSelectPreset = viewModel.studioEngine::applyPreset,
+                onSelectBars = viewModel.studioEngine::setTransitionBars,
+                onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
+                onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
+                onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
+                onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
+                onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
+                onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
+                onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
+                onUndo = viewModel.studioEngine::undo,
+                onRedo = viewModel.studioEngine::redo,
+                onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
+                onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
+                onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
+                onResetTransition = viewModel.studioEngine::resetTransition,
+                onTogglePlay = viewModel.studioEngine::togglePlayPause,
+                onExportMix = { _, _, _ -> },
+                playheadStateFlow = viewModel.studioPlayheadState,
+                playlistTransitionContext = activeTransitionCtx,
+                onSavePlaylistTransition = viewModel::saveActivePlaylistTransition,
+                onCancelPlaylistTransition = viewModel::cancelPlaylistTransitionEdit
+            )
+        }
+    }
+
     AnimatedVisibility(
         visible = searchState.detailTitle != null,
         enter = if (reduceMotion) {
             fadeIn(tween(1))
         } else {
             slideInHorizontally(
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 800f),
                 initialOffsetX = { it }
-            ) + fadeIn(tween(240, easing = FastOutSlowInEasing))
+            ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
         },
         exit = if (reduceMotion) {
             fadeOut(tween(1))
@@ -868,9 +1075,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 
 @Composable
 private fun SpofyDrawerContent(
+    profileName: String,
+    profileAvatarAccent: Int,
     darkTheme: Boolean,
     routeLabel: String,
     dspBypass: Boolean,
+    onViewProfile: () -> Unit,
+    onOpenStats: () -> Unit,
     onRecentPlayed: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenLocalLibrary: () -> Unit,
@@ -883,33 +1094,49 @@ private fun SpofyDrawerContent(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(vertical = 8.dp)
+        // Spotify-style grouped profile card (tappable -> View Profile!)
+        Surface(
+            color = colors.surfaceMuted.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onViewProfile)
         ) {
-            ProfileAvatarButton(onClick = {})
-            Column {
-                Text(
-                    text = "Spofy Personal",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                ProfileAvatarButton(
+                    onClick = onViewProfile,
+                    profileName = profileName,
+                    accentIndex = profileAvatarAccent
                 )
-                Text(
-                    text = "Katalog Musik + Lokal • Offline Siap",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profileName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Lihat profil",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+                Icon(Icons.Rounded.ChevronRight, null, tint = colors.textSecondary)
             }
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        DrawerActionRow(Icons.Rounded.History, "Baru Diputar & Top Songs", onRecentPlayed)
+        DrawerActionRow(Icons.AutoMirrored.Rounded.TrendingUp, "Statistik Mendengarkan", onOpenStats)
+        DrawerActionRow(Icons.Rounded.History, "Baru Diputar", onRecentPlayed)
         DrawerActionRow(
             Icons.Rounded.Equalizer,
             if (dspBypass) "Equalizer Bypass · $routeLabel" else "Equalizer Aktif · $routeLabel",
@@ -919,10 +1146,10 @@ private fun SpofyDrawerContent(
         DrawerActionRow(Icons.Rounded.GraphicEq, "Studio Dual-Deck Mixer", onOpenStudio)
         DrawerActionRow(
             if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-            if (darkTheme) "Ganti ke Cool Quartz Light" else "Ganti ke Spotify Obsidian Dark",
+            if (darkTheme) "Ganti ke Mode Terang" else "Ganti ke Mode Gelap OLED",
             onToggleTheme
         )
-        DrawerActionRow(Icons.Rounded.Settings, "Pengaturan & Kuota Cache", onOpenSettings)
+        DrawerActionRow(Icons.Rounded.Settings, "Pengaturan dan Privasi", onOpenSettings)
     }
 }
 
@@ -1041,37 +1268,34 @@ private fun FloatingGlassBottomNavBar(
 ) {
     val colors = LocalSpofyColors.current
     val tabs = SpofyTab.entries
+    val animatedIdxState = animateFloatAsState(
+        targetValue = selectedTab.ordinal.toFloat(),
+        animationSpec = if (reduceMotion) tween(1) else spring(
+            dampingRatio = 0.88f,
+            stiffness = 950f
+        ),
+        label = "NavDropletIndex"
+    )
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
             .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
             .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
-        val segmentWidth = maxWidth / tabs.size
-        val animatedIdx by animateFloatAsState(
-            targetValue = selectedTab.ordinal.toFloat(),
-            animationSpec = if (reduceMotion) tween(1) else spring(
-                dampingRatio = 0.68f,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "NavDropletIndex"
-        )
-        val distanceFromRest = kotlin.math.abs(animatedIdx - selectedTab.ordinal.toFloat()).coerceIn(0f, 1f)
-        val dropletStretchX = if (reduceMotion) 1f else 1f + distanceFromRest * 0.16f
-        val dropletSquashY = if (reduceMotion) 1f else 1f - distanceFromRest * 0.06f
-
         SoftLiquidDroplet(
             accentStart = colors.accentTint,
             accentEnd = colors.accentPrimary,
             modifier = Modifier
-                .width(segmentWidth)
+                .fillMaxWidth(1f / tabs.size.toFloat())
                 .fillMaxHeight()
                 .graphicsLayer {
-                    translationX = size.width * animatedIdx
-                    scaleX = dropletStretchX
-                    scaleY = dropletSquashY
+                    val idxVal = animatedIdxState.value
+                    val dist = kotlin.math.abs(idxVal - selectedTab.ordinal.toFloat()).coerceIn(0f, 1f)
+                    translationX = size.width * idxVal
+                    scaleX = if (reduceMotion) 1f else 1f + dist * 0.12f
+                    scaleY = if (reduceMotion) 1f else 1f - dist * 0.05f
                     transformOrigin = TransformOrigin.Center
                 }
         )
@@ -1082,16 +1306,7 @@ private fun FloatingGlassBottomNavBar(
         ) {
             tabs.forEach { tab ->
                 val isSelected = tab == selectedTab
-                val iconTint by animateColorAsState(
-                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
-                    animationSpec = if (reduceMotion) tween(1) else tween(200),
-                    label = "NavIconTint"
-                )
-                val labelColor by animateColorAsState(
-                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
-                    animationSpec = if (reduceMotion) tween(1) else tween(200),
-                    label = "NavLabelColor"
-                )
+                val fgColor = if (isSelected) colors.textPrimary else colors.textSecondary
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -1099,7 +1314,7 @@ private fun FloatingGlassBottomNavBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .tactileClickable(reduceMotion = reduceMotion) { onSelectTab(tab) }
+                        .clickable { onSelectTab(tab) }
                         .semantics {
                             role = Role.Tab
                             selected = isSelected
@@ -1108,7 +1323,7 @@ private fun FloatingGlassBottomNavBar(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.navLabel,
-                        tint = iconTint,
+                        tint = fgColor,
                         modifier = Modifier
                             .size(21.dp)
                             .liquidTabSelectionMotion(selected = isSelected, reduceMotion = reduceMotion)
@@ -1118,7 +1333,7 @@ private fun FloatingGlassBottomNavBar(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         ),
-                        color = labelColor,
+                        color = fgColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1136,6 +1351,7 @@ private fun FloatingMiniPlayerDock(
     lyricsState: LyricsUiState,
     bluetoothOffsetMs: Int,
     reduceMotion: Boolean,
+    tickersActive: Boolean = true,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -1205,18 +1421,28 @@ private fun FloatingMiniPlayerDock(
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                        modifier = if (tickersActive) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                     )
-                    MiniPlayerLyricStrip(
-                        artist = track.artist,
-                        isBuffering = isBuffering,
-                        isError = isError,
-                        isPlaying = isPlaying,
-                        positionMsFlow = positionMsFlow,
-                        lyricsState = lyricsState,
-                        bluetoothOffsetMs = bluetoothOffsetMs,
-                        reduceMotion = reduceMotion
-                    )
+                    if (tickersActive) {
+                        MiniPlayerLyricStrip(
+                            artist = track.artist,
+                            isBuffering = isBuffering,
+                            isError = isError,
+                            isPlaying = isPlaying,
+                            positionMsFlow = positionMsFlow,
+                            lyricsState = lyricsState,
+                            bluetoothOffsetMs = bluetoothOffsetMs,
+                            reduceMotion = reduceMotion
+                        )
+                    } else {
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
@@ -1292,12 +1518,14 @@ private fun FloatingMiniPlayerDock(
                 }
             }
 
-            MiniPlayerProgressBar(
-                positionMsFlow = positionMsFlow,
-                durationMs = duration,
-                color = colors.accentTint,
-                trackColor = colors.surfaceMuted
-            )
+            if (tickersActive) {
+                MiniPlayerProgressBar(
+                    positionMsFlow = positionMsFlow,
+                    durationMs = duration,
+                    color = colors.accentTint,
+                    trackColor = colors.surfaceMuted
+                )
+            }
         }
     }
 }

@@ -171,7 +171,7 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
 
         is PlaybackEvent.ProgressTick -> {
             if (model.state == PlaybackLifecycleState.PLAYING) {
-                val nextDuration = maxOf(model.durationMs, event.durationMs)
+                val nextDuration = if (event.durationMs > 0L) event.durationMs else model.durationMs
                 val clampedPos = if (nextDuration > 0L) {
                     event.positionMs.coerceIn(0L, nextDuration)
                 } else {

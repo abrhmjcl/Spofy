@@ -64,6 +64,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextRange
@@ -95,6 +97,7 @@ import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.data.remote.ArtistSummary
 import com.spofy.app.data.remote.SearchFilterMode
+import com.spofy.app.ui.CategoryHubUiState
 import com.spofy.app.ui.RecentSearchEntry
 import com.spofy.app.ui.SearchUiState
 import com.spofy.app.ui.components.EmptyStateCard
@@ -103,7 +106,10 @@ import com.spofy.app.ui.components.LiquidAnimatedPillButton
 import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.LoadingSkeletonList
 import com.spofy.app.ui.components.MiniEqualizerBars
+import com.spofy.app.ui.components.ProfileAvatarButton
+import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.TrackRowItem
+import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.tactileClickable
 
@@ -129,6 +135,13 @@ fun SearchScreen(
     activeTrackId: String?,
     reduceMotion: Boolean,
     bottomReserve: Dp,
+    profileName: String = "Spofy",
+    profileAvatarAccent: Int = 0,
+    categoryHubState: CategoryHubUiState? = null,
+    onOpenDrawer: () -> Unit = {},
+    onOpenCategoryHub: (title: String, query: String, accentHex: Long) -> Unit = { _, q, _ -> },
+    onCloseCategoryHub: () -> Unit = {},
+    onClearAllRecents: () -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSelectFilter: (SearchFilterMode) -> Unit,
     onToggleLosslessLocal: () -> Unit,
@@ -144,20 +157,28 @@ fun SearchScreen(
 ) {
     val colors = LocalSpofyColors.current
 
-    val browseCategories = listOf(
-        BrowseCategorySpec("Musik Indonesia", "Pop Indonesia Terbaru", SpofyBrandAccents.TileMagenta, Icons.Rounded.MusicNote),
-        BrowseCategorySpec("Charts & Viral", "Top Hits Indonesia", SpofyBrandAccents.TileTeal, Icons.Rounded.GraphicEq),
-        BrowseCategorySpec("K-Pop & Pop Asia", "K-Pop Hits", SpofyBrandAccents.TileIndigo, Icons.Rounded.Album),
-        BrowseCategorySpec("Indie & R&B", "Tulus Hindia Pamungkas", SpofyBrandAccents.TilePurple, Icons.Rounded.Headphones),
-        BrowseCategorySpec("Global Pop", "Billboard Top Hits", SpofyBrandAccents.TileSlateBlue, Icons.Rounded.MusicNote),
-        BrowseCategorySpec("Akustik & Santai", "Acoustic Chill Songs", SpofyBrandAccents.TileCharcoal, Icons.Rounded.Album)
-    )
+    val browseCategories = remember {
+        listOf(
+            BrowseCategorySpec("Musik Indonesia", "Pop Indonesia Terbaru", SpofyBrandAccents.TileMagenta, Icons.Rounded.MusicNote),
+            BrowseCategorySpec("Charts & Viral", "Top Hits Indonesia", SpofyBrandAccents.TileTeal, Icons.Rounded.GraphicEq),
+            BrowseCategorySpec("K-Pop & Asia", "K-Pop Hits", SpofyBrandAccents.TileIndigo, Icons.Rounded.Album),
+            BrowseCategorySpec("Indie & R&B", "Tulus Hindia Pamungkas", SpofyBrandAccents.TilePurple, Icons.Rounded.Headphones),
+            BrowseCategorySpec("Global Pop", "Billboard Top Hits", SpofyBrandAccents.TileSlateBlue, Icons.Rounded.MusicNote),
+            BrowseCategorySpec("Akustik & Santai", "Acoustic Chill Songs", SpofyBrandAccents.TileCharcoal, Icons.Rounded.Album),
+            BrowseCategorySpec("Workout & Gym", "Phonk Gym Workout Mix", Color(0xFF9E2B25), Icons.Rounded.GraphicEq),
+            BrowseCategorySpec("Electronic & DJ", "EDM Dance Mix 2025", Color(0xFF14728A), Icons.Rounded.Headphones),
+            BrowseCategorySpec("Hip-Hop", "Hip Hop Hits", Color(0xFFBC5900), Icons.Rounded.MusicNote),
+            BrowseCategorySpec("Klasik & Piano", "Classical Piano Focus", Color(0xFF3E4C59), Icons.Rounded.Album)
+        )
+    }
 
-    val vibeCards = listOf(
-        VibeCardSpec("#nostalgia", "Pop 2000an & 2010an", "Lagu Indonesia 2000an", listOf(Color(0xFF4A3728), Color(0xFF1A1512))),
-        VibeCardSpec("#jpop-klasik", "City Pop & Anime Hits", "Japanese City Pop Classics", listOf(Color(0xFF1D4D6B), Color(0xFF0E1D2B))),
-        VibeCardSpec("#fokus-kerja", "Instrumental & Lo-Fi", "Lofi Chill Study Beats", listOf(Color(0xFF285038), Color(0xFF112118)))
-    )
+    val vibeCards = remember {
+        listOf(
+            VibeCardSpec("#nostalgia", "Pop 2000an & 2010an", "Lagu Indonesia 2000an", listOf(Color(0xFF4A3728), Color(0xFF1A1512))),
+            VibeCardSpec("#jpop-klasik", "City Pop & Anime Hits", "Japanese City Pop Classics", listOf(Color(0xFF1D4D6B), Color(0xFF0E1D2B))),
+            VibeCardSpec("#fokus-kerja", "Instrumental & Lo-Fi", "Lofi Chill Study Beats", listOf(Color(0xFF285038), Color(0xFF112118)))
+        )
+    }
 
     // Local TextFieldValue decoupled from debounced flow so Android IME composing never drops or scrambles letters
     var fieldValue by remember {
@@ -181,10 +202,13 @@ fun SearchScreen(
 
     val activeQuery = fieldValue.text
 
-    BackHandler(enabled = state.detailTitle != null) {
+    BackHandler(enabled = categoryHubState != null) {
+        onCloseCategoryHub()
+    }
+    BackHandler(enabled = categoryHubState == null && state.detailTitle != null) {
         onCloseDetail()
     }
-    BackHandler(enabled = state.detailTitle == null && (isSearchFocused || activeQuery.isNotBlank())) {
+    BackHandler(enabled = categoryHubState == null && state.detailTitle == null && (isSearchFocused || activeQuery.isNotBlank())) {
         if (activeQuery.isNotBlank()) {
             lastSentQuery = ""
             fieldValue = TextFieldValue("")
@@ -193,13 +217,49 @@ fun SearchScreen(
         isSearchFocused = false
     }
 
+    if (categoryHubState != null) {
+        CategoryHubOverlay(
+            hub = categoryHubState,
+            activeTrackId = activeTrackId,
+            reduceMotion = reduceMotion,
+            bottomReserve = bottomReserve,
+            onBack = onCloseCategoryHub,
+            onOpenAlbum = { album ->
+                onCloseCategoryHub()
+                onOpenAlbum(album)
+            },
+            onPlayTrack = onPlayTrack,
+            onOpenTrackActions = onOpenTrackActions,
+            onArtistClick = onOpenArtistByName
+        )
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
     ) {
-        // Dedicated Spotify-style Search Bar: white pill in Browse, dark ←|input|✕ in Focus view
+        // Spotify-style header (STRICTLY NO CAMERA ICON) + pinned white search pill
         if (!isSearchFocused && activeQuery.isBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ProfileAvatarButton(
+                    onClick = onOpenDrawer,
+                    profileName = profileName,
+                    accentIndex = profileAvatarAccent
+                )
+                Text(
+                    text = "Cari",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.textPrimary
+                )
+            }
             Surface(
                 color = Color.White,
                 shape = RoundedCornerShape(10.dp),
@@ -326,13 +386,24 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (isSearchFocused && activeQuery.isBlank()) {
-                item(key = "recent-header") {
-                    Text(
-                        text = "Baru Diputar",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
+                item(key = "recent-header", contentType = "header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Baru Diputar",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        if (recentSearches.isNotEmpty()) {
+                            TextButton(onClick = onClearAllRecents) {
+                                Text("Hapus semua", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
                 if (recentSearches.isEmpty()) {
                     item(key = "recent-empty") {
@@ -367,14 +438,13 @@ fun SearchScreen(
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(22.dp)
                                 )
-                                if (!entry.artworkUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = entry.artworkUri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
+                                SpofyArtworkImage(
+                                    uri = entry.artworkUri,
+                                    contentDescription = null,
+                                    sizeDp = 50.dp,
+                                    crossfade = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
@@ -443,7 +513,7 @@ fun SearchScreen(
                                 BrowseCategoryTile(
                                     spec = cat,
                                     reduceMotion = reduceMotion,
-                                    onClick = { onQueryChange(cat.query) },
+                                    onClick = { onOpenCategoryHub(cat.title, cat.query, cat.bgColor.toArgb().toLong() and 0xFFFFFFFFL) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -463,7 +533,7 @@ fun SearchScreen(
 
             item(key = "vibes-carousel") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(vibeCards.size) { idx ->
+                    items(vibeCards.size, key = { idx -> vibeCards[idx].tag }) { idx ->
                         val card = vibeCards[idx]
                         Box(
                             modifier = Modifier
@@ -471,7 +541,7 @@ fun SearchScreen(
                                 .height(220.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Brush.verticalGradient(card.gradientColors))
-                                .tactileClickable(reduceMotion) { onQueryChange(card.query) }
+                                .clickable { onOpenCategoryHub(card.tag, card.query, card.gradientColors.first().toArgb().toLong() and 0xFFFFFFFFL) }
                                 .padding(12.dp)
                         ) {
                             Text(
@@ -533,104 +603,83 @@ fun SearchScreen(
             }
 
             if (state.localResults.isNotEmpty()) {
-                item(key = "local-header") {
+                item(key = "local-header", contentType = "header") {
                     Text(
                         text = "Tersimpan / Lokal (${state.localResults.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
                 }
-                item(key = "local-container") {
-                    Surface(
-                        color = colors.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            state.localResults.forEach { track ->
-                                TrackRowItem(
-                                    track = track,
-                                    isActive = track.id == activeTrackId,
-                                    reduceMotion = reduceMotion,
-                                    onPlay = { onPlayTrack(track, state.localResults) },
-                                    onMore = { onOpenTrackActions(track) },
-                                    onArtistClick = onOpenArtistByName
-                                )
-                            }
-                        }
-                    }
+                itemsIndexed(
+                    items = state.localResults,
+                    key = { _, tr -> "sloc_${tr.id}" },
+                    contentType = { _, _ -> "track_row" }
+                ) { _, track ->
+                    TrackRowItem(
+                        track = track,
+                        isActive = track.id == activeTrackId,
+                        reduceMotion = reduceMotion,
+                        onPlay = { onPlayTrack(track, state.localResults) },
+                        onMore = { onOpenTrackActions(track) },
+                        onArtistClick = onOpenArtistByName
+                    )
                 }
             }
 
             if (state.isLoading && state.onlineTracks.isEmpty() && state.artists.isEmpty() && state.albums.isEmpty()) {
-                item(key = "search-loading") {
+                item(key = "search-loading", contentType = "skeleton") {
                     LoadingSkeletonList(count = 5)
                 }
             } else {
                 when (state.filterMode) {
                     SearchFilterMode.ALBUMS -> {
                         if (state.albums.isEmpty() && state.localResults.isEmpty()) {
-                            item(key = "albums-empty") {
+                            item(key = "albums-empty", contentType = "empty") {
                                 EmptyStateCard(
                                     title = "Album tidak ditemukan",
                                     message = "Tidak ada album yang cocok untuk \"${state.query}\"."
                                 )
                             }
-                        } else if (state.albums.isNotEmpty()) {
-                            item(key = "albums-container") {
-                                Surface(
-                                    color = colors.surface,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                        } else {
+                            itemsIndexed(
+                                items = state.albums,
+                                key = { _, album -> "salb_${album.id}" },
+                                contentType = { _, _ -> "album_row" }
+                            ) { _, album ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onOpenAlbum(album) }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column {
-                                        state.albums.forEachIndexed { idx, album ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .tactileClickable(reduceMotion) { onOpenAlbum(album) }
-                                                    .padding(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(52.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(colors.surfaceMuted),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(Icons.Rounded.Album, null, tint = colors.textSecondary)
-                                                    if (!album.artworkUri.isNullOrBlank()) {
-                                                        AsyncImage(
-                                                            model = album.artworkUri,
-                                                            contentDescription = null,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.size(52.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = album.title,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = colors.textPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = album.artist,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.textSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                            if (idx < state.albums.lastIndex) {
-                                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                                            }
-                                        }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Album, null, tint = colors.textSecondary)
+                                        SpofyArtworkImage(album.artworkUri, null, Modifier.size(52.dp), 52.dp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = album.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = album.artist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -639,65 +688,50 @@ fun SearchScreen(
 
                     SearchFilterMode.ARTISTS -> {
                         if (state.artists.isEmpty() && state.localResults.isEmpty()) {
-                            item(key = "artists-empty") {
+                            item(key = "artists-empty", contentType = "empty") {
                                 EmptyStateCard(
                                     title = "Artis tidak ditemukan",
                                     message = "Tidak ada artis yang cocok untuk \"${state.query}\"."
                                 )
                             }
-                        } else if (state.artists.isNotEmpty()) {
-                            item(key = "artists-container") {
-                                Surface(
-                                    color = colors.surface,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                        } else {
+                            itemsIndexed(
+                                items = state.artists,
+                                key = { _, artist -> "sart_${artist.id}" },
+                                contentType = { _, _ -> "artist_row" }
+                            ) { _, artist ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onOpenArtist(artist) }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column {
-                                        state.artists.forEachIndexed { idx, artist ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .tactileClickable(reduceMotion) { onOpenArtist(artist) }
-                                                    .padding(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(52.dp)
-                                                        .clip(CircleShape)
-                                                        .background(colors.surfaceMuted),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(Icons.Rounded.Person, null, tint = colors.textSecondary)
-                                                    if (!artist.artworkUri.isNullOrBlank()) {
-                                                        AsyncImage(
-                                                            model = artist.artworkUri,
-                                                            contentDescription = null,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.size(52.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = artist.name,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = colors.textPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "Tap untuk lihat lagu artis",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.textSecondary
-                                                    )
-                                                }
-                                            }
-                                            if (idx < state.artists.lastIndex) {
-                                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                                            }
-                                        }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Person, null, tint = colors.textSecondary)
+                                        SpofyArtworkImage(artist.artworkUri, null, Modifier.size(52.dp), 52.dp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = artist.name,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Tap untuk lihat lagu artis",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
                                     }
                                 }
                             }
@@ -824,32 +858,27 @@ fun SearchScreen(
                                 )
                             }
                         } else if (state.onlineTracks.isNotEmpty()) {
-                            item(key = "online-header") {
+                            item(key = "online-header", contentType = "header") {
                                 Text(
                                     text = "Lagu (${state.onlineTracks.size})",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = colors.textPrimary
                                 )
                             }
-                            item(key = "online-container") {
-                                Surface(
-                                    color = colors.surface,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column {
-                                        state.onlineTracks.distinctBy { it.id }.forEach { track ->
-                                            TrackRowItem(
-                                                track = track,
-                                                isActive = track.id == activeTrackId,
-                                                reduceMotion = reduceMotion,
-                                                onPlay = { onPlayTrack(track, state.onlineTracks) },
-                                                onMore = { onOpenTrackActions(track) },
-                                                onArtistClick = onOpenArtistByName
-                                            )
-                                        }
-                                    }
-                                }
+                            val uniqueOnline = state.onlineTracks.distinctBy { it.id }
+                            itemsIndexed(
+                                items = uniqueOnline,
+                                key = { _, tr -> "sonl_${tr.id}" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { _, track ->
+                                TrackRowItem(
+                                    track = track,
+                                    isActive = track.id == activeTrackId,
+                                    reduceMotion = reduceMotion,
+                                    onPlay = { onPlayTrack(track, uniqueOnline) },
+                                    onMore = { onOpenTrackActions(track) },
+                                    onArtistClick = onOpenArtistByName
+                                )
                             }
                         }
                     }
@@ -1445,87 +1474,299 @@ fun SearchDetailModalSheet(
                 }
             }
         } else {
-            Column(
+            val uniqueDetailTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
+            val totalDurMs = remember(uniqueDetailTracks) { uniqueDetailTracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                contentPadding = PaddingValues(bottom = 110.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+                item(key = "alb_hero", contentType = "hero") {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
-                            .tactileClickable(reduceMotion = reduceMotion, onClick = onCloseDetail),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Kembali",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = detailTitle,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!state.detailSubtitle.isNullOrBlank()) {
-                            Text(
-                                text = state.detailSubtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textSecondary
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        colors.accentPrimary.copy(alpha = 0.25f),
+                                        colors.surfaceMuted.copy(alpha = 0.55f),
+                                        colors.background
+                                    )
+                                )
                             )
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
+                                    .clickable(onClick = onCloseDetail),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Kembali",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(116.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.surfaceMuted),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(42.dp))
+                                    SpofyArtworkImage(state.detailArtworkUri, detailTitle, Modifier.fillMaxSize(), 116.dp, crossfade = true)
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = detailTitle,
+                                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!state.detailSubtitle.isNullOrBlank()) {
+                                        Text(
+                                            text = state.detailSubtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (uniqueDetailTracks.isNotEmpty()) {
+                                        Text(
+                                            text = "${uniqueDetailTracks.size} lagu • ${formatDurationClock(totalDurMs)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                            if (uniqueDetailTracks.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val shuffled = uniqueDetailTracks.shuffled()
+                                            onPlayTrack(shuffled.first(), shuffled)
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Shuffle, "Acak", tint = colors.textPrimary)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accentPrimary)
+                                            .clickable { onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, "Putar", tint = colors.onAccent, modifier = Modifier.size(30.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (state.detailLoading) {
-                        LoadingSkeletonList(count = 5)
-                    } else if (state.detailTracks.isEmpty()) {
+                if (state.detailLoading) {
+                    item(key = "alb_loading") { LoadingSkeletonList(count = 5) }
+                } else if (uniqueDetailTracks.isEmpty()) {
+                    item(key = "alb_empty") {
                         EmptyStateCard(
                             title = "Tidak ada daftar lagu",
                             message = "Daftar lagu belum tersedia dari sumber ini."
                         )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 28.dp)
-                        ) {
-                            val uniqueDetailTracks = state.detailTracks.distinctBy { it.id }
-                            itemsIndexed(uniqueDetailTracks, key = { idx, track -> "det_${idx}_${track.id}" }) { _, track ->
-                                TrackRowItem(
-                                    track = track,
-                                    isActive = track.id == activeTrackId,
-                                    reduceMotion = reduceMotion,
-                                    onPlay = {
-                                        onPlayTrack(track, uniqueDetailTracks)
-                                        onCloseDetail()
-                                    },
-                                    onMore = { onOpenTrackActions(track) }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = uniqueDetailTracks,
+                        key = { _, track -> "det_${track.id}" },
+                        contentType = { _, _ -> "track_row" }
+                    ) { _, track ->
+                        TrackRowItem(
+                            track = track,
+                            isActive = track.id == activeTrackId,
+                            reduceMotion = reduceMotion,
+                            onPlay = {
+                                onPlayTrack(track, uniqueDetailTracks)
+                                onCloseDetail()
+                            },
+                            onMore = { onOpenTrackActions(track) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryHubOverlay(
+    hub: CategoryHubUiState,
+    activeTrackId: String?,
+    reduceMotion: Boolean,
+    bottomReserve: Dp,
+    onBack: () -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onOpenTrackActions: (TrackEntity) -> Unit,
+    onArtistClick: (String) -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val accent = remember(hub.accentHex) { Color(hub.accentHex.toInt()) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+        contentPadding = PaddingValues(bottom = bottomReserve)
+    ) {
+        item(key = "hub_hero", contentType = "hero") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accent,
+                                accent.copy(alpha = 0.55f),
+                                colors.background
+                            )
+                        )
+                    )
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.align(Alignment.TopStart)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = hub.title,
+                    style = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 6.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        if (hub.isLoading) {
+            item(key = "hub_loading") {
+                Box(modifier = Modifier.padding(16.dp)) {
+                    LoadingSkeletonList(count = 5)
+                }
+            }
+        } else if (hub.errorMessage != null && hub.tracks.isEmpty()) {
+            item(key = "hub_err") {
+                Box(modifier = Modifier.padding(16.dp)) {
+                    EmptyStateCard(title = hub.title, message = hub.errorMessage)
+                }
+            }
+        } else {
+            if (hub.playlists.isNotEmpty()) {
+                item(key = "hub_alb_hdr", contentType = "header") {
+                    Text(
+                        text = "Rilis & Album Pilihan",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+                item(key = "hub_alb_row", contentType = "carousel") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(hub.playlists, key = { _, a -> "halb_${a.id}" }) { _, alb ->
+                            Column(
+                                modifier = Modifier
+                                    .width(138.dp)
+                                    .clickable { onOpenAlbum(alb) },
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(138.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surfaceMuted),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(32.dp))
+                                    SpofyArtworkImage(alb.artworkUri, alb.title, Modifier.fillMaxSize(), 138.dp)
+                                }
+                                Text(
+                                    text = alb.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = alb.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
+                }
+            }
+
+            if (hub.tracks.isNotEmpty()) {
+                item(key = "hub_tr_hdr", contentType = "header") {
+                    Text(
+                        text = "Lagu Terpopuler",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 6.dp)
+                    )
+                }
+                val uniqueTracks = hub.tracks.distinctBy { it.id }
+                itemsIndexed(
+                    items = uniqueTracks,
+                    key = { _, t -> "htr_${t.id}" },
+                    contentType = { _, _ -> "track_row" }
+                ) { _, track ->
+                    TrackRowItem(
+                        track = track,
+                        isActive = track.id == activeTrackId,
+                        reduceMotion = reduceMotion,
+                        onPlay = { onPlayTrack(track, uniqueTracks) },
+                        onMore = { onOpenTrackActions(track) },
+                        onArtistClick = onArtistClick
+                    )
                 }
             }
         }
