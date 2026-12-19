@@ -93,19 +93,26 @@ class MixRenderWorker(
             }
         }
         val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return sourceFile.toURI().toString()
+            ?: error("Tidak dapat membuat berkas output di MediaStore Music/Spofy.")
 
-        resolver.openOutputStream(uri)?.use { out ->
-            sourceFile.inputStream().use { input ->
-                input.copyTo(out)
+        try {
+            val out = resolver.openOutputStream(uri)
+                ?: error("Stream output MediaStore tidak tersedia.")
+            out.use { stream ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(stream)
+                }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            return uri.toString()
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }
-        return uri.toString()
     }
 
     companion object {

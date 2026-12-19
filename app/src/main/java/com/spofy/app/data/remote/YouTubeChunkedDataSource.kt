@@ -10,6 +10,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import com.spofy.app.core.security.SecurityGuard
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.EOFException
@@ -32,8 +33,9 @@ import kotlin.math.min
  *   so ExoPlayer's pause/resume, load-control re-opens, and random seeks never trigger forward-jump 403s.
  */
 object YouTubeChunkedDownloader {
-    const val CHUNK_SIZE_BYTES = 262_144L // 256 KiB
+    const val CHUNK_SIZE_BYTES = 262_144L // 256 KiB startup chunk
     val ADAPTIVE_CHUNK_SIZES = longArrayOf(262_144L, 131_072L, 65_536L)
+    private val STEADY_CHUNK_SIZES = longArrayOf(524_288L, 262_144L, 131_072L)
 
     fun isGoogleVideoUri(uriString: String): Boolean {
         val host = runCatching { Uri.parse(uriString).host?.lowercase() }.getOrNull().orEmpty()
@@ -57,45 +59,72 @@ object YouTubeChunkedDownloader {
         offset: Long,
         totalBytesKnown: Long?
     ): Pair<ByteArray, Long?> {
+        val sizesToTry = if (offset == 0L) ADAPTIVE_CHUNK_SIZES else STEADY_CHUNK_SIZES
+        var lastError: IOException? = null
         var lastCode = 0
-        for (chunkSize in ADAPTIVE_CHUNK_SIZES) {
+
+        for (chunkSize in sizesToTry) {
             val endInclusive = if (totalBytesKnown != null) {
                 min(offset + chunkSize - 1L, totalBytesKnown - 1L)
             } else {
                 offset + chunkSize - 1L
             }
-            val req = Request.Builder()
-                .url(url)
-                .header("Range", "bytes=$offset-$endInclusive")
-                .build()
+            for (attempt in 0 until 3) {
+                var trySmallerChunk = false
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Range", "bytes=$offset-$endInclusive")
+                        .header("Connection", "keep-alive")
+                        .build()
 
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful || resp.code == 206) {
-                    val learnedTotal = totalBytesKnown ?: parseContentRangeTotal(resp.header("Content-Range"))
-                    val bytes = resp.body?.bytes() ?: ByteArray(0)
-                    Log.i(
-                        "SpofyStream",
-                        "OK off=$offset req=$chunkSize got=${bytes.size} code=${resp.code} proto=${resp.protocol} total=$learnedTotal"
-                    )
-                    return bytes to learnedTotal
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful || resp.code == 206) {
+                            val learnedTotal = totalBytesKnown ?: parseContentRangeTotal(resp.header("Content-Range"))
+                            val bytes = resp.body?.bytes() ?: ByteArray(0)
+                            Log.i(
+                                "SpofyStream",
+                                "OK off=$offset req=$chunkSize got=${bytes.size} code=${resp.code} proto=${resp.protocol} total=$learnedTotal"
+                            )
+                            return bytes to learnedTotal
+                        }
+                        lastCode = resp.code
+                        Log.w("SpofyStream", "FAIL off=$offset req=$chunkSize code=${resp.code} proto=${resp.protocol} try=$attempt")
+                        if (resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                            trySmallerChunk = true
+                        } else {
+                            lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                        }
+                    }
+                } catch (io: IOException) {
+                    lastError = io
+                    Log.w("SpofyStream", "IO glitch off=$offset req=$chunkSize try=$attempt: ${io.message}")
                 }
-                lastCode = resp.code
-                Log.w("SpofyStream", "FAIL off=$offset req=$chunkSize code=${resp.code} proto=${resp.protocol}")
-                if (resp.code != 403) {
-                    throw IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                if (trySmallerChunk) break
+                if (attempt < 2) {
+                    runCatching { Thread.sleep(160L * (attempt + 1)) }
                 }
             }
         }
-        throw IOException("GoogleVideo chunk HTTP $lastCode at $offset")
+        throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
     }
 
     fun tryCopyCachedBuffer(url: String, outFile: File): Boolean {
         return RollingStreamManager.tryCopyCompletedBuffer(url, outFile)
     }
 
+    fun prewarmStream(context: Context, okHttpClient: OkHttpClient, url: String) {
+        if (SecurityGuard.isSafeRemoteHttpsUrl(url) && isGoogleVideoUri(url)) {
+            runCatching { RollingStreamManager.acquire(context, url, okHttpClient) }
+        }
+    }
+
     fun downloadToFile(okHttpClient: OkHttpClient, url: String, outFile: File) {
+        if (!SecurityGuard.isSafeRemoteHttpsUrl(url)) {
+            throw IOException("Blocked untrusted download URI")
+        }
         val knownTotal = parseClenParam(url)
-        val isGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+        val isGoogleVideo = isGoogleVideoUri(url)
 
         if (!isGoogleVideo) {
             val req = Request.Builder().url(url).build()
@@ -246,7 +275,7 @@ private class RollingStreamSession(
                 if (downloadedBytes > targetOffset) return
                 if (completed) return
                 if (err != null) throw err
-                lock.wait(250L)
+                lock.wait(120L)
             }
         }
     }
@@ -294,16 +323,11 @@ private object RollingStreamManager {
 
         synchronized(lruOrder) {
             val existing = sessions[key]
-            if (existing != null && !existing.cancelled && existing.file.exists()) {
-                val activeFailure = existing.failure
-                val recentlyFailed = activeFailure != null &&
-                    (System.currentTimeMillis() - existing.failedAtMs) < 15_000L
-                if (activeFailure == null || recentlyFailed) {
-                    lruOrder.remove(key)
-                    lruOrder.addLast(key)
-                    if (activeFailure == null) existing.ensureStarted()
-                    return existing
-                }
+            if (existing != null && !existing.cancelled && existing.file.exists() && existing.failure == null) {
+                lruOrder.remove(key)
+                lruOrder.addLast(key)
+                existing.ensureStarted()
+                return existing
             }
             existing?.cancelAndDelete()
 
@@ -364,9 +388,13 @@ private class YouTubeChunkedDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
+        val rawUri = uri.toString()
         val host = uri.host?.lowercase().orEmpty()
-        val isRemoteGoogleVideo = (uri.scheme == "https" || uri.scheme == "http") &&
-            host.endsWith("googlevideo.com")
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if ((scheme == "http" || scheme == "https") && !SecurityGuard.isSafeRemoteHttpsUrl(rawUri)) {
+            throw IOException("Blocked untrusted remote stream URI")
+        }
+        val isRemoteGoogleVideo = scheme == "https" && host.endsWith("googlevideo.com")
 
         if (!isRemoteGoogleVideo) {
             activeDelegate = delegate

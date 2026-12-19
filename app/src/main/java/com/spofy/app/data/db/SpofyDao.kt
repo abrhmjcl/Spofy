@@ -8,6 +8,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 data class PersonalTopRow(
@@ -38,7 +39,7 @@ data class OfflineAssetRow(
 
 @Dao
 interface SpofyDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
@@ -100,7 +101,7 @@ interface SpofyDao {
     )
     fun observePersonalTopSongs(sinceMs: Long): Flow<List<PersonalTopRow>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertPlaylist(playlist: PlaylistEntity)
 
     @Query("SELECT * FROM playlists ORDER BY updated_at_ms DESC")
@@ -143,13 +144,13 @@ interface SpofyDao {
         }
     }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertLyric(doc: LyricDocumentEntity)
 
     @Query("SELECT * FROM lyric_documents WHERE track_id = :trackId LIMIT 1")
     suspend fun getLyric(trackId: String): LyricDocumentEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertOfflineAsset(asset: OfflineAssetEntity)
 
     @Query("SELECT * FROM offline_assets WHERE track_id = :trackId LIMIT 1")
@@ -179,7 +180,7 @@ interface SpofyDao {
     @Query("DELETE FROM offline_assets WHERE is_pinned = 0")
     suspend fun deleteUnpinnedOfflineAssets()
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMixProject(project: MixProjectEntity)
 
     @Query("SELECT * FROM mix_projects WHERE id = :id LIMIT 1")
@@ -188,7 +189,7 @@ interface SpofyDao {
     @Query("SELECT * FROM mix_projects ORDER BY updated_at_ms DESC")
     fun observeMixProjects(): Flow<List<MixProjectEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertBluetoothOffset(offset: BluetoothOffsetEntity)
 
     @Query("SELECT * FROM bt_device_offsets WHERE device_key = :deviceKey LIMIT 1")

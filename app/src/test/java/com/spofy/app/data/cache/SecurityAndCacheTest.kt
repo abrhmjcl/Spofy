@@ -1,6 +1,7 @@
 package com.spofy.app.data.cache
 
 import com.spofy.app.audio.network.ChunkedRangeDataSource
+import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.escapeSqlLike
 import com.spofy.app.ui.lyrics.LrcParser
@@ -77,8 +78,19 @@ class SecurityAndCacheTest {
             val target = java.io.File(bucket, hexPath.substring(2))
             assertEquals(hexPath.substring(0, 2), target.parentFile?.name)
             assertEquals(62, target.name.length)
+            assertTrue(SecurityGuard.isWithinDirectory(tmpDir, target))
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `security guard enforces https allowlist and blocks SSRF targets`() {
+        assertTrue(SecurityGuard.isSafeRemoteHttpsUrl("https://rr2---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=1900000000"))
+        assertTrue(SecurityGuard.isSafeRemoteHttpsUrl("https://lrclib.net/api/get?track_name=Test"))
+        assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("http://rr2---sn-4g5e6nsz.googlevideo.com/videoplayback"))
+        assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://127.0.0.1/admin"))
+        assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://169.254.169.254/latest/meta-data/"))
+        assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://evil-untrusted-domain.example/audio.mp3"))
     }
 }

@@ -126,6 +126,22 @@ class YouTubeMusicClient(
         }.getOrDefault(emptyList()).take(50)
     }
 
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        region: String = "ID"
+    ): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+        ensureInitialized(region)
+        runCatching {
+            ServiceList.YouTube.suggestionExtractor
+                .suggestionList(trimmed)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(5)
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun search(
         query: String,
         filter: SearchFilterMode,
@@ -172,6 +188,28 @@ class YouTubeMusicClient(
                     )
                 }
                 is ChannelInfoItem -> {
+                    artists.add(
+                        ArtistSummary(
+                            id = item.url,
+                            name = item.name.orEmpty(),
+                            url = item.url,
+                            artworkUri = upgradeArtworkUrl(item.thumbnails.lastOrNull()?.url),
+                            subscriberCount = item.subscriberCount
+                        )
+                    )
+                }
+            }
+        }
+        // In SONGS mode, also include top matching verified Artist profile for Spotify-like search layout
+        if (filter == SearchFilterMode.SONGS && artists.isEmpty()) {
+            runCatching {
+                val aQh = ServiceList.YouTube.searchQHFactory.fromQuery(
+                    trimmed,
+                    listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS),
+                    ""
+                )
+                val aInfo = SearchInfo.getInfo(ServiceList.YouTube, aQh)
+                aInfo.relatedItems.filterIsInstance<ChannelInfoItem>().take(2).forEach { item ->
                     artists.add(
                         ArtistSummary(
                             id = item.url,

@@ -46,12 +46,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spofy.app.audio.service.OutputRouteInfo
+import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.ui.SignalPathUiState
 import com.spofy.app.ui.components.formatBytesHuman
+import com.spofy.app.ui.components.tactileClickable
 import kotlin.math.roundToInt
 
 @Composable
@@ -262,6 +264,7 @@ fun DiagnosticsAndEqSheetContent(
 fun SettingsSheetContent(
     prefs: UserPreferences,
     onDarkThemeToggle: (Boolean) -> Unit,
+    onScreenSecurityToggle: (Boolean) -> Unit = {},
     onCacheQuotaSelect: (Long) -> Unit,
     onResetBluetoothOffsets: () -> Unit,
     onClose: () -> Unit
@@ -305,6 +308,31 @@ fun SettingsSheetContent(
             Switch(checked = prefs.darkTheme, onCheckedChange = onDarkThemeToggle)
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Proteksi Layar Anti-Screenshot", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                Text("Aktifkan FLAG_SECURE & cegah perekaman layar aplikasi", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+            Switch(checked = prefs.screenSecurityEnabled, onCheckedChange = onScreenSecurityToggle)
+        }
+
+        Surface(
+            color = colors.surfaceMuted,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Keamanan Aktif: TLS HTTPS-Only · Filter Host SSRF · AllowBackup Off · Sandbox Penyimpanan",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.accentPrimary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
         Text("Kuota Cache Offline (LRU)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
@@ -335,7 +363,7 @@ fun SettingsSheetContent(
         }
 
         Text(
-            text = "Spofy v2.0 Personal APK · Katalog YouTube Music + Lokal + LRCLIB · Rp 0 Server",
+            text = "Spofy v2.0 Personal APK · Katalog Musik + Lokal + Lirik Sinkron",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )
@@ -451,12 +479,13 @@ private fun ActionSheetRow(
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val reduceMotion = LocalReduceMotion.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)

@@ -25,6 +25,7 @@ import com.spofy.app.audio.service.OutputRouteInfo
 import com.spofy.app.audio.service.SpofyMediaSessionService
 import com.spofy.app.audio.studio.MixRenderWorker
 import com.spofy.app.audio.studio.StudioUiState
+import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.core.state.EffectHandler
 import com.spofy.app.core.state.MobiusStore
 import com.spofy.app.core.state.PlaybackEffect
@@ -55,11 +56,14 @@ import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.data.remote.ArtistSummary
 import com.spofy.app.data.remote.SearchFilterMode
+import com.spofy.app.data.remote.YouTubeChunkedDownloader
 import com.spofy.app.ui.lyrics.LrcParser
 import com.spofy.app.ui.lyrics.ParsedLyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -96,12 +100,16 @@ data class SearchUiState(
     val filterMode: SearchFilterMode = SearchFilterMode.SONGS,
     val losslessLocalOnly: Boolean = false,
     val isLoading: Boolean = false,
+    val suggestions: List<String> = emptyList(),
     val localResults: List<TrackEntity> = emptyList(),
     val onlineTracks: List<TrackEntity> = emptyList(),
     val albums: List<AlbumSummary> = emptyList(),
     val artists: List<ArtistSummary> = emptyList(),
     val errorMessage: String? = null,
     val detailTitle: String? = null,
+    val detailSubtitle: String? = null,
+    val detailArtworkUri: String? = null,
+    val detailIsArtist: Boolean = false,
     val detailTracks: List<TrackEntity> = emptyList(),
     val detailLoading: Boolean = false
 )
@@ -205,6 +213,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val playbackRequestSeq = AtomicLong(0L)
     private var prepareJob: Job? = null
+    private var prewarmJob: Job? = null
     private var lyricJob: Job? = null
     private var progressJob: Job? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -395,16 +404,16 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             combine(_searchQuery, _searchFilter, _losslessLocalOnly) { q, f, lossless ->
                 Triple(q, f, lossless)
             }
-                .debounce(320L)
+                .debounce(260L)
                 .distinctUntilChanged()
                 .collectLatest { (query, filter, lossless) ->
                     val trimmed = query.trim()
                     if (trimmed.isBlank()) {
                         _searchState.value = _searchState.value.copy(
-                            query = query,
                             filterMode = filter,
                             losslessLocalOnly = lossless,
                             isLoading = false,
+                            suggestions = emptyList(),
                             localResults = emptyList(),
                             onlineTracks = emptyList(),
                             albums = emptyList(),
@@ -414,8 +423,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         return@collectLatest
                     }
 
+                    // Do NOT overwrite `query` here so fast IME typing never jumps or drops letters
                     _searchState.value = _searchState.value.copy(
-                        query = query,
                         filterMode = filter,
                         losslessLocalOnly = lossless,
                         isLoading = true,
@@ -429,24 +438,37 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     _searchState.value = _searchState.value.copy(localResults = localMatches)
 
                     val region = userPrefs.value.chartRegion
-                    runCatching {
-                        ytClient.search(trimmed, filter, region)
-                    }.onSuccess { bundle ->
-                        if (bundle.tracks.isNotEmpty()) {
-                            dao.upsertTracks(bundle.tracks)
+                    coroutineScope {
+                        val sugDef = async {
+                            runCatching { ytClient.fetchSearchSuggestions(trimmed, region) }
+                                .getOrDefault(emptyList())
                         }
-                        _searchState.value = _searchState.value.copy(
-                            isLoading = false,
-                            onlineTracks = bundle.tracks,
-                            albums = bundle.albums,
-                            artists = bundle.artists,
-                            errorMessage = null
-                        )
-                    }.onFailure { err ->
-                        _searchState.value = _searchState.value.copy(
-                            isLoading = false,
-                            errorMessage = "Pencarian online gagal (${err.message ?: "offline"}). Menampilkan hasil lokal."
-                        )
+                        val searchDef = async {
+                            runCatching { ytClient.search(trimmed, filter, region) }
+                        }
+
+                        val suggestions = sugDef.await()
+                        val result = searchDef.await()
+
+                        result.onSuccess { bundle ->
+                            if (bundle.tracks.isNotEmpty()) {
+                                runCatching { dao.upsertTracks(bundle.tracks) }
+                            }
+                            _searchState.value = _searchState.value.copy(
+                                isLoading = false,
+                                suggestions = suggestions,
+                                onlineTracks = bundle.tracks,
+                                albums = bundle.albums,
+                                artists = bundle.artists,
+                                errorMessage = null
+                            )
+                        }.onFailure { err ->
+                            _searchState.value = _searchState.value.copy(
+                                isLoading = false,
+                                suggestions = suggestions,
+                                errorMessage = "Pencarian online gagal (${err.message ?: "offline"}). Menampilkan hasil lokal."
+                            )
+                        }
                     }
                 }
         }
@@ -492,7 +514,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = localSeed,
                     isOfflineFallback = localSeed.isNotEmpty(),
                     errorMessage = if (localSeed.isEmpty()) {
-                        "Tidak dapat memuat YouTube Music (${err.message ?: "periksa koneksi"})."
+                        "Tidak dapat memuat katalog musik (${err.message ?: "periksa koneksi"})."
                     } else {
                         null
                     }
@@ -532,14 +554,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     fun openAlbumDetail(album: AlbumSummary) {
         viewModelScope.launch {
             _searchState.value = _searchState.value.copy(
-                detailTitle = "${album.title} - ${album.artist}",
+                detailTitle = album.title,
+                detailSubtitle = album.artist,
+                detailArtworkUri = album.artworkUri,
+                detailIsArtist = false,
                 detailTracks = emptyList(),
                 detailLoading = true
             )
             runCatching {
                 ytClient.fetchAlbumOrPlaylistTracks(album.url, userPrefs.value.chartRegion)
             }.onSuccess { tracks ->
-                if (tracks.isNotEmpty()) dao.upsertTracks(tracks)
+                if (tracks.isNotEmpty()) runCatching { dao.upsertTracks(tracks) }
                 _searchState.value = _searchState.value.copy(
                     detailTracks = tracks,
                     detailLoading = false
@@ -553,15 +578,24 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openArtistDetail(artist: ArtistSummary) {
         viewModelScope.launch {
+            val subText = if (artist.subscriberCount > 0L) {
+                val jt = artist.subscriberCount / 1_000_000.0
+                if (jt >= 1.0) "%.1f jt pendengar".format(jt) else "${artist.subscriberCount / 1_000L} rb pendengar"
+            } else {
+                "Artis Terverifikasi"
+            }
             _searchState.value = _searchState.value.copy(
                 detailTitle = artist.name,
+                detailSubtitle = subText,
+                detailArtworkUri = artist.artworkUri,
+                detailIsArtist = true,
                 detailTracks = emptyList(),
                 detailLoading = true
             )
             runCatching {
                 ytClient.fetchArtistTracks(artist.url, artist.name, userPrefs.value.chartRegion)
             }.onSuccess { tracks ->
-                if (tracks.isNotEmpty()) dao.upsertTracks(tracks)
+                if (tracks.isNotEmpty()) runCatching { dao.upsertTracks(tracks) }
                 _searchState.value = _searchState.value.copy(
                     detailTracks = tracks,
                     detailLoading = false
@@ -573,9 +607,66 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openArtistByName(rawArtistName: String) {
+        val primaryName = rawArtistName
+            .split(Regex(""",|\bfeat\.|\bft\.| & | x """, RegexOption.IGNORE_CASE))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+            .ifBlank { rawArtistName.trim() }
+        if (primaryName.isBlank()) return
+
+        viewModelScope.launch {
+            _searchState.value = _searchState.value.copy(
+                detailTitle = primaryName,
+                detailSubtitle = "Memuat profil artis...",
+                detailArtworkUri = null,
+                detailIsArtist = true,
+                detailTracks = emptyList(),
+                detailLoading = true
+            )
+            val region = userPrefs.value.chartRegion
+            val foundArtist = runCatching {
+                ytClient.search(primaryName, SearchFilterMode.ARTISTS, region).artists.firstOrNull()
+            }.getOrNull()
+
+            if (foundArtist != null) {
+                openArtistDetail(foundArtist)
+            } else {
+                val fallbackTracks = runCatching {
+                    val online = runCatching {
+                        ytClient.search(primaryName, SearchFilterMode.SONGS, region).tracks
+                    }.getOrDefault(emptyList())
+                    if (online.isNotEmpty()) online else {
+                        val local = dao.searchLocalTracksRaw(escapeSqlLike(primaryName), false)
+                        val homeMatches = _homeState.value.tracks.filter {
+                            it.artist.contains(primaryName, ignoreCase = true)
+                        }
+                        (homeMatches + local).distinctBy { it.id }
+                    }
+                }.getOrDefault(emptyList())
+
+                if (fallbackTracks.isNotEmpty()) {
+                    runCatching { dao.upsertTracks(fallbackTracks) }
+                }
+                _searchState.value = _searchState.value.copy(
+                    detailTitle = primaryName,
+                    detailSubtitle = "Artis",
+                    detailArtworkUri = fallbackTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    detailIsArtist = true,
+                    detailTracks = fallbackTracks,
+                    detailLoading = false
+                )
+            }
+        }
+    }
+
     fun closeSearchDetail() {
         _searchState.value = _searchState.value.copy(
             detailTitle = null,
+            detailSubtitle = null,
+            detailArtworkUri = null,
+            detailIsArtist = false,
             detailTracks = emptyList(),
             detailLoading = false
         )
@@ -734,7 +825,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         dispatch(
                             PlaybackEvent.PlaybackFailed(
                                 "403_STREAM_RESOLVE",
-                                "Gagal mengambil stream YouTube Music: ${err?.message ?: "coba lagi"}"
+                                "Gagal mengambil stream audio: ${err?.message ?: "coba lagi"}"
                             )
                         )
                     }
@@ -753,6 +844,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (playbackRequestSeq.get() != requestSeq || resolvedUri.isNullOrBlank()) return
+        if (!SecurityGuard.isAllowedStreamUri(resolvedUri)) {
+            dispatch(PlaybackEvent.PlaybackFailed("SEC_UNTRUSTED_URI", "Sumber URI diblokir oleh kebijakan keamanan."))
+            return
+        }
 
         _activeTrack.value = updatedTrack
         refreshSignalPath(updatedTrack)
@@ -780,6 +875,42 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             ctrl.setMediaItem(mediaItem)
             ctrl.prepare()
             ctrl.playWhenReady = true
+            warmNextTrackStream(updatedTrack.id)
+        }
+    }
+
+    private fun warmNextTrackStream(currentTrackId: String) {
+        prewarmJob?.cancel()
+        val list = _queue.value
+        val curIdx = list.indexOfFirst { it.id == currentTrackId }
+        val nextTrack = if (curIdx >= 0 && curIdx + 1 < list.size) list[curIdx + 1] else return
+        if (nextTrack.sourceType != SourceType.YT_MUSIC) return
+
+        prewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(2_200L)
+            val offline = dao.getOfflineAsset(nextTrack.id)
+            if (offline != null && offline.status == OfflineStatus.CACHED_VERIFIED) return@launch
+            val now = System.currentTimeMillis()
+            val reuseUrl = nextTrack.streamOrUri.takeIf {
+                it.startsWith("https://") &&
+                    !it.contains("music.youtube.com/watch") &&
+                    (nextTrack.streamExpiresAtMs ?: 0L) > now + 60_000L
+            }
+            val url = reuseUrl ?: runCatching {
+                val resolved = ytClient.resolveAudioStream(nextTrack.externalId, userPrefs.value.chartRegion)
+                val updated = nextTrack.copy(
+                    codec = resolved.codec,
+                    bitrateKbps = resolved.bitrateKbps,
+                    sampleRateHz = resolved.sampleRateHz,
+                    streamOrUri = resolved.streamUrl,
+                    streamExpiresAtMs = resolved.expiresAtMs
+                )
+                runCatching { dao.upsertTracks(listOf(updated)) }
+                resolved.streamUrl
+            }.getOrNull()
+            if (!url.isNullOrBlank()) {
+                YouTubeChunkedDownloader.prewarmStream(getApplication(), container.okHttpClient, url)
+            }
         }
     }
 
@@ -837,27 +968,31 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             val remote = if (fromYt != null && fromYt.syncTier == SyncTier.LINE) {
                 fromYt
             } else {
-                lrclibClient.fetchLyrics(
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    durationMs = track.durationMs
-                ) ?: fromYt
+                runCatching {
+                    lrclibClient.fetchLyrics(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs
+                    )
+                }.getOrNull() ?: fromYt
             }
 
             if (remote != null) {
                 val parsed = runCatching { LrcParser.parse(remote.rawContent) }
                     .getOrElse { ParsedLyrics(SyncTier.NONE, emptyList()) }
-                dao.upsertLyric(
-                    LyricDocumentEntity(
-                        trackId = track.id,
-                        syncTier = parsed.tier,
-                        rawLrcContent = remote.rawContent,
-                        sourceOrigin = remote.origin,
-                        syncOffsetMs = 0,
-                        fetchedAtMs = System.currentTimeMillis()
+                runCatching {
+                    dao.upsertLyric(
+                        LyricDocumentEntity(
+                            trackId = track.id,
+                            syncTier = parsed.tier,
+                            rawLrcContent = remote.rawContent,
+                            sourceOrigin = remote.origin,
+                            syncOffsetMs = 0,
+                            fetchedAtMs = System.currentTimeMillis()
+                        )
                     )
-                )
+                }
                 _lyricsState.value = LyricsUiState(
                     isLoading = false,
                     parsed = parsed,
@@ -956,6 +1091,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setCacheQuotaBytes(bytes) }
     }
 
+    fun setScreenSecurity(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setScreenSecurityEnabled(enabled) }
+    }
+
     // Local MediaStore & SAF scanning
     fun scanDeviceMediaStore() {
         if (_localScanRunning.value) return
@@ -1036,18 +1175,23 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addTrackToPlaylist(playlistId: String, track: TrackEntity) {
         viewModelScope.launch {
-            dao.upsertTracks(listOf(track))
-            val nextOrder = dao.getNextPlaylistSortOrder(playlistId)
-            dao.insertPlaylistTrack(
-                PlaylistTrackEntity(
-                    id = UUID.randomUUID().toString(),
-                    playlistId = playlistId,
-                    trackId = track.id,
-                    sortOrder = nextOrder,
-                    addedAtMs = System.currentTimeMillis()
+            runCatching {
+                dao.upsertTracks(listOf(track))
+                val nextOrder = dao.getNextPlaylistSortOrder(playlistId)
+                dao.insertPlaylistTrack(
+                    PlaylistTrackEntity(
+                        id = UUID.randomUUID().toString(),
+                        playlistId = playlistId,
+                        trackId = track.id,
+                        sortOrder = nextOrder,
+                        addedAtMs = System.currentTimeMillis()
+                    )
                 )
-            )
-            showBanner("\"${track.title}\" ditambahkan ke playlist.")
+            }.onSuccess {
+                showBanner("\"${track.title}\" ditambahkan ke playlist.")
+            }.onFailure {
+                showBanner("Gagal menambahkan lagu ke playlist.")
+            }
         }
     }
 
@@ -1057,17 +1201,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         val moved = reordered.removeAt(fromIdx)
         reordered.add(toIdx, moved)
         viewModelScope.launch {
-            dao.reorderPlaylistAtomic(reordered.map { it.entryId })
+            runCatching { dao.reorderPlaylistAtomic(reordered.map { it.entryId }) }
         }
     }
 
     fun removePlaylistEntry(entryId: String) {
-        viewModelScope.launch { dao.deletePlaylistTrack(entryId) }
+        viewModelScope.launch { runCatching { dao.deletePlaylistTrack(entryId) } }
     }
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
-            dao.deletePlaylist(playlistId)
+            runCatching { dao.deletePlaylist(playlistId) }
             if (_selectedPlaylistId.value == playlistId) {
                 _selectedPlaylistId.value = null
             }
@@ -1078,7 +1222,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     // Studio Mixer (P1)
     fun loadStudioDeck(isDeckA: Boolean, track: TrackEntity) {
         viewModelScope.launch {
-            dao.upsertTracks(listOf(track))
+            runCatching { dao.upsertTracks(listOf(track)) }
             studioEngine.loadTrackToDeck(isDeckA, track)
         }
     }

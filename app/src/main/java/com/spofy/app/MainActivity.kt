@@ -1,24 +1,33 @@
 package com.spofy.app
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +64,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,6 +120,7 @@ import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.SpofyViewModel
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.liquidGlassContainer
+import com.spofy.app.ui.components.liquidTabSelectionMotion
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
 import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
@@ -116,6 +128,7 @@ import com.spofy.app.ui.screens.DiagnosticsAndEqSheetContent
 import com.spofy.app.ui.screens.HomeScreen
 import com.spofy.app.ui.screens.LibraryScreen
 import com.spofy.app.ui.screens.NowPlayingPane
+import com.spofy.app.ui.screens.SearchDetailModalSheet
 import com.spofy.app.ui.screens.SearchScreen
 import com.spofy.app.ui.screens.SettingsSheetContent
 import com.spofy.app.ui.screens.StudioScreen
@@ -130,6 +143,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val spofyViewModel: SpofyViewModel = viewModel()
             val prefs by spofyViewModel.userPrefs.collectAsStateWithLifecycle()
+
+            LaunchedEffect(prefs.screenSecurityEnabled) {
+                if (prefs.screenSecurityEnabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             SpofyTheme(darkTheme = prefs.darkTheme) {
                 SpofyAppShell(viewModel = spofyViewModel)
@@ -188,6 +209,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
+    }
+    BackHandler(enabled = !drawerState.isOpen && selectedTab != SpofyTab.HOME) {
+        selectedTabIndex = SpofyTab.HOME.ordinal
     }
 
     LaunchedEffect(statusBanner) {
@@ -292,7 +316,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 if (reduceMotion) {
                                     fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                                 } else {
-                                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                    (fadeIn(tween(190)) + scaleIn(
+                                        initialScale = 0.99f,
+                                        animationSpec = tween(190)
+                                    )) togetherWith fadeOut(tween(140))
                                 }
                             },
                             label = "MainTabTransition",
@@ -313,7 +340,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     onOpenOfflineLibrary = {
                                         libraryInitialSubTab = 1
                                         selectedTabIndex = SpofyTab.LIBRARY.ordinal
-                                    }
+                                    },
+                                    onOpenArtist = viewModel::openArtistByName
                                 )
 
                                 SpofyTab.SEARCH -> SearchScreen(
@@ -326,9 +354,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     onToggleLosslessLocal = viewModel::toggleLosslessLocalOnly,
                                     onOpenAlbum = viewModel::openAlbumDetail,
                                     onOpenArtist = viewModel::openArtistDetail,
+                                    onOpenArtistByName = viewModel::openArtistByName,
                                     onCloseDetail = viewModel::closeSearchDetail,
                                     onPlayTrack = viewModel::playTrack,
-                                    onOpenTrackActions = { actionTargetTrack = it }
+                                    onOpenTrackActions = { actionTargetTrack = it },
+                                    hostDetailSheetExternally = true
                                 )
 
                                 SpofyTab.LIBRARY -> LibraryScreen(
@@ -354,6 +384,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     onScanSafTree = viewModel::scanSafFolder,
                                     onPlayTrack = viewModel::playTrack,
                                     onOpenTrackActions = { actionTargetTrack = it },
+                                    onOpenArtist = viewModel::openArtistByName,
                                     initialSubTab = libraryInitialSubTab,
                                     createDialogSignal = libraryCreateTrigger
                                 )
@@ -367,11 +398,22 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     mixRenderError = mixRenderError,
                                     onLoadDeck = viewModel::loadStudioDeck,
                                     onSelectPreset = viewModel.studioEngine::applyPreset,
-                                    onCycleBars = viewModel.studioEngine::cycleTransitionBars,
-                                    onCycleVolumeStyle = viewModel.studioEngine::cycleVolumeStyle,
-                                    onCycleEqStyle = viewModel.studioEngine::cycleEqStyle,
-                                    onCycleEffectStyle = viewModel.studioEngine::cycleEffectStyle,
+                                    onSelectBars = viewModel.studioEngine::setTransitionBars,
+                                    onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                                    onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
+                                    onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
+                                    onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
+                                    onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                                    onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
+                                    onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                                    onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
+                                    onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
+                                    onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
+                                    onUndo = viewModel.studioEngine::undo,
+                                    onRedo = viewModel.studioEngine::redo,
                                     onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
+                                    onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
+                                    onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
                                     onResetTransition = viewModel.studioEngine::resetTransition,
                                     onTogglePlay = viewModel.studioEngine::togglePlayPause,
                                     onExportMix = viewModel::exportStudioMix
@@ -434,7 +476,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         bluetoothOffsetMs = bluetoothOffsetMs,
                                         reduceMotion = reduceMotion,
                                         onOpenNowPlaying = { showNowPlayingSheet = true },
-                                        onTogglePlayPause = viewModel::togglePlayPause
+                                        onTogglePlayPause = viewModel::togglePlayPause,
+                                        onSkipPrev = viewModel::skipPrevious,
+                                        onSkipNext = viewModel::skipNext
                                     )
                                 }
 
@@ -477,6 +521,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onPlayQueueTrack = { viewModel.playTrack(it, queue) },
                         onMoveQueueItem = viewModel::moveQueueItem,
                         onRemoveQueueItem = viewModel::removeFromQueue,
+                        onOpenArtist = viewModel::openArtistByName,
                         modifier = Modifier
                             .weight(0.38f)
                             .fillMaxHeight()
@@ -486,42 +531,57 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         }
     }
 
-    if (showNowPlayingSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showNowPlayingSheet = false },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            dragHandle = null
-        ) {
-            NowPlayingPane(
-                track = activeTrack,
-                playbackState = playbackState,
-                lyricsState = lyricsState,
-                bluetoothOffsetMs = bluetoothOffsetMs,
-                queue = queue,
-                reduceMotion = reduceMotion,
-                showDismissHandle = true,
-                onDismiss = { showNowPlayingSheet = false },
-                onTogglePlayPause = viewModel::togglePlayPause,
-                onSeek = viewModel::seekTo,
-                onSkipNext = viewModel::skipNext,
-                onSkipPrev = viewModel::skipPrevious,
-                onCycleMode = viewModel::cyclePlaybackMode,
-                onPinOffline = viewModel::pinTrackOffline,
-                onOpenDiagnostics = {
-                    showNowPlayingSheet = false
-                    showDiagnosticsSheet = true
-                },
-                onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
-                onPlayQueueTrack = { viewModel.playTrack(it, queue) },
-                onMoveQueueItem = viewModel::moveQueueItem,
-                onRemoveQueueItem = viewModel::removeFromQueue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.95f)
-            )
-        }
+    AnimatedVisibility(
+        visible = showNowPlayingSheet,
+        enter = if (reduceMotion) {
+            fadeIn(tween(1))
+        } else {
+            slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(220))
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(1))
+        } else {
+            slideOutVertically(
+                animationSpec = tween(220),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(180))
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        NowPlayingPane(
+            track = activeTrack,
+            playbackState = playbackState,
+            lyricsState = lyricsState,
+            bluetoothOffsetMs = bluetoothOffsetMs,
+            queue = queue,
+            reduceMotion = reduceMotion,
+            showDismissHandle = true,
+            onDismiss = { showNowPlayingSheet = false },
+            onTogglePlayPause = viewModel::togglePlayPause,
+            onSeek = viewModel::seekTo,
+            onSkipNext = viewModel::skipNext,
+            onSkipPrev = viewModel::skipPrevious,
+            onCycleMode = viewModel::cyclePlaybackMode,
+            onPinOffline = viewModel::pinTrackOffline,
+            onOpenDiagnostics = {
+                showNowPlayingSheet = false
+                showDiagnosticsSheet = true
+            },
+            onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
+            onPlayQueueTrack = { viewModel.playTrack(it, queue) },
+            onMoveQueueItem = viewModel::moveQueueItem,
+            onRemoveQueueItem = viewModel::removeFromQueue,
+            onOpenArtist = { artist ->
+                viewModel.openArtistByName(artist)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     if (showDiagnosticsSheet) {
@@ -557,6 +617,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             SettingsSheetContent(
                 prefs = prefs,
                 onDarkThemeToggle = viewModel::setDarkTheme,
+                onScreenSecurityToggle = viewModel::setScreenSecurity,
                 onCacheQuotaSelect = viewModel::setCacheQuota,
                 onResetBluetoothOffsets = viewModel::resetBluetoothOffsets,
                 onClose = { showSettingsSheet = false }
@@ -589,6 +650,17 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 onClose = { actionTargetTrack = null }
             )
         }
+    }
+
+    if (searchState.detailTitle != null) {
+        SearchDetailModalSheet(
+            state = searchState,
+            activeTrackId = activeTrack?.id,
+            reduceMotion = reduceMotion,
+            onCloseDetail = viewModel::closeSearchDetail,
+            onPlayTrack = viewModel::playTrack,
+            onOpenTrackActions = { actionTargetTrack = it }
+        )
     }
 }
 
@@ -625,7 +697,7 @@ private fun SpofyDrawerContent(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "YouTube Music + Lokal • Offline Siap",
+                    text = "Katalog Musik + Lokal • Offline Siap",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -659,11 +731,12 @@ private fun DrawerActionRow(
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val reduceMotion = LocalReduceMotion.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -692,6 +765,7 @@ private fun SpofyTopHeader(
     onQuickCreatePlaylist: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val reduceMotion = LocalReduceMotion.current
 
     Column(
         modifier = Modifier
@@ -711,29 +785,48 @@ private fun SpofyTopHeader(
                 modifier = Modifier.weight(1f)
             ) {
                 ProfileAvatarButton(onClick = onOpenDrawer)
-                Text(
-                    text = selectedTab.title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    modifier = Modifier.semantics { heading() }
-                )
+                AnimatedContent(
+                    targetState = selectedTab.title,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                        } else {
+                            (slideInVertically(tween(200)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                                (slideOutVertically(tween(140)) { -it / 4 } + fadeOut(tween(140)))
+                        }
+                    },
+                    label = "HeaderTitleTransition"
+                ) { title ->
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (selectedTab == SpofyTab.LIBRARY) {
-                    IconButton(onClick = onQuickSearch, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "Cari lagu",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    IconButton(onClick = onQuickCreatePlaylist, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Buat playlist baru",
-                            tint = colors.textPrimary
-                        )
+                AnimatedVisibility(
+                    visible = selectedTab == SpofyTab.LIBRARY,
+                    enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)) + expandHorizontally(),
+                    exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(150)) + shrinkHorizontally()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onQuickSearch, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Cari lagu",
+                                tint = colors.textPrimary
+                            )
+                        }
+                        IconButton(onClick = onQuickCreatePlaylist, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Buat playlist baru",
+                                tint = colors.textPrimary
+                            )
+                        }
                     }
                 }
                 IconButton(
@@ -771,7 +864,7 @@ private fun FloatingGlassBottomNavBar(
         val indicatorOffset by animateDpAsState(
             targetValue = segmentWidth * selectedTab.ordinal,
             animationSpec = if (reduceMotion) tween(1) else spring(
-                dampingRatio = 0.8f,
+                dampingRatio = 0.74f,
                 stiffness = Spring.StiffnessMediumLow
             ),
             label = "NavIndicatorOffset"
@@ -783,7 +876,24 @@ private fun FloatingGlassBottomNavBar(
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .clip(CircleShape)
-                .background(colors.accentPrimary.copy(alpha = 0.20f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            colors.accentPrimary.copy(alpha = 0.30f),
+                            colors.accentPrimary.copy(alpha = 0.16f)
+                        )
+                    )
+                )
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.36f),
+                            colors.accentPrimary.copy(alpha = 0.45f)
+                        )
+                    ),
+                    shape = CircleShape
+                )
         )
 
         Row(
@@ -792,8 +902,16 @@ private fun FloatingGlassBottomNavBar(
         ) {
             tabs.forEach { tab ->
                 val isSelected = tab == selectedTab
-                val iconTint = if (isSelected) colors.accentPrimary else colors.textSecondary
-                val labelColor = if (isSelected) colors.textPrimary else colors.textSecondary
+                val iconTint by animateColorAsState(
+                    targetValue = if (isSelected) colors.accentPrimary else colors.textSecondary,
+                    animationSpec = if (reduceMotion) tween(1) else tween(200),
+                    label = "NavIconTint"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+                    animationSpec = if (reduceMotion) tween(1) else tween(200),
+                    label = "NavLabelColor"
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -811,7 +929,9 @@ private fun FloatingGlassBottomNavBar(
                         imageVector = tab.icon,
                         contentDescription = tab.navLabel,
                         tint = iconTint,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier
+                            .size(21.dp)
+                            .liquidTabSelectionMotion(selected = isSelected, reduceMotion = reduceMotion)
                     )
                     Text(
                         text = tab.navLabel,
@@ -836,7 +956,9 @@ private fun FloatingMiniPlayerDock(
     bluetoothOffsetMs: Int,
     reduceMotion: Boolean,
     onOpenNowPlaying: () -> Unit,
-    onTogglePlayPause: () -> Unit
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
     val shape = RoundedCornerShape(14.dp)
@@ -870,27 +992,39 @@ private fun FloatingMiniPlayerDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.surfaceMuted),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!track.artworkUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = track.artworkUri,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = colors.accentPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                AnimatedContent(
+                    targetState = track.artworkUri to track.id,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                        } else {
+                            (fadeIn(tween(220)) + scaleIn(initialScale = 0.88f)) togetherWith fadeOut(tween(150))
+                        }
+                    },
+                    label = "MiniPlayerArtwork"
+                ) { (artUri, _) ->
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceMuted),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!artUri.isNullOrBlank()) {
+                            AsyncImage(
+                                model = artUri,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
 
@@ -900,67 +1034,129 @@ private fun FloatingMiniPlayerDock(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = colors.textPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                     )
-                    when {
-                        isBuffering -> {
-                            Text(
-                                text = "Memuat stream YouTube Music...",
+                    val subtitleKey = when {
+                        isBuffering -> "BUF"
+                        isError -> "ERR"
+                        !liveLyricText.isNullOrBlank() -> "LYR:$liveLyricText"
+                        else -> "ART:${track.artist}"
+                    }
+                    AnimatedContent(
+                        targetState = subtitleKey,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                            } else {
+                                (slideInVertically(tween(200)) { it / 2 } + fadeIn(tween(200))) togetherWith
+                                    (slideOutVertically(tween(140)) { -it / 3 } + fadeOut(tween(140)))
+                            }
+                        },
+                        label = "MiniPlayerSubtitle"
+                    ) { stateKey ->
+                        when {
+                            stateKey == "BUF" -> Text(
+                                text = "Memuat lagu...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        isError -> {
-                            Text(
+                            stateKey == "ERR" -> Text(
                                 text = "Gagal memutar · Ketuk untuk coba ulang",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.errorPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        !liveLyricText.isNullOrBlank() -> {
-                            Text(
-                                text = "♪ $liveLyricText",
+                            stateKey.startsWith("LYR:") -> Text(
+                                text = "♪ ${stateKey.removePrefix("LYR:")}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.accentPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                             )
-                        }
-                        else -> {
-                            Text(
-                                text = track.artist,
+                            else -> Text(
+                                text = stateKey.removePrefix("ART:"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                             )
                         }
                     }
                 }
 
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(48.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    when {
-                        isBuffering -> CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = colors.accentPrimary,
-                            strokeWidth = 2.5.dp
+                    IconButton(
+                        onClick = onSkipPrev,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Lagu sebelumnya",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
-                        isPlaying -> Icon(
-                            imageVector = Icons.Rounded.Pause,
-                            contentDescription = "Jeda",
-                            tint = colors.textPrimary
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Putar",
-                            tint = colors.textPrimary
+                    }
+
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        val iconState = when {
+                            isBuffering -> 0
+                            isPlaying -> 1
+                            else -> 2
+                        }
+                        AnimatedContent(
+                            targetState = iconState,
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                } else {
+                                    (scaleIn(initialScale = 0.72f, animationSpec = tween(180)) + fadeIn(tween(180))) togetherWith
+                                        (scaleOut(targetScale = 0.72f, animationSpec = tween(130)) + fadeOut(tween(130)))
+                                }
+                            },
+                            label = "MiniPlayerPlayIcon"
+                        ) { mode ->
+                            when (mode) {
+                                0 -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = colors.accentPrimary,
+                                    strokeWidth = 2.5.dp
+                                )
+                                1 -> Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Jeda",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Putar",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Lagu berikutnya",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -1025,7 +1221,8 @@ private fun SpofyNavigationRail(
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.navLabel,
-                            tint = if (isSelected) colors.accentPrimary else colors.textSecondary
+                            tint = if (isSelected) colors.accentPrimary else colors.textSecondary,
+                            modifier = Modifier.liquidTabSelectionMotion(selected = isSelected, reduceMotion = reduceMotion)
                         )
                         Text(
                             text = tab.navLabel,

@@ -35,61 +35,67 @@ class LocalMediaScanner(
         var total = 0
         val now = System.currentTimeMillis()
 
-        context.contentResolver.query(
-            collection,
-            projection,
-            selection,
-            null,
-            "${MediaStore.Audio.Media.TITLE} ASC"
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                null,
+                "${MediaStore.Audio.Media.TITLE} ASC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                if (idCol < 0) return@use
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
-                val uri = ContentUris.withAppendedId(collection, id)
-                val durationMs = cursor.getLong(durCol).coerceAtLeast(0L)
-                if (durationMs < 3_000L) continue
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    val durationMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
+                    if (durationMs in 1L..2_999L) continue
 
-                val mime = cursor.getString(mimeCol).orEmpty()
-                val probe = probeAudioFormat(uri, mime)
-                val albumId = cursor.getLong(albumIdCol)
-                val artworkUri = if (albumId > 0L) {
-                    "content://media/external/audio/albumart/$albumId"
-                } else {
-                    null
-                }
-                val externalId = sha256Short(uri.toString())
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty() else ""
+                    val probe = probeAudioFormat(uri, mime)
+                    val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else 0L
+                    val artworkUri = if (albumId > 0L) {
+                        "content://media/external/audio/albumart/$albumId"
+                    } else {
+                        null
+                    }
+                    val externalId = sha256Short(uri.toString())
+                    val rawTitle = if (titleCol >= 0) cursor.getString(titleCol) else null
+                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol) else null
+                    val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol).orEmpty() else ""
 
-                batch.add(
-                    TrackEntity(
-                        id = "local:$externalId",
-                        sourceType = SourceType.LOCAL_SAF,
-                        externalId = externalId,
-                        title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Unknown Title",
-                        artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" }
-                            ?: "Unknown Artist",
-                        album = cursor.getString(albumCol).orEmpty(),
-                        durationMs = durationMs,
-                        codec = probe.codec,
-                        sampleRateHz = probe.sampleRateHz,
-                        bitDepth = probe.bitDepth,
-                        bitrateKbps = probe.bitrateKbps,
-                        isLossless = probe.isLossless,
-                        streamOrUri = uri.toString(),
-                        artworkUri = artworkUri,
-                        updatedAtMs = now
+                    batch.add(
+                        TrackEntity(
+                            id = "local:$externalId",
+                            sourceType = SourceType.LOCAL_SAF,
+                            externalId = externalId,
+                            title = rawTitle?.takeIf { it.isNotBlank() } ?: "Unknown Title",
+                            artist = rawArtist?.takeIf { it.isNotBlank() && it != "<unknown>" }
+                                ?: "Unknown Artist",
+                            album = rawAlbum,
+                            durationMs = durationMs,
+                            codec = probe.codec,
+                            sampleRateHz = probe.sampleRateHz,
+                            bitDepth = probe.bitDepth,
+                            bitrateKbps = probe.bitrateKbps,
+                            isLossless = probe.isLossless,
+                            streamOrUri = uri.toString(),
+                            artworkUri = artworkUri,
+                            updatedAtMs = now
+                        )
                     )
-                )
-                total++
-                if (batch.size >= 50) {
-                    dao.upsertTracks(batch.toList())
-                    batch.clear()
+                    total++
+                    if (batch.size >= 50) {
+                        dao.upsertTracks(batch.toList())
+                        batch.clear()
+                    }
                 }
             }
         }
@@ -100,23 +106,29 @@ class LocalMediaScanner(
     }
 
     suspend fun scanSafTree(treeUri: Uri): Int = withContext(Dispatchers.IO) {
-        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext 0
+        val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+            ?: return@withContext 0
         val batch = mutableListOf<TrackEntity>()
+        val pendingDirs = ArrayDeque<DocumentFile>().apply { addLast(root) }
         var total = 0
         val now = System.currentTimeMillis()
 
-        fun walk(dir: DocumentFile) {
-            for (file in dir.listFiles()) {
-                if (file.isDirectory) {
-                    walk(file)
-                } else if (file.isFile && isSupportedAudio(file.name.orEmpty(), file.type.orEmpty())) {
-                    val uri = file.uri
-                    val meta = extractSafMetadata(uri, file.name.orEmpty(), file.type.orEmpty(), now)
+        while (pendingDirs.isNotEmpty()) {
+            val dir = pendingDirs.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+            for (file in children) {
+                val isDir = runCatching { file.isDirectory }.getOrDefault(false)
+                if (isDir) {
+                    pendingDirs.addLast(file)
+                } else if (runCatching { file.isFile }.getOrDefault(false) &&
+                    isSupportedAudio(file.name.orEmpty(), file.type.orEmpty())
+                ) {
+                    val meta = extractSafMetadata(file.uri, file.name.orEmpty(), file.type.orEmpty(), now)
                     if (meta != null) {
                         batch.add(meta)
                         total++
                         if (batch.size >= 50) {
-                            kotlinx.coroutines.runBlocking { dao.upsertTracks(batch.toList()) }
+                            dao.upsertTracks(batch.toList())
                             batch.clear()
                         }
                     }
@@ -124,7 +136,6 @@ class LocalMediaScanner(
             }
         }
 
-        walk(root)
         if (batch.isNotEmpty()) {
             dao.upsertTracks(batch.toList())
         }

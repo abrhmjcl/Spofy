@@ -52,6 +52,8 @@ data class SpofyPalette(
     val onSuccess: Color,
     val glassContainerTint: Color,
     val glassContainerFallback: Color,
+    val glassTopSheen: Color,
+    val glassBottomTint: Color,
     val glassSpecularStart: Color,
     val glassSpecularEnd: Color,
     val glassTextScrim: Color
@@ -74,10 +76,12 @@ val LightSpofyPalette = SpofyPalette(
     onErrorPrimary = Color(0xFFFFFFFF),
     successContainer = Color(0xFFE8FAEE),
     onSuccess = Color(0xFF0A5C27),
-    glassContainerTint = Color(0xB8FFFFFF),
-    glassContainerFallback = Color(0xEEFAFBFD),
-    glassSpecularStart = Color(0xCCFFFFFF),
-    glassSpecularEnd = Color(0x4D1ED760),
+    glassContainerTint = Color(0xC8FFFFFF),
+    glassContainerFallback = Color(0xF0FAFBFD),
+    glassTopSheen = Color(0xE8FFFFFF),
+    glassBottomTint = Color(0xB8E6EFEA),
+    glassSpecularStart = Color(0xE6FFFFFF),
+    glassSpecularEnd = Color(0x661ED760),
     glassTextScrim = Color(0x99FFFFFF)
 )
 
@@ -98,10 +102,12 @@ val DarkOledSpofyPalette = SpofyPalette(
     onErrorPrimary = Color(0xFFFFFFFF),
     successContainer = Color(0xFF163D25),
     onSuccess = Color(0xFFB8F5CC),
-    glassContainerTint = Color(0xBA1E1E24),
-    glassContainerFallback = Color(0xEB222026),
-    glassSpecularStart = Color(0x52FFFFFF),
-    glassSpecularEnd = Color(0x2E1ED760),
+    glassContainerTint = Color(0xCC1B1D20),
+    glassContainerFallback = Color(0xEE1F2124),
+    glassTopSheen = Color(0x30FFFFFF),
+    glassBottomTint = Color(0xD8121416),
+    glassSpecularStart = Color(0x78FFFFFF),
+    glassSpecularEnd = Color(0x401ED760),
     glassTextScrim = Color(0xCC0D0D10)
 )
 
@@ -220,6 +226,8 @@ fun SpofyTheme(
         onSuccess = animateColorAsState(target.onSuccess, animSpec, label = "onSuccess").value,
         glassContainerTint = animateColorAsState(target.glassContainerTint, animSpec, label = "glassTint").value,
         glassContainerFallback = animateColorAsState(target.glassContainerFallback, animSpec, label = "glassFallback").value,
+        glassTopSheen = animateColorAsState(target.glassTopSheen, animSpec, label = "glassTopSheen").value,
+        glassBottomTint = animateColorAsState(target.glassBottomTint, animSpec, label = "glassBottomTint").value,
         glassSpecularStart = animateColorAsState(target.glassSpecularStart, animSpec, label = "glassSpecStart").value,
         glassSpecularEnd = animateColorAsState(target.glassSpecularEnd, animSpec, label = "glassSpecEnd").value,
         glassTextScrim = animateColorAsState(target.glassTextScrim, animSpec, label = "glassScrim").value

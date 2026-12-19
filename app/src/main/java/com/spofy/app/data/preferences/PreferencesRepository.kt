@@ -25,7 +25,8 @@ data class UserPreferences(
     val automixEnabled: Boolean = false,
     val automixBlendSec: Int = 12,
     val crossfadeCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
-    val vocalReductionLevel: Int = 0 // 0..100 integer percent
+    val vocalReductionLevel: Int = 0, // 0..100 integer percent
+    val screenSecurityEnabled: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -44,6 +45,7 @@ class PreferencesRepository(private val context: Context) {
         val AUTOMIX_BLEND_SEC = intPreferencesKey("automix_blend_sec")
         val CROSSFADE_CURVE = stringPreferencesKey("crossfade_curve")
         val VOCAL_REDUCTION_PCT = intPreferencesKey("vocal_reduction_pct")
+        val SCREEN_SECURITY = booleanPreferencesKey("screen_security")
     }
 
     val preferences: Flow<UserPreferences> = context.spofyDataStore.data.map { prefs ->
@@ -66,7 +68,8 @@ class PreferencesRepository(private val context: Context) {
             automixEnabled = prefs[Keys.AUTOMIX_ENABLED] ?: false,
             automixBlendSec = (prefs[Keys.AUTOMIX_BLEND_SEC] ?: 12).coerceIn(4, 24),
             crossfadeCurve = curve,
-            vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100)
+            vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
+            screenSecurityEnabled = prefs[Keys.SCREEN_SECURITY] ?: false
         )
     }
 
@@ -135,5 +138,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setVocalReductionPercent(percent: Int) {
         context.spofyDataStore.edit { it[Keys.VOCAL_REDUCTION_PCT] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setScreenSecurityEnabled(enabled: Boolean) {
+        context.spofyDataStore.edit { it[Keys.SCREEN_SECURITY] = enabled }
     }
 }

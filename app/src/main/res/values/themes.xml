@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="SpofyWindowAnimation" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/spofy_activity_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/spofy_activity_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/spofy_activity_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/spofy_activity_exit</item>
+    </style>
+
+    <style name="Theme.Spofy" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#121212</item>
+        <item name="android:windowAnimationStyle">@style/SpofyWindowAnimation</item>
+    </style>
+</resources>

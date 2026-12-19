@@ -104,18 +104,34 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val outBuffer = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
+        val ch = max(1, inputAudioFormat.channelCount)
+        val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloat) 4 else 2
+        val frameBytes = bytesPerSample * ch
+        val totalFrames = remaining / frameBytes
+        if (totalFrames <= 0) {
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+        val alignedBytes = totalFrames * frameBytes
+
+        val outBuffer = replaceOutputBuffer(alignedBytes).order(ByteOrder.LITTLE_ENDIAN)
         if (bypass) {
+            val origLimit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + alignedBytes)
             outBuffer.put(inputBuffer)
+            inputBuffer.limit(origLimit)
+            inputBuffer.position(origLimit)
             outBuffer.flip()
             return
         }
 
+        if (z1[0].size != ch) {
+            z1 = Array(5) { FloatArray(ch) }
+            z2 = Array(5) { FloatArray(ch) }
+        }
+
         val sr = max(8000, inputAudioFormat.sampleRate).toFloat()
-        val ch = max(1, inputAudioFormat.channelCount)
-        val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        val bytesPerSample = if (isFloat) 4 else 2
-        val totalFrames = remaining / (bytesPerSample * ch)
 
         // 15 ms smoothing factor per frame block
         val targets = targetEqDb
@@ -214,6 +230,9 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                     outBuffer.putShort(s)
                 }
             }
+        }
+        if (inputBuffer.hasRemaining()) {
+            inputBuffer.position(inputBuffer.limit())
         }
         outBuffer.flip()
     }

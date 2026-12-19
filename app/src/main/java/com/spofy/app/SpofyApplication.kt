@@ -12,13 +12,17 @@ import com.spofy.app.data.local.LocalMediaScanner
 import com.spofy.app.data.preferences.PreferencesRepository
 import com.spofy.app.data.remote.LrclibClient
 import com.spofy.app.data.remote.YouTubeMusicClient
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class SpofyContainer(context: Context) {
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 

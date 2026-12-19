@@ -5,8 +5,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +85,7 @@ import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
+import com.spofy.app.ui.components.LiquidAnimatedPillButton
 import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.tactileClickable
@@ -106,6 +115,7 @@ fun LibraryScreen(
     onScanSafTree: (Uri) -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onOpenTrackActions: (TrackEntity) -> Unit,
+    onOpenArtist: (String) -> Unit = {},
     initialSubTab: Int = 0,
     createDialogSignal: Int = 0
 ) {
@@ -128,6 +138,18 @@ fun LibraryScreen(
     var playlistPendingDelete by remember { mutableStateOf<PlaylistEntity?>(null) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var permissionDeniedHint by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showCreateDialog || playlistPendingDelete != null || showClearCacheConfirm) {
+        showCreateDialog = false
+        playlistPendingDelete = null
+        showClearCacheConfirm = false
+    }
+    BackHandler(enabled = selectedPlaylistId != null && !showCreateDialog && playlistPendingDelete == null && !showClearCacheConfirm) {
+        onSelectPlaylist(null)
+    }
+    BackHandler(enabled = selectedPlaylistId == null && subTab != 0 && !showCreateDialog && playlistPendingDelete == null && !showClearCacheConfirm) {
+        subTab = 0
+    }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -160,321 +182,328 @@ fun LibraryScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 4.dp,
-            bottom = bottomReserve
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "lib-tabs") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    "Playlist (${playlists.size})",
-                    "Offline (${offlineAssets.size})",
-                    "Lokal & Mix (${localTracks.size + mixExports.size})"
-                ).forEachIndexed { idx, label ->
-                    FilterChip(
-                        selected = subTab == idx,
-                        onClick = { subTab = idx },
-                        label = { Text(label) },
-                        shape = RoundedCornerShape(50),
-                        border = null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = colors.surfaceMuted,
-                            labelColor = colors.textPrimary,
-                            selectedContainerColor = colors.accentTint,
-                            selectedLabelColor = colors.onAccentTint
-                        )
-                    )
-                }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "Playlist (${playlists.size})",
+                "Offline (${offlineAssets.size})",
+                "Lokal & Mix (${localTracks.size + mixExports.size})"
+            ).forEachIndexed { idx, label ->
+                LiquidAnimatedPillButton(
+                    label = label,
+                    selected = subTab == idx,
+                    reduceMotion = reduceMotion,
+                    onClick = { subTab = idx }
+                )
             }
         }
 
-        when (subTab) {
-            0 -> {
-                // Screenshot 1 pinned Liked/Offline Songs gradient row
-                item(key = "liked-offline-row") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tactileClickable(reduceMotion) { subTab = 1 }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        LikedGradientSquareBadge(size = 56.dp, cornerRadius = 6.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Lagu Offline & Favorit",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Cache • ${offlineAssets.size} lagu tersimpan",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                if (playlists.isNotEmpty()) {
-                    items(playlists, key = { it.id }) { pl ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tactileClickable(reduceMotion) { onSelectPlaylist(pl.id) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.surfaceMuted),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                    contentDescription = null,
-                                    tint = colors.accentPrimary,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = pl.name,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = "Playlist • Tap untuk atur lagu",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            IconButton(
-                                onClick = { playlistPendingDelete = pl },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Delete,
-                                    contentDescription = "Hapus playlist ${pl.name}",
-                                    tint = colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Screenshot 1 bottom utility rows: circle + and square import
-                item(key = "create-pl-row") {
-                    LibraryUtilityActionRow(
-                        icon = Icons.Rounded.Add,
-                        title = "Buat playlist baru",
-                        isCircularIcon = true,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            newPlaylistName = ""
-                            createError = null
-                            showCreateDialog = true
-                        }
-                    )
-                }
-
-                item(key = "import-saf-row") {
-                    LibraryUtilityActionRow(
-                        icon = Icons.Rounded.FolderOpen,
-                        title = "Impor folder musik (SAF)",
-                        isCircularIcon = false,
-                        reduceMotion = reduceMotion,
-                        onClick = { safLauncher.launch(null) }
-                    )
-                }
-
-                item(key = "scan-device-row") {
-                    LibraryUtilityActionRow(
-                        icon = Icons.Rounded.Download,
-                        title = if (localScanRunning) "Memindai audio lokal..." else "Pindai musik di perangkat",
-                        isCircularIcon = false,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
-                                PackageManager.PERMISSION_GRANTED
-                            if (granted) onScanMediaStore() else permLauncher.launch(audioPermission)
-                        }
-                    )
-                }
-            }
-
-            1 -> {
-                val totalUsed = offlineAssets.sumOf { it.asset.fileSizeBytes }
-                item(key = "cache-summary") {
-                    Surface(
-                        color = colors.surface,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Cache Terpakai",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = "${formatBytesHuman(totalUsed)} dari kuota ${formatBytesHuman(cacheQuotaBytes)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { showClearCacheConfirm = true },
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Text("Bersihkan")
-                            }
-                        }
-                    }
-                }
-
-                if (offlineAssets.isEmpty()) {
-                    item(key = "offline-empty") {
-                        EmptyStateCard(
-                            title = "Belum ada lagu offline",
-                            message = "Pilih 'Simpan Offline' pada menu lagu untuk mengunduh ke cache 2-level terverifikasi.",
-                            icon = Icons.Rounded.DownloadDone
-                        )
-                    }
-                } else {
-                    items(offlineAssets, key = { it.asset.trackId }) { row ->
-                        Surface(
-                            color = colors.surface,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+        AnimatedContent(
+            targetState = subTab,
+            transitionSpec = {
+                if (reduceMotion) fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                else fadeIn(tween(180)) togetherWith fadeOut(tween(130))
+            },
+            label = "librarySubTabTransition",
+            modifier = Modifier.weight(1f)
+        ) { currentSubTab ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = bottomReserve
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                when (currentSubTab) {
+                    0 -> {
+                        item(key = "liked-offline-row") {
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tactileClickable(reduceMotion) { subTab = 1 }
+                                    .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                LikedGradientSquareBadge(size = 56.dp, cornerRadius = 6.dp)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = row.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "Lagu Offline & Favorit",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary
                                     )
-                                    val statusText = when (row.asset.status) {
-                                        OfflineStatus.CACHED_VERIFIED -> "${row.artist} · ${row.codec} · ${formatBytesHuman(row.asset.fileSizeBytes)}"
-                                        OfflineStatus.DOWNLOADING -> "${row.artist} · Mengunduh..."
-                                        OfflineStatus.FAILED -> "${row.artist} · Unduhan gagal"
-                                        OfflineStatus.REMOTE_ONLY,
-                                        OfflineStatus.QUEUED,
-                                        OfflineStatus.EVICTED -> "${row.artist} · ${row.asset.status.name.lowercase()}"
-                                    }
-                                    val statusColor = if (row.asset.status == OfflineStatus.FAILED) {
-                                        colors.errorPrimary
-                                    } else {
-                                        colors.textSecondary
-                                    }
                                     Text(
-                                        text = statusText,
+                                        text = "Cache • ${offlineAssets.size} lagu tersimpan",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = statusColor
+                                        color = colors.textSecondary
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDeleteOfflineAsset(row.asset.trackId) },
-                                    modifier = Modifier.size(48.dp)
+                            }
+                        }
+
+                        if (playlists.isNotEmpty()) {
+                            items(playlists.distinctBy { it.id }, key = { it.id }) { pl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tactileClickable(reduceMotion) { onSelectPlaylist(pl.id) }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Delete, "Hapus cache", tint = colors.errorPrimary)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.surfaceMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                            contentDescription = null,
+                                            tint = colors.accentPrimary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.name,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "Playlist • Tap untuk atur lagu",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { playlistPendingDelete = pl },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Hapus playlist ${pl.name}",
+                                            tint = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "create-pl-row") {
+                            LibraryUtilityActionRow(
+                                icon = Icons.Rounded.Add,
+                                title = "Buat playlist baru",
+                                isCircularIcon = true,
+                                reduceMotion = reduceMotion,
+                                onClick = {
+                                    newPlaylistName = ""
+                                    createError = null
+                                    showCreateDialog = true
+                                }
+                            )
+                        }
+
+                        item(key = "import-saf-row") {
+                            LibraryUtilityActionRow(
+                                icon = Icons.Rounded.FolderOpen,
+                                title = "Impor folder musik (SAF)",
+                                isCircularIcon = false,
+                                reduceMotion = reduceMotion,
+                                onClick = { safLauncher.launch(null) }
+                            )
+                        }
+
+                        item(key = "scan-device-row") {
+                            LibraryUtilityActionRow(
+                                icon = Icons.Rounded.Download,
+                                title = if (localScanRunning) "Memindai audio lokal..." else "Pindai musik di perangkat",
+                                isCircularIcon = false,
+                                reduceMotion = reduceMotion,
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
+                                        PackageManager.PERMISSION_GRANTED
+                                    if (granted) onScanMediaStore() else permLauncher.launch(audioPermission)
+                                }
+                            )
+                        }
+                    }
+
+                    1 -> {
+                        val totalUsed = offlineAssets.sumOf { it.asset.fileSizeBytes }
+                        item(key = "cache-summary") {
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Cache Terpakai",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "${formatBytesHuman(totalUsed)} dari kuota ${formatBytesHuman(cacheQuotaBytes)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showClearCacheConfirm = true },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Bersihkan")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (offlineAssets.isEmpty()) {
+                            item(key = "offline-empty") {
+                                EmptyStateCard(
+                                    title = "Belum ada lagu offline",
+                                    message = "Pilih 'Simpan Offline' pada menu lagu untuk mengunduh ke cache 2-level terverifikasi.",
+                                    icon = Icons.Rounded.DownloadDone
+                                )
+                            }
+                        } else {
+                            items(offlineAssets.distinctBy { it.asset.trackId }, key = { it.asset.trackId }) { row ->
+                                Surface(
+                                    color = colors.surface,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = row.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val statusText = when (row.asset.status) {
+                                                OfflineStatus.CACHED_VERIFIED -> "${row.artist} · ${row.codec} · ${formatBytesHuman(row.asset.fileSizeBytes)}"
+                                                OfflineStatus.DOWNLOADING -> "${row.artist} · Mengunduh..."
+                                                OfflineStatus.FAILED -> "${row.artist} · Unduhan gagal"
+                                                OfflineStatus.REMOTE_ONLY,
+                                                OfflineStatus.QUEUED,
+                                                OfflineStatus.EVICTED -> "${row.artist} · ${row.asset.status.name.lowercase()}"
+                                            }
+                                            val statusColor = if (row.asset.status == OfflineStatus.FAILED) {
+                                                colors.errorPrimary
+                                            } else {
+                                                colors.textSecondary
+                                            }
+                                            Text(
+                                                text = statusText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = statusColor
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteOfflineAsset(row.asset.trackId) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, "Hapus cache", tint = colors.errorPrimary)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            2 -> {
-                item(key = "local-actions") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
-                                    PackageManager.PERMISSION_GRANTED
-                                if (granted) onScanMediaStore() else permLauncher.launch(audioPermission)
-                            },
-                            enabled = !localScanRunning,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentPrimary,
-                                contentColor = colors.onAccent
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Text(if (localScanRunning) "Memindai..." else "Pindai Audio HP")
+                    else -> {
+                        item(key = "local-actions") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val granted = ContextCompat.checkSelfPermission(context, audioPermission) ==
+                                            PackageManager.PERMISSION_GRANTED
+                                        if (granted) onScanMediaStore() else permLauncher.launch(audioPermission)
+                                    },
+                                    enabled = !localScanRunning,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.accentPrimary,
+                                        contentColor = colors.onAccent
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Text(if (localScanRunning) "Memindai..." else "Pindai Audio HP")
+                                }
+                                OutlinedButton(
+                                    onClick = { safLauncher.launch(null) },
+                                    enabled = !localScanRunning,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                    Text(" Folder SAF")
+                                }
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { safLauncher.launch(null) },
-                            enabled = !localScanRunning,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-                            Text(" Folder SAF")
+
+                        if (permissionDeniedHint) {
+                            item(key = "perm-hint") {
+                                EmptyStateCard(
+                                    title = "Izin media tidak diberikan",
+                                    message = "Anda tetap bisa mengimpor folder musik spesifik melalui tombol Folder SAF tanpa izin penyimpanan penuh.",
+                                    actionLabel = "Pilih Folder SAF",
+                                    onAction = { safLauncher.launch(null) }
+                                )
+                            }
                         }
-                    }
-                }
 
-                if (permissionDeniedHint) {
-                    item(key = "perm-hint") {
-                        EmptyStateCard(
-                            title = "Izin media tidak diberikan",
-                            message = "Anda tetap bisa mengimpor folder musik spesifik melalui tombol Folder SAF tanpa izin penyimpanan penuh.",
-                            actionLabel = "Pilih Folder SAF",
-                            onAction = { safLauncher.launch(null) }
-                        )
-                    }
-                }
-
-                val combinedLocal = mixExports + localTracks
-                if (combinedLocal.isEmpty()) {
-                    item(key = "local-empty") {
-                        EmptyStateCard(
-                            title = "Pustaka lokal masih kosong",
-                            message = "Pindai audio perangkat atau pilih folder musik (MP3, FLAC, WAV, M4A, Opus).",
-                            icon = Icons.Rounded.LibraryMusic
-                        )
-                    }
-                } else {
-                    items(combinedLocal, key = { it.id }) { track ->
-                        Surface(
-                            color = colors.surface,
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            TrackRowItem(
-                                track = track,
-                                isActive = track.id == activeTrackId,
-                                reduceMotion = reduceMotion,
-                                onPlay = { onPlayTrack(track, combinedLocal) },
-                                onMore = { onOpenTrackActions(track) }
-                            )
+                        val combinedLocal = (mixExports + localTracks).distinctBy { it.id }
+                        if (combinedLocal.isEmpty()) {
+                            item(key = "local-empty") {
+                                EmptyStateCard(
+                                    title = "Pustaka lokal masih kosong",
+                                    message = "Pindai audio perangkat atau pilih folder musik (MP3, FLAC, WAV, M4A).",
+                                    icon = Icons.Rounded.LibraryMusic
+                                )
+                            }
+                        } else {
+                            items(combinedLocal, key = { it.id }) { track ->
+                                Surface(
+                                    color = colors.surface,
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    TrackRowItem(
+                                        track = track,
+                                        isActive = track.id == activeTrackId,
+                                        reduceMotion = reduceMotion,
+                                        onPlay = { onPlayTrack(track, combinedLocal) },
+                                        onMore = { onOpenTrackActions(track) },
+                                        onArtistClick = onOpenArtist
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -526,8 +555,7 @@ fun LibraryScreen(
         )
     }
 
-    if (playlistPendingDelete != null) {
-        val target = playlistPendingDelete!!
+    playlistPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { playlistPendingDelete = null },
             containerColor = colors.surface,
@@ -641,7 +669,10 @@ fun LibraryScreen(
                                     Text(
                                         text = row.track.artist,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary
+                                        color = colors.textSecondary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .tactileClickable(reduceMotion) { onOpenArtist(row.track.artist) }
                                     )
                                 }
                                 IconButton(
