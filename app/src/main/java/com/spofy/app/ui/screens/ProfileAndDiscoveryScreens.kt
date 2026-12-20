@@ -577,6 +577,7 @@ fun ListeningStatsOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
+            .navigationBarsPadding()
     ) {
         Box(
             modifier = Modifier
@@ -605,27 +606,24 @@ fun ListeningStatsOverlayScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            val selectedRangeIdx = ranges.indexOfFirst { it.first == rangeDays }.coerceAtLeast(0)
-            LiquidGlidingPillRow(
-                labels = ranges.map { it.second },
-                selectedIndex = selectedRangeIdx,
-                reduceMotion = reduceMotion,
-                onSelect = { idx -> onSelectRangeDays(ranges[idx].first) },
-                pillHeight = 36.dp,
-                horizontalSpacing = 8.dp
-            )
-        }
-
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "stats_range_pills", contentType = "pills") {
+                val selectedRangeIdx = ranges.indexOfFirst { it.first == rangeDays }.coerceAtLeast(0)
+                LiquidGlidingPillRow(
+                    labels = ranges.map { it.second },
+                    selectedIndex = selectedRangeIdx,
+                    reduceMotion = reduceMotion,
+                    onSelect = { idx -> onSelectRangeDays(ranges[idx].first) },
+                    pillHeight = 36.dp,
+                    horizontalSpacing = 8.dp,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+
             item(key = "stats_kpis", contentType = "kpis") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -773,6 +771,7 @@ fun RecentsOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
+            .navigationBarsPadding()
     ) {
         Box(
             modifier = Modifier
@@ -939,6 +938,7 @@ fun FullSettingsOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
+            .navigationBarsPadding()
     ) {
         // Spotify flat #1F1F1F app bar with centered bold title
         Box(

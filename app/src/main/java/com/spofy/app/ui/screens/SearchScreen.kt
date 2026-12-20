@@ -848,10 +848,10 @@ fun SearchScreen(
                                             ) {
                                                 Icon(Icons.Rounded.Person, null, tint = colors.textSecondary)
                                                 if (!topArtist.artworkUri.isNullOrBlank()) {
-                                                    AsyncImage(
-                                                        model = topArtist.artworkUri,
+                                                    SpofyArtworkImage(
+                                                        uri = topArtist.artworkUri,
                                                         contentDescription = topArtist.name,
-                                                        contentScale = ContentScale.Crop,
+                                                        sizeDp = 56.dp,
                                                         modifier = Modifier.fillMaxSize()
                                                     )
                                                 }
@@ -1094,10 +1094,10 @@ fun SearchDetailModalSheet(
                                 .background(colors.surfaceMuted)
                         ) {
                             if (!miniArt.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = miniArt,
+                                SpofyArtworkImage(
+                                    uri = miniArt,
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                                    sizeDp = 42.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1344,10 +1344,10 @@ fun SearchDetailModalSheet(
                             ) {
                                 Icon(Icons.Rounded.Album, null, tint = colors.textSecondary)
                                 if (!rel.artworkUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = rel.artworkUri,
+                                    SpofyArtworkImage(
+                                        uri = rel.artworkUri,
                                         contentDescription = rel.title,
-                                        contentScale = ContentScale.Crop,
+                                        sizeDp = 68.dp,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1435,10 +1435,10 @@ fun SearchDetailModalSheet(
                                         ) {
                                             Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(32.dp))
                                             if (!pl.artworkUri.isNullOrBlank()) {
-                                                AsyncImage(
-                                                    model = pl.artworkUri,
+                                                SpofyArtworkImage(
+                                                    uri = pl.artworkUri,
                                                     contentDescription = pl.title,
-                                                    contentScale = ContentScale.Crop,
+                                                    sizeDp = 142.dp,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }

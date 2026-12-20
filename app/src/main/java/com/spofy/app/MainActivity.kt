@@ -896,18 +896,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             slideInVertically(
                 animationSpec = spring(
                     dampingRatio = 0.92f,
-                    stiffness = 800f
+                    stiffness = 880f
                 ),
                 initialOffsetY = { it }
-            ) + fadeIn(tween(180))
+            ) + fadeIn(tween(150))
         },
         exit = if (reduceMotion) {
             fadeOut(tween(1))
         } else {
             slideOutVertically(
-                animationSpec = tween(220),
+                animationSpec = tween(180),
                 targetOffsetY = { it }
-            ) + fadeOut(tween(180))
+            ) + fadeOut(tween(140))
         },
         modifier = Modifier.fillMaxSize()
     ) {
@@ -1088,7 +1088,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         modifier = Modifier.fillMaxSize()
     ) {
         BackHandler(enabled = showStatsOverlay) { showStatsOverlay = false }
-        val statsNavPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp
+        val statsNavPad = 24.dp
         ListeningStatsOverlayScreen(
             rangeDays = statsRangeDays,
             stats = listeningStats,

@@ -1396,19 +1396,19 @@ fun PlaylistDetailOverlay(
                             collageArts.size >= 4 -> {
                                 Column(Modifier.fillMaxSize()) {
                                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                                        AsyncImage(collageArts[0], null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
-                                        AsyncImage(collageArts[1], null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
+                                        SpofyArtworkImage(collageArts[0], null, Modifier.weight(1f).fillMaxSize(), 110.dp)
+                                        SpofyArtworkImage(collageArts[1], null, Modifier.weight(1f).fillMaxSize(), 110.dp)
                                     }
                                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                                        AsyncImage(collageArts[2], null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
-                                        AsyncImage(collageArts[3], null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
+                                        SpofyArtworkImage(collageArts[2], null, Modifier.weight(1f).fillMaxSize(), 110.dp)
+                                        SpofyArtworkImage(collageArts[3], null, Modifier.weight(1f).fillMaxSize(), 110.dp)
                                     }
                                 }
                             }
-                            collageArts.isNotEmpty() -> AsyncImage(
-                                model = collageArts.first(),
+                            collageArts.isNotEmpty() -> SpofyArtworkImage(
+                                uri = collageArts.first(),
                                 contentDescription = playlistName,
-                                contentScale = ContentScale.Crop,
+                                sizeDp = 220.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                             else -> Icon(
@@ -1460,7 +1460,7 @@ fun PlaylistDetailOverlay(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (collageArts.isNotEmpty()) {
-                                    AsyncImage(collageArts.first(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    SpofyArtworkImage(collageArts.first(), null, Modifier.fillMaxSize(), 40.dp)
                                 } else {
                                     Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                                 }

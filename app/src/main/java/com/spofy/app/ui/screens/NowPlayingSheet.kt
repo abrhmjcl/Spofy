@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -123,6 +125,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -134,7 +137,12 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -167,6 +175,7 @@ import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.MiniEqualizerBars
+import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
@@ -317,8 +326,7 @@ fun NowPlayingPane(
                     }
                 }
         ) {
-            // 1:1 Spotify Now Playing Top Bar (hidden when Antrean full-sheet is open)
-            if (innerTab != 2) {
+            // 1:1 Spotify Now Playing Top Bar (stays steady so artwork never jumps when opening Antrean)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -481,14 +489,12 @@ fun NowPlayingPane(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
-                                    if (!track.artworkUri.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = track.artworkUri,
-                                            contentDescription = track.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                                    SpofyArtworkImage(
+                                        uri = track.artworkUri,
+                                        contentDescription = track.title,
+                                        sizeDp = 48.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
@@ -542,7 +548,6 @@ fun NowPlayingPane(
                         }
                     }
                 }
-            }
             }
 
             if (track == null) {
@@ -623,49 +628,62 @@ fun NowPlayingPane(
                                 isFavorite = isFavorite,
                                 onToggleFavorite = { onToggleFavorite(track) },
                                 onOpenPlaylistPicker = { showPlaylistSheet = true },
-                                ambientTopColor = ambientTopState.value,
+                                ambientTopColor = ambientTopTarget,
                                 onOpenArtist = onOpenArtist
                             )
                         }
                     }
 
-                    // Spotify-style Antrean slide-up Liquid Glass sheet over dimmed Album Artwork
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = innerTab == 2,
-                        enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(
-                            initialOffsetY = { it },
-                            animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(tween(200)),
-                        exit = if (reduceMotion) fadeOut(tween(1)) else slideOutVertically(
-                            targetOffsetY = { it },
-                            animationSpec = tween(200)
-                        ) + fadeOut(tween(150)),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        QueueTabContent(
-                            activeTrack = track,
-                            playbackState = playbackState,
-                            queue = queue,
-                            autoQueueLoading = autoQueueLoading,
-                            reduceMotion = reduceMotion,
-                            sleepTimerRemainingMs = sleepTimerRemainingMs,
-                            sleepTimerEndOfTrack = sleepTimerEndOfTrack,
-                            onDismissQueue = { innerTab = 0 },
-                            onTogglePlayPause = onTogglePlayPause,
-                            onToggleShuffle = onToggleShuffle,
-                            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
-                            onSetSleepTimerEndOfTrack = onSetSleepTimerEndOfTrack,
-                            onCancelSleepTimer = onCancelSleepTimer,
-                            onPlay = {
-                                onPlayQueueTrack(it)
-                                innerTab = 0
-                            },
-                            onMove = onMoveQueueItem,
-                            onRemove = onRemoveQueueItem,
-                            onOpenArtist = onOpenArtist
-                        )
-                    }
                 }
+            }
+        }
+
+        // Spotify-style Antrean expandable sheet (half-screen -> full-screen over unchanged Now Playing)
+        if (track != null) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = innerTab == 2,
+                enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+                ) + fadeIn(tween(160)),
+                exit = if (reduceMotion) fadeOut(tween(1)) else slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(180)
+                ) + fadeOut(tween(140)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .let {
+                        if (showDismissHandle) {
+                            it
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                        } else {
+                            it
+                        }
+                    }
+            ) {
+                QueueTabContent(
+                    activeTrack = track,
+                    playbackState = playbackState,
+                    queue = queue,
+                    autoQueueLoading = autoQueueLoading,
+                    reduceMotion = reduceMotion,
+                    sleepTimerRemainingMs = sleepTimerRemainingMs,
+                    sleepTimerEndOfTrack = sleepTimerEndOfTrack,
+                    onDismissQueue = { innerTab = 0 },
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleShuffle = onToggleShuffle,
+                    onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+                    onSetSleepTimerEndOfTrack = onSetSleepTimerEndOfTrack,
+                    onCancelSleepTimer = onCancelSleepTimer,
+                    onPlay = {
+                        onPlayQueueTrack(it)
+                        innerTab = 0
+                    },
+                    onMove = onMoveQueueItem,
+                    onRemove = onRemoveQueueItem,
+                    onOpenArtist = onOpenArtist
+                )
             }
         }
     }
@@ -902,10 +920,10 @@ private fun SpotifyLiquidPlayerContent(
                 modifier = Modifier.size(72.dp)
             )
             if (!track.artworkUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = track.artworkUri,
+                SpofyArtworkImage(
+                    uri = track.artworkUri,
                     contentDescription = "Artwork ${track.title}",
-                    contentScale = ContentScale.Crop,
+                    sizeDp = 360.dp,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1256,10 +1274,10 @@ private fun SpotifyLiquidPlayerContent(
                                 modifier = Modifier.size(24.dp)
                             )
                             if (!track.artworkUri.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = track.artworkUri,
+                                SpofyArtworkImage(
+                                    uri = track.artworkUri,
                                     contentDescription = track.artist,
-                                    contentScale = ContentScale.Crop,
+                                    sizeDp = 48.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1724,10 +1742,60 @@ private fun QueueTabContent(
     var showTimerSheet by remember { mutableStateOf(false) }
 
     var draggedTrackId by remember { mutableStateOf<String?>(null) }
-    var dragAccumPx by remember { mutableFloatStateOf(0f) }
-    val rowHeightPx = remember(density) { with(density) { 64.dp.toPx() } }
+    var dragInitialTopPx by remember { mutableFloatStateOf(0f) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var dragStartUpIdx by remember { mutableIntStateOf(-1) }
+    var localUpcoming by remember { mutableStateOf(upcomingQueue) }
+    var pendingDropIds by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(upcomingQueue, draggedTrackId) {
+        if (draggedTrackId == null) {
+            val expected = pendingDropIds
+            if (expected == null || upcomingQueue.map { it.id } == expected) {
+                pendingDropIds = null
+                localUpcoming = upcomingQueue
+            } else {
+                // Fallback sync in case parent rejected or altered the move
+                delay(220L)
+                if (draggedTrackId == null) {
+                    pendingDropIds = null
+                    localUpcoming = upcomingQueue
+                }
+            }
+        }
+    }
     val latestUniqueQueue by rememberUpdatedState(uniqueQueue)
     val latestOnMove by rememberUpdatedState(onMove)
+    val listState = rememberLazyListState()
+    val sheetScope = rememberCoroutineScope()
+    val expandFraction = remember { Animatable(0f) } // 0f = half-screen, 1f = full-screen
+    var handleDragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val autoScrollEdgePx = remember(density) { with(density) { 48.dp.toPx() } }
+    val autoScrollStepPx = remember(density) { with(density) { 8.dp.toPx() } }
+
+    LaunchedEffect(draggedTrackId) {
+        val activeDragId = draggedTrackId ?: return@LaunchedEffect
+        val key = "q_$activeDragId"
+        while (draggedTrackId == activeDragId) {
+            val layout = listState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == key }
+            if (info != null) {
+                val maxTop = (layout.viewportEndOffset - info.size).coerceAtLeast(layout.viewportStartOffset)
+                val desiredTop = (dragInitialTopPx + dragDeltaY)
+                    .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
+                val delta = when {
+                    desiredTop <= layout.viewportStartOffset + autoScrollEdgePx &&
+                        listState.canScrollBackward -> -autoScrollStepPx
+                    desiredTop + info.size >= layout.viewportEndOffset - autoScrollEdgePx &&
+                        listState.canScrollForward -> autoScrollStepPx
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    listState.scrollBy(delta)
+                }
+            }
+            delay(16L)
+        }
+    }
 
     val contextLabel = activeTrack.album.ifBlank { activeTrack.artist }
     val timerLabel = when {
@@ -1739,32 +1807,146 @@ private fun QueueTabContent(
         else -> "Pengatur Waktu"
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f))
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
     ) {
+        val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val collapsedPx = maxHeightPx * 0.56f
+        val expandedPx = (maxHeightPx - with(density) { 6.dp.toPx() }).coerceAtLeast(collapsedPx)
+        val travelPx = (expandedPx - collapsedPx).coerceAtLeast(1f)
+        val currentSheetPx = (collapsedPx + expandFraction.value * travelPx - handleDragOffsetPx)
+            .coerceIn(0f, expandedPx)
+
+        val queueNestedScroll = remember(travelPx, reduceMotion) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (draggedTrackId != null) return Offset.Zero
+                    // Finger dragged UP (scrolling down through queue) -> expand half sheet to full first
+                    if (available.y < 0f && expandFraction.value < 1f) {
+                        val deltaFrac = -available.y / travelPx
+                        val next = (expandFraction.value + deltaFrac).coerceIn(0f, 1f)
+                        val consumedY = -((next - expandFraction.value) * travelPx)
+                        sheetScope.launch { expandFraction.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    // Finger dragged DOWN while at very top of queue -> collapse full sheet back to half
+                    val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    if (available.y > 0f && atTop && expandFraction.value > 0f) {
+                        val deltaFrac = available.y / travelPx
+                        val next = (expandFraction.value - deltaFrac).coerceIn(0f, 1f)
+                        val consumedY = (expandFraction.value - next) * travelPx
+                        sheetScope.launch { expandFraction.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (draggedTrackId != null) return Velocity.Zero
+                    val cur = expandFraction.value
+                    if (cur > 0.01f && cur < 0.99f) {
+                        val target = when {
+                            available.y < -600f -> 1f
+                            available.y > 600f -> 0f
+                            cur >= 0.35f -> 1f
+                            else -> 0f
+                        }
+                        if (reduceMotion) {
+                            expandFraction.snapTo(target)
+                        } else {
+                            expandFraction.animateTo(
+                                targetValue = target,
+                                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
+                            )
+                        }
+                        return available
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        // Tapping the dimmed backdrop above the half-sheet dismisses Antrean
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissQueue
+                )
+        )
+
         Surface(
             color = Color(0xFF1A1A1A),
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             modifier = Modifier
-                .fillMaxSize()
-                .padding(top = 6.dp)
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(with(density) { currentSheetPx.toDp() })
+                .nestedScroll(queueNestedScroll)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Drag handle header matching Spotify Antrean sheet
+                // Drag handle header: drag up expands to full, drag down collapses to half or dismisses
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            var dragY = 0f
+                        .pointerInput(travelPx, reduceMotion) {
+                            var startFrac = 0f
+                            var totalDy = 0f
                             detectVerticalDragGestures(
-                                onDragStart = { dragY = 0f },
-                                onVerticalDrag = { _, dy -> dragY += dy },
-                                onDragEnd = { if (dragY > 110f) onDismissQueue() }
+                                onDragStart = {
+                                    startFrac = expandFraction.value
+                                    totalDy = 0f
+                                    handleDragOffsetPx = 0f
+                                },
+                                onVerticalDrag = { _, dy ->
+                                    totalDy += dy
+                                    val targetFrac = startFrac - (totalDy / travelPx)
+                                    if (targetFrac >= 0f) {
+                                        handleDragOffsetPx = 0f
+                                        sheetScope.launch { expandFraction.snapTo(targetFrac.coerceIn(0f, 1f)) }
+                                    } else {
+                                        sheetScope.launch { expandFraction.snapTo(0f) }
+                                        handleDragOffsetPx = (-targetFrac * travelPx).coerceAtLeast(0f)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val dismissThreshold = collapsedPx * 0.24f
+                                    if (handleDragOffsetPx > dismissThreshold) {
+                                        handleDragOffsetPx = 0f
+                                        onDismissQueue()
+                                    } else {
+                                        handleDragOffsetPx = 0f
+                                        val snapTarget = if (expandFraction.value >= 0.4f) 1f else 0f
+                                        sheetScope.launch {
+                                            if (reduceMotion) {
+                                                expandFraction.snapTo(snapTarget)
+                                            } else {
+                                                expandFraction.animateTo(
+                                                    snapTarget,
+                                                    spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = { handleDragOffsetPx = 0f }
                             )
                         }
-                        .clickable(onClick = onDismissQueue)
+                        .clickable {
+                            if (expandFraction.value < 0.5f) {
+                                sheetScope.launch {
+                                    if (reduceMotion) {
+                                        expandFraction.snapTo(1f)
+                                    } else {
+                                        expandFraction.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                }
+                            } else {
+                                onDismissQueue()
+                            }
+                        }
                         .padding(top = 10.dp, bottom = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1825,10 +2007,10 @@ private fun QueueTabContent(
                         contentAlignment = Alignment.Center
                     ) {
                         if (!activeTrack.artworkUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = activeTrack.artworkUri,
+                            SpofyArtworkImage(
+                                uri = activeTrack.artworkUri,
                                 contentDescription = activeTrack.title,
-                                contentScale = ContentScale.Crop,
+                                sizeDp = 48.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -1928,7 +2110,7 @@ private fun QueueTabContent(
                 }
 
                 // Upcoming tracks list with 3-bar drag reorder handle + swipe left to remove
-                if (upcomingQueue.isEmpty()) {
+                if (localUpcoming.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1943,16 +2125,19 @@ private fun QueueTabContent(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .clipToBounds(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
                     ) {
-                        itemsIndexed(upcomingQueue, key = { _, t -> "q_${t.id}" }) { _, item ->
+                        itemsIndexed(localUpcoming, key = { _, t -> "q_${t.id}" }) { _, item ->
                             val isDragged = draggedTrackId == item.id
+                            val itemKey = "q_${item.id}"
                             val dismissState = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { valState ->
-                                    if (valState == SwipeToDismissBoxValue.EndToStart) {
+                                    if (draggedTrackId == null && valState == SwipeToDismissBoxValue.EndToStart) {
                                         onRemove(item.id)
                                         true
                                     } else {
@@ -1960,34 +2145,86 @@ private fun QueueTabContent(
                                     }
                                 }
                             )
+                            val showDeleteBg by remember(dismissState) {
+                                derivedStateOf {
+                                    draggedTrackId == null &&
+                                        runCatching { dismissState.requireOffset() }.getOrDefault(0f) < -8f
+                                }
+                            }
                             SwipeToDismissBox(
                                 state = dismissState,
                                 enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = draggedTrackId == null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDragged) 10f else 0f)
+                                    .let { base ->
+                                        if (isDragged) {
+                                            base
+                                        } else {
+                                            base.animateItem(
+                                                fadeInSpec = null,
+                                                fadeOutSpec = null,
+                                                placementSpec = spring(
+                                                    dampingRatio = 0.92f,
+                                                    stiffness = Spring.StiffnessMediumLow
+                                                )
+                                            )
+                                        }
+                                    }
+                                    .graphicsLayer {
+                                        if (isDragged) {
+                                            val layout = listState.layoutInfo
+                                            val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
+                                            if (info != null) {
+                                                val maxTop = (layout.viewportEndOffset - info.size)
+                                                    .coerceAtLeast(layout.viewportStartOffset)
+                                                val clampedDesiredTop = (dragInitialTopPx + dragDeltaY)
+                                                    .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
+                                                translationY = clampedDesiredTop - info.offset.toFloat()
+                                            } else {
+                                                translationY = dragDeltaY
+                                            }
+                                            shadowElevation = 12.dp.toPx()
+                                        } else {
+                                            translationY = 0f
+                                            shadowElevation = 0f
+                                        }
+                                    },
                                 backgroundContent = {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Color(0xFF4A1D22))
-                                            .padding(end = 20.dp),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Hapus dari antrean",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                                    if (showDeleteBg) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xFF4A1D22))
+                                                .padding(end = 20.dp),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Hapus dari antrean",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     }
                                 }
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .offset {
-                                            IntOffset(0, if (isDragged) dragAccumPx.roundToInt() else 0)
-                                        }
-                                        .background(if (isDragged) Color(0xFF282828) else Color(0xFF1A1A1A))
-                                        .clickable { onPlay(item) }
+                                        .background(if (isDragged) Color(0xFF2A2A2A) else Color(0xFF1A1A1A))
+                                        .then(
+                                            if (isDragged) {
+                                                Modifier.border(
+                                                    width = 0.5.dp,
+                                                    color = Color.White.copy(alpha = 0.12f)
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .clickable(enabled = draggedTrackId == null) { onPlay(item) }
                                         .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -2000,10 +2237,10 @@ private fun QueueTabContent(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (!item.artworkUri.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = item.artworkUri,
+                                            SpofyArtworkImage(
+                                                uri = item.artworkUri,
                                                 contentDescription = null,
-                                                contentScale = ContentScale.Crop,
+                                                sizeDp = 48.dp,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
@@ -2043,30 +2280,79 @@ private fun QueueTabContent(
                                             .pointerInput(item.id) {
                                                 detectVerticalDragGestures(
                                                     onDragStart = {
+                                                        val startInfo = listState.layoutInfo.visibleItemsInfo
+                                                            .firstOrNull { it.key == itemKey }
                                                         draggedTrackId = item.id
-                                                        dragAccumPx = 0f
+                                                        dragStartUpIdx = localUpcoming.indexOfFirst { it.id == item.id }
+                                                        dragInitialTopPx = startInfo?.offset?.toFloat() ?: 0f
+                                                        dragDeltaY = 0f
                                                     },
                                                     onDragEnd = {
+                                                        val startIdx = dragStartUpIdx
+                                                        val finalList = localUpcoming
+                                                        val finalIdx = finalList.indexOfFirst { it.id == item.id }
+                                                        val qNow = latestUniqueQueue
+                                                        if (startIdx >= 0 && finalIdx >= 0 && startIdx != finalIdx) {
+                                                            val fromQ = qNow.indexOfFirst { it.id == item.id }
+                                                            val neighborIdx = if (finalIdx > startIdx) finalIdx - 1 else finalIdx + 1
+                                                            val neighborId = finalList.getOrNull(neighborIdx)?.id
+                                                            val toQ = if (neighborId != null) {
+                                                                qNow.indexOfFirst { it.id == neighborId }
+                                                            } else {
+                                                                -1
+                                                            }
+                                                            if (fromQ >= 0 && toQ >= 0 && fromQ != toQ) {
+                                                                pendingDropIds = finalList.map { it.id }
+                                                                latestOnMove(fromQ, toQ)
+                                                            }
+                                                        }
                                                         draggedTrackId = null
-                                                        dragAccumPx = 0f
+                                                        dragStartUpIdx = -1
+                                                        dragDeltaY = 0f
                                                     },
                                                     onDragCancel = {
                                                         draggedTrackId = null
-                                                        dragAccumPx = 0f
+                                                        dragStartUpIdx = -1
+                                                        dragDeltaY = 0f
+                                                        localUpcoming = upcomingQueue
                                                     },
                                                     onVerticalDrag = { change, dragAmount ->
                                                         change.consume()
-                                                        dragAccumPx += dragAmount
-                                                        val listNow = latestUniqueQueue
-                                                        val curIdx = listNow.indexOfFirst { it.id == item.id }
+                                                        dragDeltaY += dragAmount
+                                                        val layout = listState.layoutInfo
+                                                        val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
+                                                            ?: return@detectVerticalDragGestures
+                                                        val maxTop = (layout.viewportEndOffset - info.size)
+                                                            .coerceAtLeast(layout.viewportStartOffset)
+                                                        val clampedTop = (dragInitialTopPx + dragDeltaY)
+                                                            .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
+                                                        val desiredCenterY = clampedTop + info.size / 2f
+                                                        val curList = localUpcoming
+                                                        val curIdx = curList.indexOfFirst { it.id == item.id }
                                                         if (curIdx == -1) return@detectVerticalDragGestures
-                                                        val threshold = rowHeightPx * 0.55f
-                                                        if (dragAccumPx > threshold && curIdx < listNow.lastIndex) {
-                                                            latestOnMove(curIdx, curIdx + 1)
-                                                            dragAccumPx -= rowHeightPx
-                                                        } else if (dragAccumPx < -threshold && curIdx > 0) {
-                                                            latestOnMove(curIdx, curIdx - 1)
-                                                            dragAccumPx += rowHeightPx
+
+                                                        val prevTrack = curList.getOrNull(curIdx - 1)
+                                                        val prevInfo = prevTrack?.let { pt ->
+                                                            layout.visibleItemsInfo.firstOrNull { it.key == "q_${pt.id}" }
+                                                        }
+                                                        val nextTrack = curList.getOrNull(curIdx + 1)
+                                                        val nextInfo = nextTrack?.let { nt ->
+                                                            layout.visibleItemsInfo.firstOrNull { it.key == "q_${nt.id}" }
+                                                        }
+
+                                                        when {
+                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size / 2f -> {
+                                                                val mutable = curList.toMutableList()
+                                                                val moved = mutable.removeAt(curIdx)
+                                                                mutable.add(curIdx - 1, moved)
+                                                                localUpcoming = mutable
+                                                            }
+                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size / 2f -> {
+                                                                val mutable = curList.toMutableList()
+                                                                val moved = mutable.removeAt(curIdx)
+                                                                mutable.add(curIdx + 1, moved)
+                                                                localUpcoming = mutable
+                                                            }
                                                         }
                                                     }
                                                 )
@@ -2076,7 +2362,7 @@ private fun QueueTabContent(
                                         Icon(
                                             imageVector = Icons.Rounded.Reorder,
                                             contentDescription = "Geser urutan ${item.title}",
-                                            tint = Color(0xFF6F6F6F),
+                                            tint = if (isDragged) Color.White else Color(0xFF6F6F6F),
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }

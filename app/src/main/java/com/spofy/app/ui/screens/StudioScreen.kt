@@ -137,6 +137,7 @@ import com.spofy.app.audio.studio.VolumeTransitionStyle
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.components.EmptyStateCard
+import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.SpofyConfirmDialog
 import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
@@ -1277,10 +1278,10 @@ fun StudioScreen(
                                 ) {
                                     Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary)
                                     if (!track.artworkUri.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = track.artworkUri,
+                                        SpofyArtworkImage(
+                                            uri = track.artworkUri,
                                             contentDescription = null,
-                                            contentScale = ContentScale.Crop,
+                                            sizeDp = 44.dp,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1358,10 +1359,10 @@ private fun CompactDeckBadgeButton(
                         modifier = Modifier.size(16.dp)
                     )
                 } else if (!track?.artworkUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = track?.artworkUri,
+                    SpofyArtworkImage(
+                        uri = track?.artworkUri,
                         contentDescription = track?.title,
-                        contentScale = ContentScale.Crop,
+                        sizeDp = 32.dp,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

@@ -762,7 +762,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             combine(_searchQuery, _searchFilter, _losslessLocalOnly) { q, f, lossless ->
                 Triple(q, f, lossless)
             }
-                .debounce(320L)
+                .debounce(200L)
                 .distinctUntilChanged()
                 .collectLatest { (query, filter, lossless) ->
                     val trimmed = query.trim()
