@@ -37,7 +37,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
@@ -931,8 +930,6 @@ fun FullSettingsOverlayScreen(
         1 -> "Wilayah chart"
         2 -> "Playback"
         3 -> "Penyimpanan dan offline"
-        4 -> "Privasi dan keamanan"
-        5 -> "Tentang"
         else -> "Pengaturan"
     }
 
@@ -1027,19 +1024,11 @@ fun FullSettingsOverlayScreen(
                             onClick = { activeSubPage = 1 }
                         )
                     }
-                    item(key = "set_cat_privacy") {
-                        SpotifySettingsCategoryRow(
-                            icon = Icons.Outlined.Lock,
-                            title = "Privasi dan keamanan",
-                            subtitle = "Keamanan backend · Screenshot diizinkan",
-                            onClick = { activeSubPage = 4 }
-                        )
-                    }
                     item(key = "set_cat_playback") {
                         SpotifySettingsCategoryRow(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
                             title = "Playback",
-                            subtitle = "Normalisasi volume · Equalizer · Bypass DSP",
+                            subtitle = "Normalisasi volume · Bypass DSP · Offset BT",
                             onClick = { activeSubPage = 2 }
                         )
                     }
@@ -1052,12 +1041,33 @@ fun FullSettingsOverlayScreen(
                         )
                     }
                     item(key = "set_cat_about") {
-                        SpotifySettingsCategoryRow(
-                            icon = Icons.Outlined.Info,
-                            title = "Tentang",
-                            subtitle = "Spofy · Versi 1.0.0",
-                            onClick = { activeSubPage = 5 }
-                        )
+                        // Static Tentang row (no new sub-page, no redundant usage disclaimer)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Tentang",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, fontSize = 16.sp),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Spofy · Versi 1.0.0",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1138,7 +1148,7 @@ fun FullSettingsOverlayScreen(
                     }
                 }
 
-                3 -> LazyColumn(
+                else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
                 ) {
@@ -1191,41 +1201,6 @@ fun FullSettingsOverlayScreen(
                             }
                         }
                     }
-                }
-
-                4 -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
-                ) {
-                    item(key = "pr_hdr") { SpotifySettingsSectionHeader("Keamanan backend") }
-                    item(key = "pr_tls") {
-                        SpotifySettingsInfoRow("Koneksi HTTPS-Only", "Seluruh permintaan jaringan wajib memakai TLS terenkripsi.")
-                    }
-                    item(key = "pr_ssrf") {
-                        SpotifySettingsInfoRow("Filter host SSRF", "Alamat lokal dan IP privat ditolak oleh validasi jaringan.")
-                    }
-                    item(key = "pr_storage") {
-                        SpotifySettingsInfoRow("Validasi path & SQL", "Nama file ekspor dan query lokal disanitasi sebelum diproses.")
-                    }
-                    item(key = "pr_backup") {
-                        SpotifySettingsInfoRow("Cadangan otomatis nonaktif", "AllowBackup dimatikan agar data lokal tidak ikut tersalin keluar perangkat.")
-                    }
-                    item(key = "pr_div") {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
-                    }
-                    item(key = "pr_screen_hdr") { SpotifySettingsSectionHeader("Tangkapan layar") }
-                    item(key = "pr_screen") {
-                        SpotifySettingsInfoRow("Screenshot diizinkan", "Layar aplikasi tidak diblokir FLAG_SECURE sehingga tangkapan layar berjalan normal.")
-                    }
-                }
-
-                else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
-                ) {
-                    item(key = "ab_hdr") { SpotifySettingsSectionHeader("Aplikasi") }
-                    item(key = "ab_ver") { SpotifySettingsInfoRow("Versi", "1.0.0") }
-                    item(key = "ab_mode") { SpotifySettingsInfoRow("Penggunaan", "Aplikasi pemutar musik pribadi.") }
                 }
             }
         }

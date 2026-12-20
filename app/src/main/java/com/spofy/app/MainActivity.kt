@@ -105,16 +105,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -388,6 +398,57 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 else -> fallbackBottomReserve
             }
 
+            // Video-matched Liquid Glass dock morph state:
+            // Expanded (1f) = full mini-player stacked above full-width nav bar.
+            // Collapsed (0f) = compact circular artwork puck with progress ring beside narrower nav bar.
+            var isDockExpanded by remember { mutableStateOf(true) }
+            LaunchedEffect(selectedTabIndex, activeTrack?.id) {
+                isDockExpanded = true
+            }
+            val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(isDockExpanded, hasMiniPlayer, reduceMotion) {
+                val target = if (!hasMiniPlayer || isDockExpanded) 1f else 0f
+                if (reduceMotion) {
+                    dockExpandAnim.snapTo(target)
+                } else {
+                    dockExpandAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = 380f
+                        )
+                    )
+                }
+            }
+            val dockScrollConnection = remember {
+                object : NestedScrollConnection {
+                    private var downAccum = 0f
+                    private var upAccum = 0f
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource
+                    ): Offset {
+                        if (consumed.y < -1f) {
+                            downAccum += -consumed.y
+                            upAccum = 0f
+                            if (downAccum > 90f && isDockExpanded) {
+                                isDockExpanded = false
+                                downAccum = 0f
+                            }
+                        } else if (consumed.y > 1f) {
+                            upAccum += consumed.y
+                            downAccum = 0f
+                            if (upAccum > 48f && !isDockExpanded) {
+                                isDockExpanded = true
+                                upAccum = 0f
+                            }
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+
             Row(modifier = Modifier.fillMaxSize()) {
                 if (isTabletRail || isDesktopTwoPane) {
                     SpofyNavigationRail(
@@ -403,6 +464,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     modifier = Modifier
                         .weight(if (isDesktopTwoPane) 0.62f else 1f)
                         .fillMaxHeight()
+                        .nestedScroll(dockScrollConnection)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (selectedTab == SpofyTab.STUDIO) {
@@ -703,18 +765,19 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     }
 
                     if (!isDesktopTwoPane && !isEditingPlaylistOverlay) {
+                        val stableDockReserve = navBarInsetDp + (if (hasMiniPlayer) 166.dp else 102.dp)
+                        LaunchedEffect(stableDockReserve) {
+                            measuredBottomDockDp = stableDockReserve
+                        }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .onSizeChanged { size ->
-                                    measuredBottomDockDp = with(density) { size.height.toDp() }
-                                }
                                 .background(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
                                             0.00f to Color.Transparent,
-                                            0.18f to colors.background.copy(alpha = 0.94f),
+                                            0.22f to colors.background.copy(alpha = 0.88f),
                                             1.00f to colors.background
                                         )
                                     )
@@ -722,11 +785,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 .windowInsetsPadding(WindowInsets.navigationBars)
                                 .padding(start = 10.dp, end = 10.dp, top = 22.dp, bottom = 8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                activeTrack?.let { track ->
+                            val currentTrack = activeTrack
+                            if (isTabletRail) {
+                                currentTrack?.let { track ->
                                     FloatingMiniPlayerDock(
                                         track = track,
                                         playbackState = playbackState,
@@ -741,14 +802,26 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onSkipNext = viewModel::skipNext
                                     )
                                 }
-
-                                if (!isTabletRail) {
-                                    FloatingGlassBottomNavBar(
-                                        selectedTab = selectedTab,
-                                        reduceMotion = reduceMotion,
-                                        onSelectTab = { selectedTabIndex = it.ordinal }
-                                    )
-                                }
+                            } else {
+                                LiquidMorphingBottomDock(
+                                    selectedTab = selectedTab,
+                                    activeTrack = currentTrack,
+                                    playbackState = playbackState,
+                                    positionMsFlow = viewModel.playbackPositionMs,
+                                    lyricsState = lyricsState,
+                                    bluetoothOffsetMs = bluetoothOffsetMs,
+                                    reduceMotion = reduceMotion,
+                                    tickersActive = !showNowPlayingSheet,
+                                    expandProgressState = dockExpandAnim.asState(),
+                                    onSelectTab = {
+                                        isDockExpanded = true
+                                        selectedTabIndex = it.ordinal
+                                    },
+                                    onOpenNowPlaying = { showNowPlayingSheet = true },
+                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                    onSkipPrev = viewModel::skipPrevious,
+                                    onSkipNext = viewModel::skipNext
+                                )
                             }
                         }
                     }
@@ -1403,6 +1476,295 @@ private fun SpofyTopHeader(
                         contentDescription = "Buka Equalizer dan Sinyal Audio",
                         tint = if (dspActive) colors.accentPrimary else colors.textPrimary
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiquidMorphingBottomDock(
+    selectedTab: SpofyTab,
+    activeTrack: TrackEntity?,
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    reduceMotion: Boolean,
+    tickersActive: Boolean,
+    expandProgressState: androidx.compose.runtime.State<Float>,
+    onSelectTab: (SpofyTab) -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val density = LocalDensity.current
+    val navHeightPx = with(density) { 64.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val puckSizePx = with(density) { 64.dp.roundToPx() }
+    val hasTrack = activeTrack != null
+
+    val duration = if (activeTrack != null) {
+        playbackState.durationMs.coerceAtLeast(activeTrack.durationMs).coerceAtLeast(1L)
+    } else 1L
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
+    val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
+    val isError = playbackState.state == PlaybackLifecycleState.ERROR
+
+    val effectivePosMs by rememberSmoothPositionMs(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying && hasTrack && tickersActive,
+        trackOffsetMs = 0,
+        bluetoothOffsetMs = 0,
+        throttleMs = 120L
+    )
+    val trackFraction = (effectivePosMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+
+    // Single layout pass drives both navbar width & mini-player puck->capsule morph without parent relayouts!
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (hasTrack) 136.dp else 64.dp)
+    ) {
+        // Bottom Nav Pill — smoothly narrows right-side once puck clears vertically so labels never collide!
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .layout { measurable, constraints ->
+                    val p = if (hasTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
+                    val navP = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                    val reserveRight = ((puckSizePx + gapPx) * (1f - navP)).roundToInt()
+                    val navW = (constraints.maxWidth - reserveRight).coerceAtLeast(puckSizePx * 2)
+                    val placeable = measurable.measure(
+                        Constraints.fixed(width = navW, height = navHeightPx)
+                    )
+                    layout(constraints.maxWidth, navHeightPx) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+        ) {
+            FloatingGlassBottomNavBar(
+                selectedTab = selectedTab,
+                reduceMotion = reduceMotion,
+                onSelectTab = onSelectTab
+            )
+        }
+
+        // Morphing Mini-Player: exact video choreography — puck lifts above navbar FIRST, then widens left!
+        if (activeTrack != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val p = expandProgressState.value.coerceIn(0f, 1f)
+                        val liftP = (p / 0.58f).coerceIn(0f, 1f)
+                        val widthP = ((p - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        val curW = (puckSizePx + (constraints.maxWidth - puckSizePx) * widthP).roundToInt()
+                            .coerceIn(puckSizePx, constraints.maxWidth)
+                        val curX = constraints.maxWidth - curW
+                        val curY = ((navHeightPx + gapPx) * (1f - liftP)).roundToInt()
+                        val placeable = measurable.measure(
+                            Constraints.fixed(width = curW, height = navHeightPx)
+                        )
+                        layout(constraints.maxWidth, navHeightPx + gapPx + navHeightPx) {
+                            placeable.placeRelative(curX, curY)
+                        }
+                    }
+            ) {
+                val p = expandProgressState.value.coerceIn(0f, 1f)
+                val widthP = ((p - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                val cornerDp = (32f - 10f * widthP).dp
+                val artCornerDp = (24f - 14f * widthP).dp
+                val contentAlpha = ((widthP - 0.22f) / 0.55f).coerceIn(0f, 1f)
+                val ringAlpha = (1f - widthP * 3.0f).coerceIn(0f, 1f)
+                val capsuleShape = RoundedCornerShape(cornerDp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassContainer(colors = colors, shape = capsuleShape, elevation = 0.dp)
+                        .drawWithContent {
+                            drawContent()
+                            if (ringAlpha > 0.01f) {
+                                // Draw strictly as a circle hugging the 64dp artwork puck (never stretches to an oval!)
+                                val strokePx = 2.4.dp.toPx()
+                                val ringDia = size.height - strokePx - 3.dp.toPx()
+                                val inset = (size.height - ringDia) / 2f
+                                val arcSize = Size(ringDia, ringDia)
+                                drawArc(
+                                    color = Color.White.copy(alpha = 0.16f * ringAlpha),
+                                    startAngle = -90f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = colors.accentPrimary.copy(alpha = ringAlpha),
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * trackFraction,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                        .clip(capsuleShape)
+                        .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
+                ) {
+                    // Artwork sits centered at p=0 (8dp inset on 64dp puck) and stays at 8dp start inset at p=1!
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 8.dp)
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(artCornerDp))
+                            .background(colors.surfaceMuted),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = activeTrack.artworkUri to activeTrack.id,
+                            transitionSpec = {
+                                if (reduceMotion) fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                else (fadeIn(tween(200)) + scaleIn(initialScale = 0.88f)) togetherWith fadeOut(tween(140))
+                            },
+                            label = "MorphArtwork"
+                        ) { (artUri, _) ->
+                            if (!artUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = artUri,
+                                    contentDescription = activeTrack.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = colors.accentPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Title / lyrics / transport fade + slide smoothly inside expanded capsule
+                    if (contentAlpha > 0.01f) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 66.dp, end = 6.dp)
+                                .graphicsLayer {
+                                    alpha = contentAlpha
+                                    translationX = (1f - contentAlpha) * 14.dp.toPx()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeTrack.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = if (tickersActive && p > 0.92f) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                                )
+                                if (tickersActive) {
+                                    MiniPlayerLyricStrip(
+                                        artist = activeTrack.artist,
+                                        isBuffering = isBuffering,
+                                        isError = isError,
+                                        isPlaying = isPlaying,
+                                        positionMsFlow = positionMsFlow,
+                                        lyricsState = lyricsState,
+                                        bluetoothOffsetMs = bluetoothOffsetMs,
+                                        reduceMotion = reduceMotion
+                                    )
+                                } else {
+                                    Text(
+                                        text = activeTrack.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            val controlsEnabled = p > 0.72f
+                            IconButton(
+                                onClick = onSkipPrev,
+                                enabled = controlsEnabled,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Lagu sebelumnya",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onTogglePlayPause,
+                                enabled = controlsEnabled,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                when {
+                                    isBuffering -> CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = colors.accentPrimary,
+                                        strokeWidth = 2.5.dp
+                                    )
+                                    isPlaying -> Icon(
+                                        imageVector = Icons.Rounded.Pause,
+                                        contentDescription = "Jeda",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Putar",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onSkipNext,
+                                enabled = controlsEnabled,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = "Lagu berikutnya",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+
+                        // Thin bottom progress hairline fades in as capsule finishes expanding
+                        if (tickersActive && p > 0.45f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .graphicsLayer { alpha = ((p - 0.45f) / 0.50f).coerceIn(0f, 1f) }
+                            ) {
+                                MiniPlayerProgressBar(
+                                    positionMsFlow = positionMsFlow,
+                                    durationMs = duration,
+                                    color = colors.accentPrimary,
+                                    trackColor = colors.surfaceMuted
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
