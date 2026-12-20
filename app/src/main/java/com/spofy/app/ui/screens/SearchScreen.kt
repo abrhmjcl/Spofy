@@ -642,7 +642,7 @@ fun SearchScreen(
                         track = track,
                         isActive = track.id == activeTrackId,
                         reduceMotion = reduceMotion,
-                        onPlay = { onPlayTrack(track, state.localResults) },
+                        onPlay = { onPlayTrack(track, emptyList()) },
                         onMore = { onOpenTrackActions(track) },
                         onArtistClick = onOpenArtistByName,
                         trailingActionAfterMore = {
@@ -679,7 +679,7 @@ fun SearchScreen(
                             }
                         } else {
                             itemsIndexed(
-                                items = state.albums,
+                                items = state.albums.distinctBy { it.id },
                                 key = { _, album -> "salb_${album.id}" },
                                 contentType = { _, _ -> "album_row" }
                             ) { _, album ->
@@ -733,7 +733,7 @@ fun SearchScreen(
                             }
                         } else {
                             itemsIndexed(
-                                items = state.artists,
+                                items = state.artists.distinctBy { it.id },
                                 key = { _, artist -> "sart_${artist.id}" },
                                 contentType = { _, _ -> "artist_row" }
                             ) { _, artist ->
@@ -912,7 +912,7 @@ fun SearchScreen(
                                     track = track,
                                     isActive = track.id == activeTrackId,
                                     reduceMotion = reduceMotion,
-                                    onPlay = { onPlayTrack(track, uniqueOnline) },
+                                    onPlay = { onPlayTrack(track, emptyList()) },
                                     onMore = { onOpenTrackActions(track) },
                                     onArtistClick = onOpenArtistByName,
                                     trailingActionAfterMore = {
@@ -1137,7 +1137,7 @@ fun SearchDetailModalSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = "Putar semua",
-                                        tint = Color.Black,
+                                        tint = colors.onAccent,
                                         modifier = Modifier.size(30.dp)
                                     )
                                 }
@@ -1844,7 +1844,7 @@ private fun CategoryHubOverlay(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(hub.playlists, key = { _, a -> "halb_${a.id}" }) { _, alb ->
+                        itemsIndexed(hub.playlists.distinctBy { it.id }, key = { _, a -> "halb_${a.id}" }) { _, alb ->
                             Column(
                                 modifier = Modifier
                                     .width(138.dp)

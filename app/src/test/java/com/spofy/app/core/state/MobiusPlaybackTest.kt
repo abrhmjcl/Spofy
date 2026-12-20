@@ -63,4 +63,29 @@ class MobiusPlaybackTest {
         assertEquals(12_000L, afterTick.model.positionMs)
         assertEquals(26_000L, afterTick.model.durationMs)
     }
+
+    @Test
+    fun `seek preserves positive target while duration is still unknown`() {
+        val buffering = PlaybackSessionModel(
+            state = PlaybackLifecycleState.BUFFERING,
+            activeTrackId = "ytm:seek",
+            durationMs = 0L
+        )
+        val afterSeek = PlaybackSessionUpdate.update(buffering, PlaybackEvent.Seek(45_000L))
+        assertEquals(45_000L, afterSeek.model.positionMs)
+    }
+
+    @Test
+    fun `resume from BUFFERING transitions to PLAYING while IDLE stays blocked`() {
+        val buffering = PlaybackSessionModel(
+            state = PlaybackLifecycleState.BUFFERING,
+            activeTrackId = "ytm:buf"
+        )
+        val resumed = PlaybackSessionUpdate.update(buffering, PlaybackEvent.Resume)
+        assertEquals(PlaybackLifecycleState.PLAYING, resumed.model.state)
+
+        val idle = PlaybackSessionModel(state = PlaybackLifecycleState.IDLE, activeTrackId = "ytm:idle")
+        val blocked = PlaybackSessionUpdate.update(idle, PlaybackEvent.Resume)
+        assertEquals(PlaybackLifecycleState.IDLE, blocked.model.state)
+    }
 }

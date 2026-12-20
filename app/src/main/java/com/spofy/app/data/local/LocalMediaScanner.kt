@@ -110,6 +110,7 @@ class LocalMediaScanner(
             ?: return@withContext 0
         val batch = mutableListOf<TrackEntity>()
         val pendingDirs = ArrayDeque<DocumentFile>().apply { addLast(root) }
+        val visitedDirUris = mutableSetOf<String>(root.uri.toString())
         var total = 0
         val now = System.currentTimeMillis()
 
@@ -119,7 +120,10 @@ class LocalMediaScanner(
             for (file in children) {
                 val isDir = runCatching { file.isDirectory }.getOrDefault(false)
                 if (isDir) {
-                    pendingDirs.addLast(file)
+                    val uriKey = file.uri.toString()
+                    if (visitedDirUris.add(uriKey) && visitedDirUris.size <= 500) {
+                        pendingDirs.addLast(file)
+                    }
                 } else if (runCatching { file.isFile }.getOrDefault(false) &&
                     isSupportedAudio(file.name.orEmpty(), file.type.orEmpty())
                 ) {

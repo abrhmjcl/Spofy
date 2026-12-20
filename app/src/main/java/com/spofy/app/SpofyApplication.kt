@@ -18,20 +18,63 @@ import com.spofy.app.data.local.LocalMediaScanner
 import com.spofy.app.data.preferences.PreferencesRepository
 import com.spofy.app.data.remote.LrclibClient
 import com.spofy.app.data.remote.YouTubeMusicClient
+import com.spofy.app.core.security.SecurityGuard
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
+
+    private val safeRedirectInterceptor = Interceptor { chain ->
+        var request = chain.request()
+        var response = chain.proceed(request)
+        var hops = 0
+        while (response.isRedirect && hops < 5) {
+            val location = response.header("Location") ?: break
+            val resolved = request.url.resolve(location)
+                ?: run {
+                    response.close()
+                    throw IOException("Invalid redirect target")
+                }
+            val resolvedStr = resolved.toString()
+            if (!SecurityGuard.isSafeRemoteHttpsUrl(resolvedStr, resolveDns = true)) {
+                response.close()
+                throw IOException("Blocked untrusted redirect target")
+            }
+            val method = when {
+                response.code == 303 -> "GET"
+                response.code == 301 || response.code == 302 -> if (request.method == "HEAD") "HEAD" else "GET"
+                else -> request.method
+            }
+            val body = if (method == request.method) request.body else null
+            val sameHost = request.url.host.equals(resolved.host, ignoreCase = true)
+            val nextReqBuilder = request.newBuilder()
+                .url(resolved)
+                .method(method, body)
+            if (!sameHost) {
+                nextReqBuilder.removeHeader("Authorization")
+                nextReqBuilder.removeHeader("Cookie")
+            }
+            response.close()
+            request = nextReqBuilder.build()
+            response = chain.proceed(request)
+            hops++
+        }
+        response
+    }
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(safeRedirectInterceptor)
         .build()
 
     // Dedicated OkHttp pool for Coil artwork so image bursts never starve audio/API calls

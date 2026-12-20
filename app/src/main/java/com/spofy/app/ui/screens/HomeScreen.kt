@@ -120,8 +120,33 @@ fun HomeScreen(
             .take(12)
     }
     val uniqueRecents = remember(recentHistory) { recentHistory.distinctBy { it.track.id }.take(10) }
-    val savedTracks = remember(favoriteTracks, localTracks, offlineAssets) {
-        (favoriteTracks + localTracks).distinctBy { it.id }
+    val savedTracks = remember(favoriteTracks, localTracks, offlineAssets, uniqueTracks) {
+        val offlineIds = offlineAssets
+            .filter { it.asset.status == com.spofy.app.data.db.OfflineStatus.CACHED_VERIFIED }
+            .map { it.asset.trackId }
+            .toSet()
+        val offlineFromAssets = offlineAssets
+            .filter { it.asset.trackId in offlineIds }
+            .map { row ->
+                TrackEntity(
+                    id = row.asset.trackId,
+                    sourceType = com.spofy.app.data.db.SourceType.YT_MUSIC,
+                    externalId = row.asset.trackId.removePrefix("ytm:"),
+                    title = row.title,
+                    artist = row.artist,
+                    album = row.album,
+                    durationMs = row.durationMs,
+                    codec = row.codec,
+                    sampleRateHz = 48_000,
+                    bitDepth = 16,
+                    bitrateKbps = row.bitrateKbps,
+                    isLossless = false,
+                    streamOrUri = row.asset.localCachePath,
+                    artworkUri = row.artworkUri,
+                    updatedAtMs = row.asset.lastAccessedMs
+                )
+            }
+        (favoriteTracks + localTracks + offlineFromAssets).distinctBy { it.id }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -418,7 +443,7 @@ fun HomeScreen(
                                                         isLikedCard = false,
                                                         isActive = entry.track.id == activeTrackId,
                                                         isMixed = false,
-                                                        onClick = { onPlayTrack(entry.track, uniqueTracks) },
+                                                        onClick = { onPlayTrack(entry.track, emptyList()) },
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                 }
@@ -461,7 +486,7 @@ fun HomeScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .width(108.dp)
-                                                    .clickable { onPlayTrack(tr, uniqueRecents.map { it.track }) },
+                                                    .clickable { onPlayTrack(tr, emptyList()) },
                                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Box(
@@ -572,7 +597,7 @@ fun HomeScreen(
                                         Column(
                                             modifier = Modifier
                                                 .width(148.dp)
-                                                .clickable { onPlayTrack(tr, uniqueTracks) },
+                                                .clickable { onPlayTrack(tr, emptyList()) },
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Box(
@@ -684,7 +709,7 @@ fun HomeScreen(
                                     isActive = track.id == activeTrackId,
                                     reduceMotion = reduceMotion,
                                     rankLabel = "%02d".format(idx + 1),
-                                    onPlay = { onPlayTrack(track, uniqueTracks) },
+                                    onPlay = { onPlayTrack(track, emptyList()) },
                                     onMore = { onOpenTrackActions(track) },
                                     onArtistClick = onOpenArtist
                                 )

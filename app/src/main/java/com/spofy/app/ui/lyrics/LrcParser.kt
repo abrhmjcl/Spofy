@@ -32,7 +32,9 @@ object LrcParser {
     const val MAX_LYRIC_BYTES = 512 * 1024
     const val MAX_LYRIC_LINES = 2000
 
-    private val LINE_TAG = Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?](.*)$""")
+    private val LINE_TAG_PREFIX = Regex("""^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?])+)(.*)$""")
+    private val SINGLE_TAG = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    private val OFFSET_TAG = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
     private val WORD_TAG = Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
 
     fun parse(rawContent: String): ParsedLyrics {
@@ -43,40 +45,73 @@ object LrcParser {
         val rawLines = cleaned.lineSequence().take(MAX_LYRIC_LINES).toList()
 
         val syncedLines = mutableListOf<LyricLine>()
+        var globalOffsetMs = 0L
         var hasWordTags = false
 
         for (rawLine in rawLines) {
-            val match = LINE_TAG.matchEntire(rawLine.trim()) ?: continue
-            val lineStart = toMs(match.groupValues[1], match.groupValues[2], match.groupValues[3])
-            val body = match.groupValues[4].trim()
+            val trimmed = rawLine.trim()
+            val offMatch = OFFSET_TAG.matchEntire(trimmed)
+            if (offMatch != null) {
+                globalOffsetMs = offMatch.groupValues[1].toLongOrNull() ?: 0L
+                continue
+            }
+            val match = LINE_TAG_PREFIX.matchEntire(trimmed) ?: continue
+            val tagBlock = match.groupValues[1]
+            val body = match.groupValues[2].trim()
+            val timestamps = SINGLE_TAG.findAll(tagBlock).map {
+                toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3])
+            }.toList()
+            if (timestamps.isEmpty()) continue
 
             val wordMatches = WORD_TAG.findAll(body).toList()
-            if (wordMatches.isNotEmpty()) {
-                hasWordTags = true
-                val words = wordMatches.mapIndexed { idx, wm ->
-                    val wStart = toMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3])
-                    val wEnd = wordMatches.getOrNull(idx + 1)?.let {
+            for (rawStart in timestamps) {
+                val lineStart = (rawStart - globalOffsetMs).coerceAtLeast(0L)
+                if (wordMatches.isNotEmpty()) {
+                    hasWordTags = true
+                    val leadingText = body.substring(0, wordMatches.first().range.first)
+                    val sortedMatches = wordMatches.sortedBy {
                         toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3])
-                    } ?: (wStart + 500L)
-                    LyricWord(wStart, wEnd, wm.groupValues[4])
+                    }
+                    val words = mutableListOf<LyricWord>()
+                    if (leadingText.isNotEmpty()) {
+                        val firstWStart = (toMs(
+                            sortedMatches.first().groupValues[1],
+                            sortedMatches.first().groupValues[2],
+                            sortedMatches.first().groupValues[3]
+                        ) - globalOffsetMs).coerceAtLeast(0L)
+                        words.add(LyricWord(lineStart, maxOf(lineStart, firstWStart), leadingText))
+                    }
+                    sortedMatches.forEachIndexed { idx, wm ->
+                        val wStart = (toMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]) - globalOffsetMs)
+                            .coerceAtLeast(0L)
+                        val wEnd = sortedMatches.getOrNull(idx + 1)?.let {
+                            (toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3]) - globalOffsetMs)
+                                .coerceAtLeast(wStart)
+                        } ?: (wStart + 500L)
+                        words.add(LyricWord(wStart, wEnd, wm.groupValues[4]))
+                    }
+                    val plainText = words.joinToString("") { it.text }.trim()
+                    if (plainText.isNotEmpty()) {
+                        syncedLines.add(LyricLine(lineStart, words.last().endMs, plainText, words))
+                    }
+                } else if (body.isNotEmpty()) {
+                    syncedLines.add(LyricLine(lineStart, lineStart + 3000L, body))
                 }
-                val plainText = words.joinToString("") { it.text }.trim()
-                syncedLines.add(LyricLine(lineStart, words.last().endMs, plainText, words))
-            } else if (body.isNotEmpty()) {
-                syncedLines.add(LyricLine(lineStart, lineStart + 3000L, body))
             }
         }
 
         if (syncedLines.isEmpty()) {
-            val plain = rawLines.filter { it.isNotBlank() }.map { LyricLine(0L, 0L, it.trim()) }
+            val plain = rawLines.filter { it.isNotBlank() && !OFFSET_TAG.matches(it.trim()) }
+                .map { LyricLine(0L, 0L, it.trim()) }
             val tier = if (plain.isEmpty()) SyncTier.NONE else SyncTier.PLAIN
             return ParsedLyrics(tier, plain)
         }
 
         syncedLines.sortBy { it.startMs }
         val normalized = syncedLines.mapIndexed { idx, line ->
-            val nextStart = syncedLines.getOrNull(idx + 1)?.startMs ?: (line.startMs + 4000L)
-            line.copy(endMs = maxOf(line.startMs, nextStart))
+            val nextDistinctStart = syncedLines.drop(idx + 1).firstOrNull { it.startMs > line.startMs }?.startMs
+                ?: (line.startMs + 4000L)
+            line.copy(endMs = maxOf(line.startMs + 250L, nextDistinctStart))
         }
 
         return ParsedLyrics(

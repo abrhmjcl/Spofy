@@ -26,6 +26,7 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 class StreamForbiddenException(
@@ -63,12 +64,37 @@ object YouTubeChunkedDownloader {
         return contentRange.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L }
     }
 
+    data class ChunkResult(val bytes: ByteArray, val learnedTotal: Long?, val requestedSize: Long)
+
+    private fun contentRangeStartsAt(contentRange: String?, expectedOffset: Long): Boolean {
+        if (contentRange.isNullOrBlank()) return false
+        return contentRange.trim().startsWith("bytes $expectedOffset-")
+    }
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(min(maxBytes, 64 * 1024))
+        val buf = ByteArray(16 * 1024)
+        var remaining = maxBytes
+        while (remaining > 0) {
+            val read = stream.read(buf, 0, min(buf.size, remaining))
+            if (read <= 0) break
+            out.write(buf, 0, read)
+            remaining -= read
+        }
+        return out.toByteArray()
+    }
+
+    private fun parseRetryAfterMs(headerVal: String?, fallbackMs: Long): Long {
+        val sec = headerVal?.trim()?.toLongOrNull() ?: return fallbackMs
+        return (sec.coerceIn(1L, 5L)) * 1000L
+    }
+
     fun fetchAdaptiveChunk(
         okHttpClient: OkHttpClient,
         url: String,
         offset: Long,
         totalBytesKnown: Long?
-    ): Pair<ByteArray, Long?> {
+    ): ChunkResult {
         val sizesToTry = if (offset == 0L) ADAPTIVE_CHUNK_SIZES else STEADY_CHUNK_SIZES
         var lastError: IOException? = null
         var lastCode = 0
@@ -80,6 +106,8 @@ object YouTubeChunkedDownloader {
             } else {
                 offset + chunkSize - 1L
             }
+            val requestedSize = (endInclusive - offset + 1L).coerceAtLeast(1L)
+            var rateLimitedBreak = false
             for (attempt in 0 until 3) {
                 var trySmallerChunk = false
                 try {
@@ -90,25 +118,42 @@ object YouTubeChunkedDownloader {
                         .build()
 
                     okHttpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful || resp.code == 206) {
-                            val learnedTotal = totalBytesKnown ?: parseContentRangeTotal(resp.header("Content-Range"))
-                            val bytes = resp.body?.bytes() ?: ByteArray(0)
-                            return bytes to learnedTotal
+                        if (resp.code == 206 || (resp.code == 200 && offset == 0L)) {
+                            val contentRange = resp.header("Content-Range")
+                            if (resp.code == 206 && !contentRangeStartsAt(contentRange, offset)) {
+                                throw IOException("Mismatched Content-Range '$contentRange' at offset $offset")
+                            }
+                            val learnedTotal = totalBytesKnown ?: when {
+                                resp.code == 206 -> parseContentRangeTotal(contentRange)
+                                else -> resp.body?.contentLength()?.takeIf { it > 0L }
+                            }
+                            val bodyStream = resp.body?.byteStream()
+                                ?: return ChunkResult(ByteArray(0), learnedTotal, requestedSize)
+                            val cap = min(requestedSize, 4L * 1024L * 1024L).toInt()
+                            val bytes = readBounded(bodyStream, cap)
+                            return ChunkResult(bytes, learnedTotal, requestedSize)
                         }
                         lastCode = resp.code
                         Log.w("SpofyStream", "FAIL off=$offset req=$chunkSize code=${resp.code} proto=${resp.protocol} try=$attempt")
-                        if (resp.code == 403) {
-                            forbiddenCount++
-                            lastError = StreamForbiddenException(offset, 403)
-                            // 2nd consecutive 403 means hard CDN byte-cap (e.g., 1 MiB cutoff): fail fast for M4A fallback
-                            if (forbiddenCount >= 2 || (offset >= 1_048_576L && forbiddenCount >= 2)) {
-                                throw lastError!!
+                        when (resp.code) {
+                            200 -> throw IOException("Server ignored Range header at offset $offset (HTTP 200)")
+                            403 -> {
+                                forbiddenCount++
+                                lastError = StreamForbiddenException(offset, 403)
+                                if (forbiddenCount >= 2) throw lastError!!
+                                trySmallerChunk = true
                             }
-                            trySmallerChunk = true
-                        } else if (resp.code == 404 || resp.code == 410) {
-                            trySmallerChunk = true
-                        } else {
-                            lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                            429 -> {
+                                val waitMs = parseRetryAfterMs(resp.header("Retry-After"), 1_200L * (attempt + 1))
+                                lastError = IOException("HTTP 429 rate limited at $offset-$endInclusive")
+                                if (attempt < 2) {
+                                    runCatching { Thread.sleep(waitMs) }
+                                } else {
+                                    rateLimitedBreak = true
+                                }
+                            }
+                            404, 410 -> trySmallerChunk = true
+                            else -> lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
                         }
                     }
                 } catch (sfe: StreamForbiddenException) {
@@ -116,12 +161,14 @@ object YouTubeChunkedDownloader {
                 } catch (io: IOException) {
                     lastError = io
                     Log.w("SpofyStream", "IO glitch off=$offset req=$chunkSize try=$attempt: ${io.message}")
+                    if (io.message?.startsWith("Server ignored Range") == true) throw io
                 }
-                if (trySmallerChunk) break
-                if (attempt < 2) {
+                if (trySmallerChunk || rateLimitedBreak) break
+                if (lastCode != 429 && attempt < 2) {
                     runCatching { Thread.sleep(160L * (attempt + 1)) }
                 }
             }
+            if (rateLimitedBreak) break
         }
         if (lastCode == 403) throw StreamForbiddenException(offset, 403)
         throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
@@ -133,7 +180,7 @@ object YouTubeChunkedDownloader {
 
     fun prewarmStream(context: Context, okHttpClient: OkHttpClient, url: String) {
         if (SecurityGuard.isSafeRemoteHttpsUrl(url) && isGoogleVideoUri(url)) {
-            runCatching { RollingStreamManager.acquire(context, url, okHttpClient) }
+            runCatching { RollingStreamManager.acquire(context, url, okHttpClient, isPrewarm = true) }
         }
     }
 
@@ -158,17 +205,17 @@ object YouTubeChunkedDownloader {
         var totalBytes = knownTotal
         FileOutputStream(outFile).use { out ->
             while (totalBytes == null || offset < totalBytes) {
-                val (bytes, learnedTotal) = fetchAdaptiveChunk(okHttpClient, url, offset, totalBytes)
-                if (totalBytes == null && learnedTotal != null) {
-                    totalBytes = learnedTotal
+                val chunk = fetchAdaptiveChunk(okHttpClient, url, offset, totalBytes)
+                if (totalBytes == null && chunk.learnedTotal != null) {
+                    totalBytes = chunk.learnedTotal
                 }
-                if (bytes.isEmpty()) {
+                if (chunk.bytes.isEmpty()) {
                     if (totalBytes == null) break
                     throw EOFException("Unexpected empty chunk at offset $offset")
                 }
-                out.write(bytes)
-                offset += bytes.size.toLong()
-                if (totalBytes == null && bytes.size.toLong() < CHUNK_SIZE_BYTES) {
+                out.write(chunk.bytes)
+                offset += chunk.bytes.size.toLong()
+                if (totalBytes == null && chunk.bytes.size.toLong() < chunk.requestedSize) {
                     break
                 }
             }
@@ -180,7 +227,8 @@ private class RollingStreamSession(
     val key: String,
     private val url: String,
     val file: File,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val isPrewarm: Boolean = false
 ) {
     private val lock = Object()
     private var activeReaders: Int = 0
@@ -232,17 +280,20 @@ private class RollingStreamSession(
 
     fun ensureStarted() {
         synchronized(lock) {
-            if (started) return
+            if (started || cancelled) return
             started = true
         }
-        executor.submit { runSequentialDownload() }
+        val targetExec = if (isPrewarm) prewarmExecutor else executor
+        targetExec.submit { runSequentialDownload() }
     }
 
     private fun runSequentialDownload() {
+        if (cancelled) return
         var raf: RandomAccessFile? = null
         val ioBuf = ByteArray(32 * 1024)
         try {
             file.parentFile?.mkdirs()
+            if (cancelled) return
             raf = RandomAccessFile(file, "rw")
             raf.setLength(0L)
             var offset = 0L
@@ -251,23 +302,29 @@ private class RollingStreamSession(
                 val knownTotal = totalLength
                 if (knownTotal != null && offset >= knownTotal) {
                     synchronized(lock) {
-                        completed = true
+                        if (!cancelled) completed = true
                         lock.notifyAll()
                     }
                     break
                 }
 
                 val streamed = streamNextChunk(raf, offset, knownTotal, ioBuf)
+                if (cancelled) break
                 val chunkBytes = streamed.first
                 val learnedTotal = streamed.second
                 if (chunkBytes <= 0L) {
                     synchronized(lock) {
                         if (totalLength == null && learnedTotal != null) {
                             totalLength = learnedTotal
-                        } else if (totalLength == null) {
-                            totalLength = offset
                         }
-                        completed = true
+                        val tot = totalLength
+                        if (tot != null && offset < tot) {
+                            throw EOFException("Unexpected stream EOF at $offset/$tot")
+                        }
+                        if (!cancelled) {
+                            if (totalLength == null) totalLength = offset
+                            completed = true
+                        }
                         lock.notifyAll()
                     }
                     break
@@ -280,7 +337,7 @@ private class RollingStreamSession(
                     }
                     downloadedBytes = offset
                     val tot = totalLength
-                    if (tot != null && offset >= tot) {
+                    if (!cancelled && tot != null && offset >= tot) {
                         completed = true
                     }
                     lock.notifyAll()
@@ -301,7 +358,7 @@ private class RollingStreamSession(
                 lock.notifyAll()
             }
         } finally {
-            activeCall = null
+            synchronized(lock) { activeCall = null }
             runCatching { raf?.close() }
         }
     }
@@ -327,6 +384,8 @@ private class RollingStreamSession(
             } else {
                 offset + chunkSize - 1L
             }
+            val requestedSize = (endInclusive - offset + 1L).coerceAtLeast(1L)
+            var rateLimitedBreak = false
             for (attempt in 0 until 3) {
                 if (cancelled) throw IOException("Stream cancelled")
                 var trySmallerChunk = false
@@ -337,15 +396,29 @@ private class RollingStreamSession(
                         .header("Connection", "keep-alive")
                         .build()
                     val call = okHttpClient.newCall(req)
-                    activeCall = call
+                    synchronized(lock) {
+                        if (cancelled) throw IOException("Stream cancelled")
+                        activeCall = call
+                    }
                     call.execute().use { resp ->
-                        if (resp.isSuccessful || resp.code == 206) {
-                            val learnedTotal = totalBytesKnown
-                                ?: YouTubeChunkedDownloader.parseContentRangeTotal(resp.header("Content-Range"))
+                        if (resp.code == 206 || (resp.code == 200 && offset == 0L)) {
+                            val contentRange = resp.header("Content-Range")
+                            if (resp.code == 206 && contentRange != null && !contentRange.trim().startsWith("bytes $offset-")) {
+                                throw IOException("Mismatched Content-Range '$contentRange' at offset $offset")
+                            }
+                            val learnedTotal = totalBytesKnown ?: when {
+                                resp.code == 206 -> YouTubeChunkedDownloader.parseContentRangeTotal(contentRange)
+                                else -> resp.body?.contentLength()?.takeIf { it > 0L }
+                            }
                             val bodyStream = resp.body?.byteStream() ?: return 0L to learnedTotal
                             var chunkWritten = 0L
                             while (!cancelled) {
-                                val read = bodyStream.read(ioBuf)
+                                val remaining = (requestedSize - chunkWritten).coerceAtLeast(0L)
+                                if (remaining <= 0L && resp.code == 200 && learnedTotal != null && offset + chunkWritten < learnedTotal) {
+                                    break
+                                }
+                                val toRead = if (remaining > 0L) min(ioBuf.size.toLong(), remaining).toInt() else ioBuf.size
+                                val read = bodyStream.read(ioBuf, 0, toRead)
                                 if (read <= 0) break
                                 raf.write(ioBuf, 0, read)
                                 chunkWritten += read.toLong()
@@ -360,15 +433,26 @@ private class RollingStreamSession(
                             return chunkWritten to learnedTotal
                         }
                         lastCode = resp.code
-                        if (resp.code == 403) {
-                            forbiddenCount++
-                            lastError = StreamForbiddenException(offset, 403)
-                            if (forbiddenCount >= 2) throw lastError!!
-                            trySmallerChunk = true
-                        } else if (resp.code == 404 || resp.code == 410) {
-                            trySmallerChunk = true
-                        } else {
-                            lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
+                        when (resp.code) {
+                            200 -> throw IOException("Server ignored Range header at offset $offset (HTTP 200)")
+                            403 -> {
+                                forbiddenCount++
+                                lastError = StreamForbiddenException(offset, 403)
+                                if (forbiddenCount >= 2) throw lastError!!
+                                trySmallerChunk = true
+                            }
+                            429 -> {
+                                val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 5L)
+                                val waitMs = if (retrySec != null) retrySec * 1000L else 1_200L * (attempt + 1)
+                                lastError = IOException("HTTP 429 rate limited at $offset-$endInclusive")
+                                if (attempt < 2 && !cancelled) {
+                                    runCatching { Thread.sleep(waitMs) }
+                                } else {
+                                    rateLimitedBreak = true
+                                }
+                            }
+                            404, 410 -> trySmallerChunk = true
+                            else -> lastError = IOException("HTTP ${resp.code} at range $offset-$endInclusive")
                         }
                     }
                 } catch (sfe: StreamForbiddenException) {
@@ -376,14 +460,16 @@ private class RollingStreamSession(
                 } catch (io: IOException) {
                     if (cancelled) throw io
                     lastError = io
+                    if (io.message?.startsWith("Server ignored Range") == true) throw io
                 } finally {
-                    activeCall = null
+                    synchronized(lock) { activeCall = null }
                 }
-                if (trySmallerChunk) break
-                if (attempt < 2 && !cancelled) {
+                if (trySmallerChunk || rateLimitedBreak) break
+                if (lastCode != 429 && attempt < 2 && !cancelled) {
                     runCatching { Thread.sleep(140L * (attempt + 1)) }
                 }
             }
+            if (rateLimitedBreak) break
         }
         if (lastCode == 403) throw StreamForbiddenException(offset, 403)
         throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
@@ -420,11 +506,13 @@ private class RollingStreamSession(
         runCatching { callToCancel?.cancel() }
     }
 
+    fun hasActiveReaders(): Boolean = synchronized(lock) { activeReaders > 0 }
+
     private companion object {
         val threadSeq = AtomicInteger(1)
         val executor = ThreadPoolExecutor(
-            2,
-            2,
+            3,
+            3,
             30L,
             TimeUnit.SECONDS,
             LinkedBlockingQueue(),
@@ -435,12 +523,26 @@ private class RollingStreamSession(
                 }
             }
         ).apply { allowCoreThreadTimeOut(true) }
+        val prewarmExecutor = ThreadPoolExecutor(
+            1,
+            1,
+            20L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+            ThreadFactory { r ->
+                Thread(r, "spofy-prewarm-${threadSeq.getAndIncrement()}").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                }
+            }
+        ).apply { allowCoreThreadTimeOut(true) }
     }
 }
 
 private object RollingStreamManager {
     private const val MAX_SESSIONS = 5
     private const val FAILED_URL_COOLDOWN_MS = 30_000L
+    private val sessionSeq = AtomicLong(1L)
     private val sessions = ConcurrentHashMap<String, RollingStreamSession>()
     private val failedUrls = ConcurrentHashMap<String, Long>()
     private val lruOrder = ArrayDeque<String>()
@@ -470,7 +572,8 @@ private object RollingStreamManager {
         context: Context,
         url: String,
         okHttpClient: OkHttpClient,
-        retainForReader: Boolean = false
+        retainForReader: Boolean = false,
+        isPrewarm: Boolean = false
     ): RollingStreamSession {
         val key = sha256Hex(url)
         val failUntil = failedUrls[key]
@@ -495,12 +598,15 @@ private object RollingStreamManager {
             existing?.cancelAndDelete()
 
             while (lruOrder.size >= MAX_SESSIONS) {
-                val oldestKey = lruOrder.removeFirst()
-                sessions.remove(oldestKey)?.cancelAndDelete()
+                val idleKey = lruOrder.firstOrNull { candidate ->
+                    sessions[candidate]?.hasActiveReaders() != true
+                } ?: lruOrder.first()
+                lruOrder.remove(idleKey)
+                sessions.remove(idleKey)?.cancelAndDelete()
             }
 
-            val file = File(cacheDir, "$key.buf")
-            val created = RollingStreamSession(key, url, file, okHttpClient)
+            val file = File(cacheDir, "$key-${sessionSeq.getAndIncrement()}.buf")
+            val created = RollingStreamSession(key, url, file, okHttpClient, isPrewarm = isPrewarm)
             if (retainForReader) created.retainReader()
             sessions[key] = created
             lruOrder.addLast(key)
@@ -616,13 +722,19 @@ private class YouTubeChunkedDataSource(
         activeSession.awaitOffsetAvailable(readPosition) { closed }
         if (closed) return C.RESULT_END_OF_INPUT
 
-        val (availBytes, _, isDone) = activeSession.snapshotState()
+        val (availBytes, totalLen, isDone) = activeSession.snapshotState()
         val unread = availBytes - readPosition
         if (unread <= 0L) {
-            if (isDone) return C.RESULT_END_OF_INPUT
+            if (activeSession.cancelled) throw IOException("Stream session cancelled")
             val err = activeSession.failure
             if (err != null) throw err
-            return C.RESULT_END_OF_INPUT
+            if (isDone) {
+                if (totalLen != null && readPosition < totalLen) {
+                    throw EOFException("Premature EOF at $readPosition/$totalLen")
+                }
+                return C.RESULT_END_OF_INPUT
+            }
+            throw IOException("Stream read stalled before EOF")
         }
 
         val maxWanted = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {

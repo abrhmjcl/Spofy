@@ -21,6 +21,7 @@ import com.spofy.app.data.db.SpofyDao
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.remote.YouTubeChunkedDownloader
 import com.spofy.app.data.remote.YouTubeMusicClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,6 +38,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
@@ -332,8 +335,10 @@ object TransitionCurveMath {
                 if (p < cutX) EvaluatedEqPoint(1f, 0f) else EvaluatedEqPoint(0f, 1f)
             }
             EqTransitionStyle.THREE_BAND_FADE -> {
-                val bassA = if (p < swapX) 1f else 0f
-                val bassB = if (p < swapX) 0f else 1f
+                val halfWidth = 0.12f
+                val t = ((p - (swapX - halfWidth)) / (halfWidth * 2f)).coerceIn(0f, 1f)
+                val bassA = (0.5f * (1f + cos(PI.toFloat() * t))).coerceIn(0f, 1f)
+                val bassB = (0.5f * (1f - cos(PI.toFloat() * t))).coerceIn(0f, 1f)
                 val midA = (0.5f * (1f + cos(PI.toFloat() * p))).coerceIn(0f, 1f)
                 val midB = (0.5f * (1f - cos(PI.toFloat() * p))).coerceIn(0f, 1f)
                 val hiA = (1f - p).coerceIn(0f, 1f)
@@ -624,8 +629,8 @@ class DualDeckStudioEngine(
     private var activeAudioTrack: AudioTrack? = null
 
     private val cacheLock = Any()
-    private val deckBufferCache = object : LinkedHashMap<String, DecodedDeckBuffer>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedDeckBuffer>?): Boolean = size > 4
+    private val deckBufferCache = object : LinkedHashMap<String, DecodedDeckBuffer>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedDeckBuffer>?): Boolean = size > 2
     }
     private val studioMediaDir: File by lazy {
         File(context.cacheDir, "studio_media").apply { mkdirs() }
@@ -850,7 +855,7 @@ class DualDeckStudioEngine(
 
     fun scrubPlayhead(fraction: Float) {
         val f = fraction.coerceIn(0f, 1f)
-        _state.value = _state.value.copy(playheadFraction = f, crossfaderPos = f)
+        _state.update { it.copy(playheadFraction = f, crossfaderPos = f) }
         positionDecksForTransitionFraction(f)
     }
 
@@ -881,21 +886,23 @@ class DualDeckStudioEngine(
         val def = TransitionCurveMath.presetDefaults(TransitionPreset.RISE, _state.value.copy(transitionBars = 8))
             .copy(deckAOffsetMs = 0L, deckBOffsetMs = 0L)
         applySnapshotWithHistory(def, recordHistory = false)
-        _state.value = _state.value.copy(playheadFraction = 0f, crossfaderPos = 0f, errorMessage = null)
+        _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f, errorMessage = null) }
         positionDecksForTransitionFraction(0f)
     }
 
     suspend fun loadTrackToDeck(isDeckA: Boolean, track: TrackEntity) {
         val reqSeq = if (isDeckA) deckALoadSeq.incrementAndGet() else deckBLoadSeq.incrementAndGet()
-        _state.value = _state.value.copy(
-            deckALoading = if (isDeckA) true else _state.value.deckALoading,
-            deckBLoading = if (!isDeckA) true else _state.value.deckBLoading,
-            errorMessage = null
-        )
+        _state.update { cur ->
+            cur.copy(
+                deckALoading = if (isDeckA) true else cur.deckALoading,
+                deckBLoading = if (!isDeckA) true else cur.deckBLoading,
+                errorMessage = null
+            )
+        }
         val cacheKey = "${track.id}|$isDeckA"
         val cachedDecoded = synchronized(cacheLock) { deckBufferCache[cacheKey] }
 
-        runCatching {
+        try {
             val decoded = cachedDecoded ?: decodeTrackToBuffer(isDeckA, track).also { fresh ->
                 synchronized(cacheLock) {
                     deckBufferCache[cacheKey] = fresh
@@ -924,37 +931,45 @@ class DualDeckStudioEngine(
                 deckABuffer = decoded
                 deckAFrameIdx = ((decoded.analysis.introCueInMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
                     .coerceIn(0, max(0, decoded.interleavedStereo44k.size / 2 - 1))
-                _state.value = _state.value.copy(
-                    deckATrack = resolvedTrack,
-                    deckABpmTenths = decoded.analysis.estimatedBpmTenths,
-                    deckAKeyLabel = decoded.keyLabel,
-                    deckAWaveform = decoded.waveformPeaks,
-                    deckAPositionMs = decoded.analysis.introCueInMs,
-                    deckALoading = false,
-                    errorMessage = null
-                )
+                _state.update {
+                    it.copy(
+                        deckATrack = resolvedTrack,
+                        deckABpmTenths = decoded.analysis.estimatedBpmTenths,
+                        deckAKeyLabel = decoded.keyLabel,
+                        deckAWaveform = decoded.waveformPeaks,
+                        deckAPositionMs = decoded.analysis.introCueInMs,
+                        deckALoading = false,
+                        errorMessage = null
+                    )
+                }
             } else {
                 deckBBuffer = decoded
                 deckBFrameIdx = ((decoded.analysis.introCueInMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
                     .coerceIn(0, max(0, decoded.interleavedStereo44k.size / 2 - 1))
-                _state.value = _state.value.copy(
-                    deckBTrack = resolvedTrack,
-                    deckBBpmTenths = decoded.analysis.estimatedBpmTenths,
-                    deckBKeyLabel = decoded.keyLabel,
-                    deckBWaveform = decoded.waveformPeaks,
-                    deckBPositionMs = decoded.analysis.introCueInMs,
-                    deckBLoading = false,
-                    errorMessage = null
-                )
+                _state.update {
+                    it.copy(
+                        deckBTrack = resolvedTrack,
+                        deckBBpmTenths = decoded.analysis.estimatedBpmTenths,
+                        deckBKeyLabel = decoded.keyLabel,
+                        deckBWaveform = decoded.waveformPeaks,
+                        deckBPositionMs = decoded.analysis.introCueInMs,
+                        deckBLoading = false,
+                        errorMessage = null
+                    )
+                }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             val latestSeq = if (isDeckA) deckALoadSeq.get() else deckBLoadSeq.get()
             if (latestSeq != reqSeq) return
-            _state.value = _state.value.copy(
-                deckALoading = if (isDeckA) false else _state.value.deckALoading,
-                deckBLoading = if (!isDeckA) false else _state.value.deckBLoading,
-                errorMessage = "Gagal memuat track: ${err.message ?: "Error tidak diketahui"}"
-            )
+            _state.update { cur ->
+                cur.copy(
+                    deckALoading = if (isDeckA) false else cur.deckALoading,
+                    deckBLoading = if (!isDeckA) false else cur.deckBLoading,
+                    errorMessage = "Gagal memuat track: ${err.message ?: "Error tidak diketahui"}"
+                )
+            }
         }
     }
 
@@ -974,17 +989,28 @@ class DualDeckStudioEngine(
             playJob = null
             threadToJoin = playThread
             playThread = null
-            runCatching {
+        }
+        runCatching { threadToJoin?.interrupt() }
+        if (threadToJoin != null && Thread.currentThread() !== threadToJoin) {
+            runCatching { threadToJoin.join(350L) }
+        }
+        synchronized(playbackLock) {
+            if (threadToJoin == null || !threadToJoin.isAlive) {
                 val track = activeAudioTrack
-                if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.pause()
-                    track.flush()
+                if (track != null) {
+                    activeAudioTrack = null
+                    runCatching {
+                        if (track.state == AudioTrack.STATE_INITIALIZED) {
+                            track.pause()
+                            track.flush()
+                        }
+                        track.release()
+                    }
                 }
             }
         }
-        runCatching { threadToJoin?.interrupt() }
-        _state.value = _state.value.copy(isPlaying = false)
-        _playheadState.value = _playheadState.value.copy(isPlaying = false)
+        _state.update { it.copy(isPlaying = false) }
+        _playheadState.update { it.copy(isPlaying = false) }
     }
 
     private fun computeTransitionWindowFrames(): Pair<Int, Int> {
@@ -1279,15 +1305,32 @@ class DualDeckStudioEngine(
         return ExportRenderSpec(aStart, winFrames, bIntro, leadFramesA, tailFramesB, totalFrames, tempoB)
     }
 
+    data class OfflineRenderSnapshot(
+        val bufA: DecodedDeckBuffer,
+        val bufB: DecodedDeckBuffer,
+        val uiState: StudioUiState
+    )
+
+    fun captureRenderSnapshot(): OfflineRenderSnapshot? {
+        val a = deckABuffer ?: return null
+        val b = deckBBuffer ?: return null
+        return OfflineRenderSnapshot(a, b, _state.value)
+    }
+
+    suspend fun decodeTrackForWorker(isDeckA: Boolean, track: TrackEntity): DecodedDeckBuffer =
+        decodeTrackToBuffer(isDeckA, track)
+
     suspend fun renderOfflineMixToWav(
         targetWavFile: File,
         leadSeconds: Int = DEFAULT_EXPORT_LEAD_SECONDS,
         tailSeconds: Int = DEFAULT_EXPORT_TAIL_SECONDS,
-        onProgress: (Float) -> Unit
+        snapshot: OfflineRenderSnapshot? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: suspend (Float) -> Unit
     ): Long = withContext(Dispatchers.IO) {
-        val bufA = deckABuffer ?: error("Track A kosong")
-        val bufB = deckBBuffer ?: error("Track B kosong")
-        val st = _state.value
+        val bufA = snapshot?.bufA ?: deckABuffer ?: error("Track A kosong")
+        val bufB = snapshot?.bufB ?: deckBBuffer ?: error("Track B kosong")
+        val st = snapshot?.uiState ?: _state.value
 
         val spec = computeExportRenderSpec(bufA, bufB, leadSeconds, tailSeconds)
         val aStart = spec.aStart
@@ -1309,6 +1352,9 @@ class DualDeckStudioEngine(
             var totalDataBytes = 0L
 
             while (frameCursor < totalFrames) {
+                if (isCancelled() || !isActive) {
+                    throw CancellationException("Mix render cancelled")
+                }
                 val count = min(blockFrames, totalFrames - frameCursor)
                 val progress = when {
                     frameCursor < leadFramesA -> 0f
@@ -1370,24 +1416,43 @@ class DualDeckStudioEngine(
                 sourcePath = null
                 sourceUri = Uri.parse(track.streamOrUri)
             } else {
-                val safeName = track.externalId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val safeName = MessageDigest.getInstance("SHA-256")
+                    .digest(track.externalId.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                    .take(24)
                 val diskFile = File(studioMediaDir, "$safeName.media")
                 if (!diskFile.exists() || diskFile.length() < 4_096L) {
-                    val reused = track.streamOrUri.contains("googlevideo.com") &&
-                        YouTubeChunkedDownloader.tryCopyCachedBuffer(track.streamOrUri, diskFile)
-                    if (!reused) {
-                        var resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = true)
-                        if (!YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, diskFile)) {
-                            val dlOk = runCatching {
-                                YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, diskFile)
-                            }.isSuccess
-                            if (!dlOk) {
-                                // Retry once with a fresh non-cached URL fallback (Opus/M4A swap)
-                                diskFile.delete()
-                                resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = false)
-                                YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, diskFile)
+                    val partFile = File(studioMediaDir, "$safeName.${System.nanoTime()}.part")
+                    try {
+                        val reused = track.streamOrUri.contains("googlevideo.com") &&
+                            YouTubeChunkedDownloader.tryCopyCachedBuffer(track.streamOrUri, partFile) &&
+                            partFile.length() >= 4_096L
+                        if (!reused) {
+                            partFile.delete()
+                            var resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = true)
+                            val bufOk = YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, partFile) &&
+                                partFile.length() >= 4_096L
+                            if (!bufOk) {
+                                partFile.delete()
+                                val dlOk = runCatching {
+                                    YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
+                                    partFile.length() >= 4_096L
+                                }.isSuccess
+                                if (!dlOk) {
+                                    partFile.delete()
+                                    resolved = ytMusicClient.resolveAudioStream(track.externalId, preferM4a = false)
+                                    YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
+                                }
                             }
                         }
+                        if (partFile.length() < 4_096L) {
+                            error("File media Studio terlalu kecil atau korup.")
+                        }
+                        if (!partFile.renameTo(diskFile)) {
+                            partFile.copyTo(diskFile, overwrite = true)
+                        }
+                    } finally {
+                        if (partFile.exists()) partFile.delete()
                     }
                     trimStudioMediaCache()
                 } else {
@@ -1397,7 +1462,14 @@ class DualDeckStudioEngine(
                 sourceUri = null
             }
 
-            val pcm44k = decodeWithMediaCodec(sourcePath, sourceUri, isDeckA = isDeckA)
+            val pcm44k = try {
+                decodeWithMediaCodec(sourcePath, sourceUri, isDeckA = isDeckA)
+            } catch (err: Throwable) {
+                if (sourcePath != null && sourcePath.startsWith(studioMediaDir.absolutePath)) {
+                    runCatching { File(sourcePath).delete() }
+                }
+                throw err
+            }
             if (pcm44k.isEmpty()) error("Audio PCM kosong atau format tidak didukung.")
             val durationMs = (pcm44k.size / 2 * 1000L) / TARGET_SAMPLE_RATE
             val mono22 = FloatArray(max(1, pcm44k.size / 4)) { idx ->
@@ -1482,7 +1554,7 @@ class DualDeckStudioEngine(
             "1A", "2A", "3A", "4A", "5A", "6A", "7A", "8A", "9A", "10A", "11A", "12A",
             "1B", "2B", "3B", "4B", "5B", "6B", "7B", "8B", "9B", "10B", "11B", "12B"
         )
-        val seed = abs(track.externalId.hashCode() * 31 + bpmTenths)
+        val seed = (track.externalId.hashCode() * 31 + bpmTenths) and 0x7FFFFFFF
         return camelotCodes[seed % camelotCodes.size]
     }
 
@@ -1545,7 +1617,7 @@ class DualDeckStudioEngine(
 
             if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW, ignoreCase = true)) {
                 val maxIn = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                    max(262_144, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceIn(262_144, 4 * 1024 * 1024)
                 } else {
                     262_144
                 }
@@ -1566,16 +1638,16 @@ class DualDeckStudioEngine(
             }
 
             val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
             val bufferInfo = MediaCodec.BufferInfo()
             var sawInputEos = false
             var sawOutputEos = false
             var stalledLoops = 0
 
             try {
+                codec.configure(format, null, null, 0)
+                codec.start()
                 while (!sawOutputEos && outBufPrimitive.size < maxOutputShorts) {
+                    if (Thread.currentThread().isInterrupted) break
                     if (!sawInputEos) {
                         val inIdx = codec.dequeueInputBuffer(4_000L)
                         if (inIdx >= 0) {
@@ -1620,7 +1692,7 @@ class DualDeckStudioEngine(
                             srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
                         }
                         pcmEncoding = readPcmEncoding(outFmt)
-                    } else if (sawInputEos) {
+                    } else {
                         stalledLoops++
                         if (stalledLoops > 220) break
                     }
@@ -2127,9 +2199,9 @@ class DualDeckStudioEngine(
             if (existingBpm != null && existingKey != null) {
                 return existingBpm to existingKey
             }
-            val hash = abs(track.externalId.hashCode() * 31 + track.title.hashCode())
+            val hash = (track.externalId.hashCode() * 31 + track.title.hashCode()) and 0x7FFFFFFF
             val bpm = existingBpm ?: ((92 + (hash % 54)) * 10) // 92..145 BPM
-            val keySeed = abs(track.externalId.hashCode() * 31 + bpm)
+            val keySeed = (track.externalId.hashCode() * 31 + bpm) and 0x7FFFFFFF
             val key = existingKey ?: CAMELOT_CODES[keySeed % CAMELOT_CODES.size]
             return bpm to key
         }

@@ -31,7 +31,10 @@ class OfflineCacheManager(
                     "Nama berkas mix harus 1-100 karakter tanpa simbol jalur folder."
                 )
             }
-            if (trimmed.contains("..") || ILLEGAL_FILENAME_CHARS.containsMatchIn(trimmed)) {
+            if (trimmed == "." || trimmed.contains("..") ||
+                trimmed.any { it.code < 0x20 || it.code == 0x7F } ||
+                ILLEGAL_FILENAME_CHARS.containsMatchIn(trimmed)
+            ) {
                 return FilenameValidationResult.Invalid(
                     "422_INVALID_FILENAME",
                     "Nama berkas mix harus 1-100 karakter tanpa simbol jalur folder."

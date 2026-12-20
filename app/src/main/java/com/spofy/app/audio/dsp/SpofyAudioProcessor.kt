@@ -104,8 +104,12 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
      * so ReplayGain normalization actually adapts per track instead of a frozen constant.
      */
     fun setTrackLoudness(measuredLufs: Float, peakLinear: Float) {
-        targetNormGain = DspMathEngine.computeNormalizeGainLinear(measuredLufs, peakLinear)
-            .coerceIn(0.25f, 2.5f)
+        if (!measuredLufs.isFinite() || !peakLinear.isFinite()) {
+            targetNormGain = 1.0f
+            return
+        }
+        val gain = DspMathEngine.computeNormalizeGainLinear(measuredLufs, peakLinear)
+        targetNormGain = if (gain.isFinite()) gain.coerceIn(0.25f, 2.5f) else 1.0f
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -230,11 +234,12 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
 
         for (frame in 0 until totalFrames) {
             for (c in 0 until ch) {
-                samples[c] = if (isFloat) {
+                val raw = if (isFloat) {
                     inOrdered.float * normGain
                 } else {
                     (inOrdered.short / 32768f) * normGain
                 }
+                samples[c] = if (raw.isFinite()) raw else 0f
             }
 
             if (anyEqActive) {
@@ -251,9 +256,17 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                     for (c in 0 until ch) {
                         val x = samples[c]
                         val y = b0 * x + z1b[c]
-                        z1b[c] = b1 * x - a1 * y + z2b[c]
-                        z2b[c] = b2 * x - a2 * y
-                        samples[c] = y
+                        if (!y.isFinite()) {
+                            z1b[c] = 0f
+                            z2b[c] = 0f
+                            samples[c] = 0f
+                        } else {
+                            val nextZ1 = b1 * x - a1 * y + z2b[c]
+                            val nextZ2 = b2 * x - a2 * y
+                            z1b[c] = if (nextZ1.isFinite()) nextZ1 else 0f
+                            z2b[c] = if (nextZ2.isFinite()) nextZ2 else 0f
+                            samples[c] = y
+                        }
                     }
                 }
             }
@@ -264,30 +277,47 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                 val mid = (l + r) * 0.5f
                 val side = (l - r) * 0.5f
 
-                val hpOut = vocalHpCoeffs[0] * mid + vocalHpZ1
-                vocalHpZ1 = vocalHpCoeffs[1] * mid - vocalHpCoeffs[3] * hpOut + vocalHpZ2
-                vocalHpZ2 = vocalHpCoeffs[2] * mid - vocalHpCoeffs[4] * hpOut
+                val hpOutRaw = vocalHpCoeffs[0] * mid + vocalHpZ1
+                val hpOut = if (hpOutRaw.isFinite()) {
+                    vocalHpZ1 = (vocalHpCoeffs[1] * mid - vocalHpCoeffs[3] * hpOutRaw + vocalHpZ2).takeIf { it.isFinite() } ?: 0f
+                    vocalHpZ2 = (vocalHpCoeffs[2] * mid - vocalHpCoeffs[4] * hpOutRaw).takeIf { it.isFinite() } ?: 0f
+                    hpOutRaw
+                } else {
+                    vocalHpZ1 = 0f
+                    vocalHpZ2 = 0f
+                    0f
+                }
 
-                val bandVocal = vocalLpCoeffs[0] * hpOut + vocalLpZ1
-                vocalLpZ1 = vocalLpCoeffs[1] * hpOut - vocalLpCoeffs[3] * bandVocal + vocalLpZ2
-                vocalLpZ2 = vocalLpCoeffs[2] * hpOut - vocalLpCoeffs[4] * bandVocal
+                val bandVocalRaw = vocalLpCoeffs[0] * hpOut + vocalLpZ1
+                val bandVocal = if (bandVocalRaw.isFinite()) {
+                    vocalLpZ1 = (vocalLpCoeffs[1] * hpOut - vocalLpCoeffs[3] * bandVocalRaw + vocalLpZ2).takeIf { it.isFinite() } ?: 0f
+                    vocalLpZ2 = (vocalLpCoeffs[2] * hpOut - vocalLpCoeffs[4] * bandVocalRaw).takeIf { it.isFinite() } ?: 0f
+                    bandVocalRaw
+                } else {
+                    vocalLpZ1 = 0f
+                    vocalLpZ2 = 0f
+                    0f
+                }
 
                 val reducedMid = mid - bandVocal * vocalRed
-                samples[0] = reducedMid + side
-                samples[1] = reducedMid - side
+                samples[0] = (reducedMid + side).takeIf { it.isFinite() } ?: 0f
+                samples[1] = (reducedMid - side).takeIf { it.isFinite() } ?: 0f
             }
 
             // Envelope soft limiter <= -0.3 dBFS (0.966f)
             var framePeak = 0f
             for (c in 0 until ch) {
-                val absS = abs(samples[c])
+                val s = samples[c]
+                val absS = if (s.isFinite()) abs(s) else 0f
                 if (absS > framePeak) framePeak = absS
             }
+            if (!envelope.isFinite()) envelope = 0f
             envelope = if (framePeak > envelope) {
                 attackCoeff * envelope + (1f - attackCoeff) * framePeak
             } else {
                 releaseCoeff * envelope + (1f - releaseCoeff) * framePeak
             }
+            if (!envelope.isFinite()) envelope = 0f
             val limiterGain = if (envelope > DspMathEngine.SOFT_LIMITER_CEILING) {
                 DspMathEngine.SOFT_LIMITER_CEILING / envelope
             } else {
@@ -295,7 +325,8 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             }
 
             for (c in 0 until ch) {
-                val limited = (samples[c] * limiterGain).coerceIn(
+                val prod = samples[c] * limiterGain
+                val limited = (if (prod.isFinite()) prod else 0f).coerceIn(
                     -DspMathEngine.SOFT_LIMITER_CEILING,
                     DspMathEngine.SOFT_LIMITER_CEILING
                 )

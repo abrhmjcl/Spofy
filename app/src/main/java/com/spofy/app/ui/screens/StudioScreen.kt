@@ -1534,7 +1534,8 @@ private fun SpotifyDualWaveformWindow(
                             }
                             if (dragged && delta.x != 0f) {
                                 activeChange.consume()
-                                val deltaMs = -(delta.x * 22f).toLong()
+                                val dpDelta = delta.x / density
+                                val deltaMs = -(dpDelta * 60f).toLong()
                                 if (deltaMs != 0L) {
                                     onSlipDeckOffset(isDeckA, deltaMs)
                                 }
@@ -1586,7 +1587,7 @@ private fun SpotifyDualWaveformWindow(
                     )
 
                     // Dense Vertical Beatgrid Lines inside window
-                    val gridCount = (studioState.transitionBars * 4).coerceIn(8, 32)
+                    val gridCount = (studioState.transitionBars * 4).coerceIn(8, 64)
                     for (g in 1 until gridCount) {
                         val gx = winLeft + (winWidth * g / gridCount.toFloat())
                         val isBarBoundary = (g % 4 == 0)
@@ -2106,9 +2107,10 @@ private fun OverviewWaveformMinimap(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (samples.isEmpty()) return@Canvas
             val w = size.width
             val h = size.height
-            val count = samples.size.coerceAtLeast(1)
+            val count = samples.size
             val barStep = w / count.toFloat()
             val barW = (barStep * 0.85f).coerceAtLeast(1.5f)
             val winLeft = w * startFrac

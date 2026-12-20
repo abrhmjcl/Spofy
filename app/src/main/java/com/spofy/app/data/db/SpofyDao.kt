@@ -78,6 +78,36 @@ interface SpofyDao {
     @Query("SELECT * FROM tracks WHERE id IN (:ids)")
     suspend fun getTracksByIds(ids: List<String>): List<TrackEntity>
 
+    @Transaction
+    suspend fun getTracksByIdsChunked(ids: List<String>): List<TrackEntity> {
+        if (ids.size <= 900) return getTracksByIds(ids)
+        return ids.chunked(900).flatMap { getTracksByIds(it) }
+    }
+
+    @Transaction
+    suspend fun upsertTracksPreservingMeta(incoming: List<TrackEntity>) {
+        if (incoming.isEmpty()) return
+        val existingById = getTracksByIdsChunked(incoming.map { it.id }).associateBy { it.id }
+        val now = System.currentTimeMillis()
+        val merged = incoming.map { fresh ->
+            val old = existingById[fresh.id] ?: return@map fresh
+            val keepOldStream = old.streamOrUri.contains("googlevideo.com") &&
+                (old.streamExpiresAtMs ?: 0L) > now + 60_000L &&
+                !fresh.streamOrUri.contains("googlevideo.com")
+            fresh.copy(
+                durationMs = if (fresh.durationMs > 0L) fresh.durationMs else old.durationMs,
+                bpmTenths = fresh.bpmTenths ?: old.bpmTenths,
+                camelotKey = fresh.camelotKey ?: old.camelotKey,
+                streamOrUri = if (keepOldStream) old.streamOrUri else fresh.streamOrUri,
+                streamExpiresAtMs = if (keepOldStream) old.streamExpiresAtMs else fresh.streamExpiresAtMs,
+                codec = if (keepOldStream) old.codec else fresh.codec,
+                bitrateKbps = if (keepOldStream && old.bitrateKbps > 0) old.bitrateKbps else fresh.bitrateKbps,
+                sampleRateHz = if (keepOldStream && old.sampleRateHz > 0) old.sampleRateHz else fresh.sampleRateHz
+            )
+        }
+        upsertTracks(merged)
+    }
+
     @Query("SELECT * FROM tracks WHERE source_type = :sourceType AND is_available = 1 ORDER BY updated_at_ms DESC")
     fun observeTracksBySource(sourceType: SourceType): Flow<List<TrackEntity>>
 
@@ -206,6 +236,31 @@ interface SpofyDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPlaylistTrackStrict(entry: PlaylistTrackEntity)
+
+    @Transaction
+    suspend fun addTrackToPlaylistAtomic(
+        playlistId: String,
+        track: TrackEntity,
+        entryId: String,
+        addedAtMs: Long
+    ): Boolean {
+        if (existsInPlaylist(playlistId, track.id)) return false
+        upsertTracksPreservingMeta(listOf(track))
+        val nextOrder = getNextPlaylistSortOrder(playlistId)
+        insertPlaylistTrackStrict(
+            PlaylistTrackEntity(
+                id = entryId,
+                playlistId = playlistId,
+                trackId = track.id,
+                sortOrder = nextOrder,
+                addedAtMs = addedAtMs
+            )
+        )
+        return true
+    }
 
     @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id = :playlistId AND track_id = :trackId)")
     suspend fun existsInPlaylist(playlistId: String, trackId: String): Boolean

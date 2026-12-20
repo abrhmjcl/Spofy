@@ -2,9 +2,11 @@ package com.spofy.app.audio.service
 
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -87,13 +89,25 @@ class SpofyMediaSessionService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player).build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        val isTrustedCaller = controllerInfo.packageName == packageName ||
+            controllerInfo.uid == Process.myUid() ||
+            controllerInfo.uid == Process.SYSTEM_UID ||
+            controllerInfo.isTrusted
+        return if (isTrustedCaller) mediaSession else null
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady) {
+        if (player == null ||
+            !player.playWhenReady ||
+            player.playbackState == Player.STATE_IDLE ||
+            player.playbackState == Player.STATE_ENDED
+        ) {
             stopSelf()
+            return
         }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

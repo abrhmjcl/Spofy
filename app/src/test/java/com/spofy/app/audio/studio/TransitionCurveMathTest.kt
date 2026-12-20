@@ -108,4 +108,14 @@ class TransitionCurveMathTest {
         assertEquals(FilterTransitionStyle.NONE, none.filterStyle)
         assertEquals(EffectTransitionStyle.NONE, none.effectStyle)
     }
+
+    @Test
+    fun `three band fade transitions smoothly across swap point without hard step`() {
+        val left = TransitionCurveMath.evalEq(EqTransitionStyle.THREE_BAND_FADE, 0.49f, 8, swapBias = 0.5f)
+        val right = TransitionCurveMath.evalEq(EqTransitionStyle.THREE_BAND_FADE, 0.51f, 8, swapBias = 0.5f)
+        assertTrue("Expected smooth bass A across swapX, diff=${kotlin.math.abs(left.curveA - right.curveA)}",
+            kotlin.math.abs(left.curveA - right.curveA) < 0.25f)
+        assertTrue("Expected smooth bass B across swapX, diff=${kotlin.math.abs(left.curveB - right.curveB)}",
+            kotlin.math.abs(left.curveB - right.curveB) < 0.25f)
+    }
 }

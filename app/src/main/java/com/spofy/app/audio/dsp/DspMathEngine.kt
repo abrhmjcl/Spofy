@@ -28,14 +28,14 @@ object DspMathEngine {
 
     /** BR-07: Equal-Power crossfade gains where gainA^2 + gainB^2 == 1.0 */
     fun equalPowerGains(crossfaderPos: Float): Pair<Float, Float> {
-        val p = crossfaderPos.coerceIn(0f, 1f)
+        val p = (if (crossfaderPos.isFinite()) crossfaderPos else 0.5f).coerceIn(0f, 1f)
         val angle = p * (PI.toFloat() / 2f)
         return cos(angle) to sin(angle)
     }
 
     /** FR-08: EQ_BASS_SWAP low-shelf attenuation in dB (-24.0f..0.0f) across 0.35..0.65 */
     fun bassSwapLowShelfDb(crossfaderPos: Float): Pair<Float, Float> {
-        val p = crossfaderPos.coerceIn(0f, 1f)
+        val p = (if (crossfaderPos.isFinite()) crossfaderPos else 0.5f).coerceIn(0f, 1f)
         return when {
             p <= 0.35f -> 0f to -24f
             p >= 0.65f -> -24f to 0f
@@ -48,10 +48,14 @@ object DspMathEngine {
 
     /** BR-05: Clamp 5-band EQ gains to [-12.0, +12.0] dB */
     fun clampEqBands(gainsDb: FloatArray): FloatArray =
-        FloatArray(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        FloatArray(5) { i ->
+            val v = gainsDb.getOrElse(i) { 0f }
+            (if (v.isFinite()) v else 0f).coerceIn(-12f, 12f)
+        }
 
     /** BR-06: Enforce hard safety ceiling <= -0.3 dBFS (0.966f) */
     fun applySoftLimiter(sample: Float): Float {
+        if (!sample.isFinite()) return 0f
         val absVal = abs(sample)
         if (absVal <= SOFT_LIMITER_CEILING) return sample
         val sign = if (sample >= 0f) 1f else -1f
@@ -65,10 +69,13 @@ object DspMathEngine {
         reductionLevel: Float,
         channels: Int
     ): Pair<Float, Float> {
-        if (channels < 2) return left to right
-        val atten = 1f - reductionLevel.coerceIn(0f, 1f)
-        val mid = (left + right) * 0.5f * atten
-        val side = (left - right) * 0.5f
+        val safeL = if (left.isFinite()) left else 0f
+        val safeR = if (right.isFinite()) right else 0f
+        if (channels < 2) return safeL to safeR
+        val safeRed = (if (reductionLevel.isFinite()) reductionLevel else 0f).coerceIn(0f, 1f)
+        val atten = 1f - safeRed
+        val mid = (safeL + safeR) * 0.5f * atten
+        val side = (safeL - safeR) * 0.5f
         return applySoftLimiter(mid + side) to applySoftLimiter(mid - side)
     }
 
@@ -99,10 +106,13 @@ object DspMathEngine {
 
     /** BR-05: ReplayGain -14.0 LUFS preamp clamped for -1.0 dBTP headroom */
     fun computeNormalizeGainLinear(measuredLufs: Float, peakLinear: Float): Float {
+        if (!measuredLufs.isFinite()) return 1f
+        val safePeak = if (peakLinear.isFinite() && peakLinear > 0f) peakLinear else 0f
         val deltaDb = (-14.0f - measuredLufs).coerceIn(-12f, 12f)
         val desiredGain = 10f.pow(deltaDb / 20f)
-        val maxHeadroomGain = if (peakLinear > 0f) (0.891f / peakLinear) else 1f
-        return min(desiredGain, max(0.1f, maxHeadroomGain))
+        val maxHeadroomGain = if (safePeak > 0f) (0.891f / safePeak) else 1f
+        val out = min(desiredGain, max(0.1f, maxHeadroomGain))
+        return if (out.isFinite()) out else 1f
     }
 
     fun mixStereoPair(

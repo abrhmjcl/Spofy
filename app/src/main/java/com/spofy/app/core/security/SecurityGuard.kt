@@ -46,12 +46,20 @@ object SecurityGuard {
         return true
     }
 
-    fun isAllowedStreamUri(rawUri: String?): Boolean {
+    fun isAllowedStreamUri(rawUri: String?, allowedFileRoots: List<File> = emptyList()): Boolean {
         if (rawUri.isNullOrBlank()) return false
-        val lower = rawUri.trim().lowercase()
-        return when {
-            lower.startsWith("https://") -> isSafeRemoteHttpsUrl(rawUri, resolveDns = false)
-            lower.startsWith("content://") || lower.startsWith("file://") -> true
+        val trimmed = rawUri.trim()
+        if (trimmed.startsWith("content://", ignoreCase = true)) return true
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        return when (scheme) {
+            "https" -> isSafeRemoteHttpsUrl(trimmed, resolveDns = false)
+            "file" -> {
+                val path = parsed.path ?: return false
+                if (path.isBlank() || allowedFileRoots.isEmpty()) return false
+                val target = File(path)
+                allowedFileRoots.any { root -> isWithinDirectory(root, target) }
+            }
             else -> false
         }
     }

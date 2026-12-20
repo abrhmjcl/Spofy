@@ -1,5 +1,6 @@
 package com.spofy.app.core.state
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +28,8 @@ class MobiusStore<M, E, F>(
     initialModel: M,
     private val update: Update<M, E, F>,
     private val effectHandler: EffectHandler<F, E>,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onEffectError: ((F, Throwable) -> Unit)? = null
 ) {
     private val _model = MutableStateFlow(initialModel)
     val model: StateFlow<M> = _model.asStateFlow()
@@ -38,7 +40,13 @@ class MobiusStore<M, E, F>(
         _model.value = next.model
         for (effect in next.effects) {
             scope.launch {
-                effectHandler.handle(effect, ::dispatch)
+                try {
+                    effectHandler.handle(effect, ::dispatch)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    onEffectError?.invoke(effect, t)
+                }
             }
         }
     }
@@ -151,7 +159,9 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
         }
 
         PlaybackEvent.Resume -> {
-            if (model.state != PlaybackLifecycleState.PAUSED || model.activeTrackId == null) {
+            if ((model.state != PlaybackLifecycleState.PAUSED && model.state != PlaybackLifecycleState.BUFFERING) ||
+                model.activeTrackId == null
+            ) {
                 Next(model) // Forbids ERROR/IDLE -> PLAYING without BUFFERING
             } else {
                 Next(
@@ -162,7 +172,11 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
         }
 
         is PlaybackEvent.Seek -> {
-            val clamped = event.targetMs.coerceIn(0L, model.durationMs.coerceAtLeast(0L))
+            val clamped = if (model.durationMs > 0L) {
+                event.targetMs.coerceIn(0L, model.durationMs)
+            } else {
+                event.targetMs.coerceAtLeast(0L)
+            }
             Next(
                 model.copy(positionMs = clamped),
                 setOf(PlaybackEffect.SeekPlayback(clamped))
@@ -184,7 +198,7 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
         }
 
         is PlaybackEvent.EndOfTrack -> {
-            if (model.state != PlaybackLifecycleState.PLAYING) {
+            if (model.state != PlaybackLifecycleState.PLAYING && model.state != PlaybackLifecycleState.BUFFERING) {
                 Next(model)
             } else {
                 val historyEffect = model.activeTrackId?.let {

@@ -31,9 +31,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
@@ -81,6 +84,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -214,7 +220,7 @@ fun SoftLiquidDroplet(
         modifier = modifier
             .clip(CircleShape)
             .drawWithCache {
-                val r = maxOf(size.width, size.height) * 0.72f
+                val r = (maxOf(size.width, size.height) * 0.72f).coerceAtLeast(1f)
                 val glowBrush = Brush.radialGradient(
                     colors = listOf(
                         accentStart.copy(alpha = 0.30f),
@@ -395,9 +401,9 @@ fun LiquidGlidingPillRow(
     val colors = LocalSpofyColors.current
     val pillBounds = remember(labels.size) { mutableStateMapOf<Int, Pair<Float, Float>>() }
     val targetBounds = if (selectedIndex in labels.indices) pillBounds[selectedIndex] else null
-    val animX = remember { Animatable(0f) }
-    val animW = remember { Animatable(0f) }
-    var placedOnce by remember { mutableStateOf(false) }
+    val animX = remember(labels.size) { Animatable(0f) }
+    val animW = remember(labels.size) { Animatable(0f) }
+    var placedOnce by remember(labels.size) { mutableStateOf(false) }
 
     LaunchedEffect(selectedIndex, targetBounds, reduceMotion) {
         val (tx, tw) = targetBounds ?: return@LaunchedEffect
@@ -578,6 +584,7 @@ fun rememberSmoothPositionMs(
     throttleMs: Long = 33L
 ): State<Long> {
     val smoothPosMs = remember { mutableLongStateOf(positionMsFlow.value) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
@@ -586,22 +593,24 @@ fun rememberSmoothPositionMs(
         }
     }
 
-    LaunchedEffect(isPlaying, trackOffsetMs, bluetoothOffsetMs, throttleMs) {
+    LaunchedEffect(lifecycleOwner, positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs, throttleMs) {
         if (!isPlaying) return@LaunchedEffect
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
-        var lastAnchorRaw = positionMsFlow.value
-        var lastAnchorNano = System.nanoTime()
         val safeStepMs = throttleMs.coerceIn(16L, 250L)
-        while (true) {
-            delay(safeStepMs)
-            val nowNano = System.nanoTime()
-            val latestRaw = positionMsFlow.value
-            if (latestRaw != lastAnchorRaw) {
-                lastAnchorRaw = latestRaw
-                lastAnchorNano = nowNano
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastAnchorRaw = positionMsFlow.value
+            var lastAnchorNano = System.nanoTime()
+            while (true) {
+                delay(safeStepMs)
+                val nowNano = System.nanoTime()
+                val latestRaw = positionMsFlow.value
+                if (latestRaw != lastAnchorRaw) {
+                    lastAnchorRaw = latestRaw
+                    lastAnchorNano = nowNano
+                }
+                val elapsedMs = ((nowNano - lastAnchorNano) / 1_000_000L).coerceIn(0L, 450L)
+                smoothPosMs.longValue = (lastAnchorRaw + elapsedMs + adjust).coerceAtLeast(0L)
             }
-            val elapsedMs = ((nowNano - lastAnchorNano) / 1_000_000L).coerceIn(0L, 450L)
-            smoothPosMs.longValue = (lastAnchorRaw + elapsedMs + adjust).coerceAtLeast(0L)
         }
     }
     return smoothPosMs
@@ -615,18 +624,21 @@ fun rememberEffectivePlaybackMs(
     throttleMs: Long = 33L
 ): State<Long> {
     val smoothPosMs = remember { mutableLongStateOf(playbackState.positionMs) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(playbackState.state, playbackState.positionMs, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs) {
+    LaunchedEffect(lifecycleOwner, playbackState.state, playbackState.positionMs, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs) {
         val adjust = lyricsState.trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
         smoothPosMs.longValue = (playbackState.positionMs + adjust).coerceAtLeast(0L)
         if (playbackState.state == PlaybackLifecycleState.PLAYING) {
-            val basePos = playbackState.positionMs
-            val startNano = System.nanoTime()
             val safeStepMs = throttleMs.coerceIn(16L, 250L)
-            while (true) {
-                delay(safeStepMs)
-                val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
-                smoothPosMs.longValue = (basePos + elapsedMs + adjust).coerceAtLeast(0L)
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val basePos = playbackState.positionMs
+                val startNano = System.nanoTime()
+                while (true) {
+                    delay(safeStepMs)
+                    val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+                    smoothPosMs.longValue = (basePos + elapsedMs + adjust).coerceAtLeast(0L)
+                }
             }
         }
     }
@@ -833,7 +845,7 @@ fun MixedPlayFab(
             .size(size)
             .clip(CircleShape)
             .drawWithCache {
-                val outerR = this.size.minDimension / 2f
+                val outerR = (this.size.minDimension / 2f).coerceAtLeast(1f)
                 val haloBrush = Brush.radialGradient(
                     colors = listOf(neonGreen.copy(alpha = 0.90f), neonGreen.copy(alpha = 0.35f), Color.Transparent),
                     radius = outerR
@@ -1277,11 +1289,13 @@ fun SpofyConfirmDialog(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 420.dp)
                 .padding(horizontal = 24.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {

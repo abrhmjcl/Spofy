@@ -1878,6 +1878,7 @@ fun PlaylistDetailOverlay(
         modifier = Modifier.fillMaxSize()
     ) {
         EditPlaylistOverlay(
+            playlistId = playlistId,
             initialRows = selectedPlaylistTracks,
             reduceMotion = reduceMotion,
             onPreviewTrack = { tr -> onPlayTrack(tr, selectedPlaylistTracks.map { it.track }, null, blendSec) },
@@ -1967,8 +1968,11 @@ fun PlaylistDetailOverlay(
             confirmLabel = "Simpan",
             onDismiss = { showRenameDialog = false },
             onConfirm = {
-                onRenamePlaylist(playlistId, renameInput)
-                showRenameDialog = false
+                val trimmed = renameInput.trim()
+                if (trimmed.isNotEmpty()) {
+                    onRenamePlaylist(playlistId, trimmed)
+                    showRenameDialog = false
+                }
             }
         ) {
             SpofyInputField(
@@ -2326,6 +2330,7 @@ fun PlaylistDetailOverlay(
 
 @Composable
 private fun EditPlaylistOverlay(
+    playlistId: String,
     initialRows: List<PlaylistTrackRow>,
     reduceMotion: Boolean,
     onPreviewTrack: (TrackEntity) -> Unit,
@@ -2334,18 +2339,20 @@ private fun EditPlaylistOverlay(
 ) {
     val colors = LocalSpofyColors.current
     val density = LocalDensity.current
-    val draftRows = remember(initialRows) { initialRows.toMutableStateList() }
-    val initialOrder = remember(initialRows) { initialRows.map { it.entryId } }
-    val removedIds = remember(initialRows) { mutableStateListOf<String>() }
-    var isSelecting by remember { mutableStateOf(false) }
-    val selectedIds = remember { mutableStateListOf<String>() }
+    val draftRows = remember(playlistId) { initialRows.toMutableStateList() }
+    val initialOrder = remember(playlistId) { initialRows.map { it.entryId } }
+    val removedIds = remember(playlistId) { mutableStateListOf<String>() }
+    var isSelecting by remember(playlistId) { mutableStateOf(false) }
+    val selectedIds = remember(playlistId) { mutableStateListOf<String>() }
 
-    var draggedEntryId by remember { mutableStateOf<String?>(null) }
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var draggedEntryId by remember(playlistId) { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember(playlistId) { mutableFloatStateOf(0f) }
     val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
 
-    val hasChanges = remember(draftRows.size, removedIds.size, initialOrder) {
-        removedIds.isNotEmpty() || draftRows.map { it.entryId } != initialOrder
+    val hasChanges by remember(playlistId, initialOrder) {
+        derivedStateOf {
+            removedIds.isNotEmpty() || draftRows.map { it.entryId } != initialOrder
+        }
     }
 
     BackHandler(enabled = isSelecting) {
@@ -2540,7 +2547,7 @@ private fun EditPlaylistOverlay(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .pointerInput(row.entryId, draftRows.size) {
+                                    .pointerInput(row.entryId) {
                                         detectVerticalDragGestures(
                                             onDragStart = {
                                                 draggedEntryId = row.entryId

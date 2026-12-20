@@ -12,7 +12,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -1164,24 +1166,45 @@ fun FullSettingsOverlayScreen(
                                 color = colors.textSecondary
                             )
                             val selectedQuotaIdx = quotaOptions.indexOfFirst { it.first == prefs.cacheQuotaBytes }.coerceAtLeast(0)
-                            LiquidGlidingPillRow(
-                                labels = quotaOptions.map { it.second },
-                                selectedIndex = selectedQuotaIdx,
-                                reduceMotion = reduceMotion,
-                                onSelect = { idx -> onSetCacheQuota(quotaOptions[idx].first) },
-                                pillHeight = 36.dp,
-                                horizontalSpacing = 8.dp
-                            )
+                            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                LiquidGlidingPillRow(
+                                    labels = quotaOptions.map { it.second },
+                                    selectedIndex = selectedQuotaIdx,
+                                    reduceMotion = reduceMotion,
+                                    onSelect = { idx -> onSetCacheQuota(quotaOptions[idx].first) },
+                                    pillHeight = 36.dp,
+                                    horizontalSpacing = 8.dp
+                                )
+                            }
                         }
                     }
                     item(key = "st_div") {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
                     }
                     item(key = "st_clear") {
+                        var confirmClearCache by remember { mutableStateOf(false) }
+                        if (confirmClearCache) {
+                            com.spofy.app.ui.components.SpofyConfirmDialog(
+                                title = "Hapus cache sementara?",
+                                confirmLabel = "Hapus",
+                                isDestructive = true,
+                                onDismiss = { confirmClearCache = false },
+                                onConfirm = {
+                                    confirmClearCache = false
+                                    onClearUnpinnedCache()
+                                }
+                            ) {
+                                Text(
+                                    text = "Audio offline yang tidak disematkan akan dihapus dari perangkat.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onClearUnpinnedCache)
+                                .clickable { confirmClearCache = true }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1341,7 +1364,7 @@ private fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
+                checkedThumbColor = colors.onAccent,
                 checkedTrackColor = colors.accentPrimary,
                 uncheckedThumbColor = colors.textSecondary,
                 uncheckedTrackColor = colors.surfaceMuted,

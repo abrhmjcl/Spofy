@@ -172,7 +172,7 @@ class YouTubeMusicClient(
 
         val chartTracks = runCatching {
             fetchInnerTubeBrowseTracks(browseId = "FEmusic_charts", countryCode = country)
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
 
         if (chartTracks.size >= 8 || isTemporarilyRateLimited()) {
             return@withContext chartTracks.distinctBy { it.externalId }.take(50)
@@ -180,7 +180,7 @@ class YouTubeMusicClient(
 
         val homeTracks = runCatching {
             fetchInnerTubeBrowseTracks(browseId = "FEmusic_home", countryCode = country)
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
 
         val combined = (chartTracks + homeTracks).distinctBy { it.externalId }
         if (combined.size >= 8 || isTemporarilyRateLimited()) {
@@ -190,7 +190,7 @@ class YouTubeMusicClient(
         val fallbackQuery = if (region.uppercase() == "ID") "lagu populer indonesia" else "top hits pop"
         val searchFallback = runCatching {
             search(fallbackQuery, SearchFilterMode.SONGS, region).tracks
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
 
         if (searchFallback.isNotEmpty() || isTemporarilyRateLimited()) {
             return@withContext (combined + searchFallback).distinctBy { it.externalId }.take(50)
@@ -203,7 +203,10 @@ class YouTubeMusicClient(
             extractor.initialPage.items.filterIsInstance<StreamInfoItem>()
                 .filter { it.duration in 30..900 }
                 .map { it.toTrackEntity() }
-        }.onFailure { if (isRateLimitOrLoginError(it)) tripRateLimitCooldown() }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+        }
             .getOrDefault(emptyList()).take(50)
     }
 
@@ -224,7 +227,10 @@ class YouTubeMusicClient(
                 .filter { it.isNotBlank() }
                 .distinct()
                 .take(5)
-        }.onFailure { if (isRateLimitOrLoginError(it)) tripRateLimitCooldown() }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+        }
             .getOrDefault(emptyList())
         if (result.isNotEmpty()) {
             putCached(suggestionsCache, cacheKey, result, SEARCH_CACHE_TTL_MS)
@@ -350,8 +356,14 @@ class YouTubeMusicClient(
                 throw t
             }
             val extraArtists = artistDef?.await().orEmpty()
-            val mergedArtists = (base.artists + extraArtists).distinctBy { it.name.lowercase() }
-            base.copy(artists = mergedArtists)
+            val mergedArtists = (base.artists + extraArtists)
+                .distinctBy { it.id }
+                .distinctBy { it.name.lowercase() }
+            base.copy(
+                tracks = base.tracks.distinctBy { it.id },
+                albums = base.albums.distinctBy { it.id },
+                artists = mergedArtists
+            )
         }
         if (bundle.tracks.isNotEmpty() || bundle.albums.isNotEmpty() || bundle.artists.isNotEmpty()) {
             putCached(searchCache, cacheKey, bundle, SEARCH_CACHE_TTL_MS)
@@ -361,6 +373,7 @@ class YouTubeMusicClient(
 
     suspend fun fetchAlbumOrPlaylistTracks(url: String, region: String = "ID"): List<TrackEntity> =
         withContext(Dispatchers.IO) {
+            if (isTemporarilyRateLimited()) throw rateLimitException()
             ensureInitialized(region)
             val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
             val albumTitle = info.name.orEmpty()
@@ -381,6 +394,7 @@ class YouTubeMusicClient(
         artistName: String,
         region: String = "ID"
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
+        if (isTemporarilyRateLimited()) return@withContext emptyList()
         ensureInitialized(region)
         val normalizedUrl = channelUrl.replace("music.youtube.com/channel/", "www.youtube.com/channel/")
         val fromTabs = runCatching {
@@ -682,12 +696,10 @@ class YouTubeMusicClient(
         if (node == null || (tracks.size >= 30 && artists.size >= 8)) return
         when (node) {
             is JSONObject -> {
-                if (node.has("musicCardShelfRenderer")) {
-                    parseInnerTubeArtistCard(node.getJSONObject("musicCardShelfRenderer"))
-                        ?.let { artists.add(it) }
+                node.optJSONObject("musicCardShelfRenderer")?.let { card ->
+                    parseInnerTubeArtistCard(card)?.let { artists.add(it) }
                 }
-                if (node.has("musicResponsiveListItemRenderer")) {
-                    val renderer = node.getJSONObject("musicResponsiveListItemRenderer")
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { renderer ->
                     val browseEndpoint = renderer.optJSONObject("navigationEndpoint")
                         ?.optJSONObject("browseEndpoint")
                     val browseId = browseEndpoint?.optString("browseId").orEmpty()
@@ -994,14 +1006,122 @@ class YouTubeMusicClient(
                 if (!resp.isSuccessful) return@use null
                 val raw = resp.body?.string() ?: return@use null
                 val parsed = JSONObject(raw)
-                val playStatus = parsed.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
-                if (playStatus.equals("LOGIN_REQUIRED", ignoreCase = true)) {
+                val playStatusObj = parsed.optJSONObject("playabilityStatus")
+                val playStatus = playStatusObj?.optString("status").orEmpty()
+                val playReason = playStatusObj?.optString("reason").orEmpty()
+                if (playStatus.equals("LOGIN_REQUIRED", ignoreCase = true) &&
+                    (playReason.contains("bot", ignoreCase = true) ||
+                        playReason.contains("confirm you", ignoreCase = true) ||
+                        playReason.contains("rate", ignoreCase = true))
+                ) {
                     tripRateLimitCooldown()
                     return@use null
                 }
                 parsed
             }
         }.getOrNull()
+    }
+
+    suspend fun fetchRelatedTracks(
+        videoId: String,
+        region: String = "ID"
+    ): List<TrackEntity> = withContext(Dispatchers.IO) {
+        if (videoId.isBlank() || isTemporarilyRateLimited()) return@withContext emptyList()
+        val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+        val payload = buildWebRemixContext(country).apply {
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+        }
+        val nextJson = postInnerTube("next", payload) ?: return@withContext emptyList()
+        val results = mutableListOf<TrackEntity>()
+        val now = System.currentTimeMillis()
+        collectPlaylistPanelTracksRecursively(nextJson, videoId, results, now)
+        results.distinctBy { it.externalId }.take(30)
+    }
+
+    private fun collectPlaylistPanelTracksRecursively(
+        node: Any?,
+        seedVideoId: String,
+        out: MutableList<TrackEntity>,
+        nowMs: Long
+    ) {
+        if (node == null || out.size >= 36) return
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("playlistPanelVideoRenderer")?.let { renderer ->
+                    parsePlaylistPanelItem(renderer, nowMs)?.let { entity ->
+                        if (entity.externalId != seedVideoId &&
+                            (entity.durationMs <= 0L || entity.durationMs in 30_000L..900_000L)
+                        ) {
+                            out.add(entity)
+                        }
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectPlaylistPanelTracksRecursively(node.opt(keys.next()), seedVideoId, out, nowMs)
+                    if (out.size >= 36) return
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectPlaylistPanelTracksRecursively(node.opt(i), seedVideoId, out, nowMs)
+                    if (out.size >= 36) return
+                }
+            }
+        }
+    }
+
+    private fun parsePlaylistPanelItem(renderer: JSONObject, nowMs: Long): TrackEntity? {
+        val videoId = renderer.optString("videoId").takeIf { it.isNotBlank() } ?: return null
+        val title = renderer.optJSONObject("title")
+            ?.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optString("text")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val bylineRuns = (renderer.optJSONObject("longBylineText")
+            ?: renderer.optJSONObject("shortBylineText"))
+            ?.optJSONArray("runs")
+        val artist = bylineRuns?.optJSONObject(0)?.optString("text")?.trim()
+            ?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+        val lengthStr = renderer.optJSONObject("lengthText")
+            ?.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optString("text")
+            .orEmpty()
+        val durationMs = parseDurationClockMs(lengthStr)
+        val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val thumb = if (thumbs != null && thumbs.length() > 0) {
+            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
+        } else null
+        return TrackEntity(
+            id = "ytm:$videoId",
+            sourceType = SourceType.YT_MUSIC,
+            externalId = videoId,
+            title = title,
+            artist = artist,
+            album = "",
+            durationMs = durationMs,
+            codec = "OPUS",
+            sampleRateHz = 48_000,
+            bitDepth = 16,
+            bitrateKbps = 160,
+            isLossless = false,
+            streamOrUri = "https://music.youtube.com/watch?v=$videoId",
+            artworkUri = upgradeArtworkUrl(thumb),
+            updatedAtMs = nowMs
+        )
+    }
+
+    private fun parseDurationClockMs(raw: String): Long {
+        val parts = raw.trim().split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]) * 1000L
+            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]) * 1000L
+            else -> 0L
+        }
     }
 
     private fun buildWebRemixContext(countryCode: String): JSONObject = JSONObject().apply {

@@ -89,4 +89,31 @@ class DspMathEngineTest {
         assertEquals(-24f, rightA, 1e-4f)
         assertEquals(0f, rightB, 1e-4f)
     }
+
+    @Test
+    fun `non-finite inputs are sanitized to prevent NaN poisoning and clipping spikes`() {
+        assertEquals(0f, DspMathEngine.applySoftLimiter(Float.NaN), 1e-6f)
+        assertEquals(0f, DspMathEngine.applySoftLimiter(Float.POSITIVE_INFINITY), 1e-6f)
+        assertEquals(0f, DspMathEngine.applySoftLimiter(Float.NEGATIVE_INFINITY), 1e-6f)
+
+        val (gA, gB) = DspMathEngine.equalPowerGains(Float.NaN)
+        assertTrue(gA.isFinite() && gB.isFinite())
+
+        val (l, r) = DspMathEngine.applyMidSideVocalAttenuation(Float.NaN, Float.POSITIVE_INFINITY, Float.NaN, 2)
+        assertEquals(0f, l, 1e-6f)
+        assertEquals(0f, r, 1e-6f)
+
+        assertEquals(1f, DspMathEngine.computeNormalizeGainLinear(Float.NaN, 1f), 1e-6f)
+        assertTrue(DspMathEngine.computeNormalizeGainLinear(-18f, Float.NaN).isFinite())
+    }
+
+    @Test
+    fun `cuepoint analyzer resamples 48 kHz accurately to 22050 Hz`() {
+        val sr = 48_000
+        val seconds = 2
+        val stereo = FloatArray(sr * seconds * 2) { 0.25f }
+        val mono = CuepointBeatAnalyzer.downmixToMono22050(stereo, sr)
+        val expected = (sr * seconds) * 22_050L / sr
+        assertTrue("Expected ~$expected samples, got ${mono.size}", kotlin.math.abs(mono.size - expected) <= 2)
+    }
 }

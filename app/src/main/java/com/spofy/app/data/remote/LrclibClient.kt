@@ -4,6 +4,7 @@ import com.spofy.app.data.db.LyricOrigin
 import com.spofy.app.data.db.SyncTier
 import com.spofy.app.ui.lyrics.LrcParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -117,6 +118,8 @@ class LrclibClient(private val client: OkHttpClient) {
                     if (!resp.isSuccessful) return null
                     return resp.body?.string()
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 return null
             }

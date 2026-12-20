@@ -18,12 +18,18 @@ object CuepointBeatAnalyzer {
 
     fun downmixToMono22050(interleavedStereo: FloatArray, sourceSampleRate: Int): FloatArray {
         if (interleavedStereo.isEmpty() || sourceSampleRate <= 0) return FloatArray(0)
-        val step = max(1, sourceSampleRate / ANALYSIS_SAMPLE_RATE)
         val numFrames = interleavedStereo.size / 2
-        val outCount = numFrames / step
+        if (numFrames <= 0) return FloatArray(0)
+        val ratio = sourceSampleRate.toDouble() / ANALYSIS_SAMPLE_RATE.toDouble()
+        val outCount = (numFrames.toDouble() / ratio).toInt().coerceAtLeast(0)
         return FloatArray(outCount) { i ->
-            val srcIdx = i * step * 2
-            (interleavedStereo[srcIdx] + interleavedStereo[srcIdx + 1]) * 0.5f
+            val srcPos = i * ratio
+            val f0 = srcPos.toInt().coerceIn(0, numFrames - 1)
+            val f1 = (f0 + 1).coerceAtMost(numFrames - 1)
+            val frac = (srcPos - f0).toFloat()
+            val m0 = (interleavedStereo[f0 * 2] + interleavedStereo[f0 * 2 + 1]) * 0.5f
+            val m1 = (interleavedStereo[f1 * 2] + interleavedStereo[f1 * 2 + 1]) * 0.5f
+            m0 + (m1 - m0) * frac
         }
     }
 

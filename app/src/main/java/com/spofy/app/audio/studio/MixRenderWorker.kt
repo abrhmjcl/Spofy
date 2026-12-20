@@ -15,6 +15,7 @@ import com.spofy.app.data.cache.FilenameValidationResult
 import com.spofy.app.data.cache.OfflineCacheManager
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.TrackEntity
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.UUID
 
@@ -39,6 +40,29 @@ class MixRenderWorker(
             .coerceIn(0, DualDeckStudioEngine.MAX_EXPORT_LEAD_SECONDS)
         val tailSeconds = inputData.getInt(KEY_TAIL_SECONDS, DualDeckStudioEngine.DEFAULT_EXPORT_TAIL_SECONDS)
             .coerceIn(0, DualDeckStudioEngine.MAX_EXPORT_TAIL_SECONDS)
+        val deckAId = inputData.getString(KEY_DECK_A_TRACK_ID)
+        val deckBId = inputData.getString(KEY_DECK_B_TRACK_ID)
+
+        val liveSnap = studio.captureRenderSnapshot()
+        val renderSnapshot = if (liveSnap != null &&
+            (deckAId.isNullOrBlank() || liveSnap.bufA.track.id == deckAId) &&
+            (deckBId.isNullOrBlank() || liveSnap.bufB.track.id == deckBId)
+        ) {
+            liveSnap
+        } else if (!deckAId.isNullOrBlank() && !deckBId.isNullOrBlank()) {
+            val trackA = dao.getTrackById(deckAId)
+            val trackB = dao.getTrackById(deckBId)
+            if (trackA == null || trackB == null) {
+                return Result.failure(workDataOf(KEY_ERROR to "Data lagu Deck A/B tidak ditemukan untuk render ulang."))
+            }
+            val bufA = runCatching { studio.decodeTrackForWorker(isDeckA = true, trackA) }.getOrNull()
+                ?: return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck A setelah proses restart."))
+            val bufB = runCatching { studio.decodeTrackForWorker(isDeckA = false, trackB) }.getOrNull()
+                ?: return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck B setelah proses restart."))
+            DualDeckStudioEngine.OfflineRenderSnapshot(bufA, bufB, studio.state.value)
+        } else {
+            return Result.failure(workDataOf(KEY_ERROR to "Snapshot Deck A/B tidak tersedia."))
+        }
 
         val estDurationMs = studio.estimateExportDurationMs(leadSeconds, tailSeconds).coerceAtLeast(3_000L)
         val estBytes = ((estDurationMs / 1000L) * 176_400L) + 44L
@@ -55,14 +79,17 @@ class MixRenderWorker(
             val renderedDurationMs = studio.renderOfflineMixToWav(
                 targetWavFile = stagingFile,
                 leadSeconds = leadSeconds,
-                tailSeconds = tailSeconds
+                tailSeconds = tailSeconds,
+                snapshot = renderSnapshot,
+                isCancelled = { isStopped }
             ) { progress ->
                 val pct = (progress * 100f).toInt().coerceIn(0, 100)
                 if (pct == 100 || pct - lastReportedPct >= 4) {
                     lastReportedPct = pct
-                    setProgressAsync(workDataOf(KEY_PROGRESS to pct))
+                    setProgress(workDataOf(KEY_PROGRESS to pct))
                 }
             }
+            if (isStopped) throw CancellationException("Mix render cancelled")
 
             val publishedUri = publishToMediaStore(stagingFile, "$cleanName.wav", renderedDurationMs)
             val trackId = "mix:${UUID.randomUUID()}"
@@ -86,7 +113,15 @@ class MixRenderWorker(
                     )
                 )
             )
-            Result.success(workDataOf(KEY_OUTPUT_URI to publishedUri, KEY_DURATION_MS to renderedDurationMs))
+            Result.success(
+                workDataOf(
+                    KEY_OUTPUT_URI to publishedUri,
+                    KEY_DURATION_MS to renderedDurationMs,
+                    KEY_EXPORT_FILENAME to cleanName
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Result.failure(workDataOf(KEY_ERROR to (t.message ?: "Render mix gagal.")))
         } finally {
@@ -134,6 +169,8 @@ class MixRenderWorker(
         const val KEY_EXPORT_FILENAME = "export_filename"
         const val KEY_LEAD_SECONDS = "export_lead_seconds"
         const val KEY_TAIL_SECONDS = "export_tail_seconds"
+        const val KEY_DECK_A_TRACK_ID = "deck_a_track_id"
+        const val KEY_DECK_B_TRACK_ID = "deck_b_track_id"
         const val KEY_DURATION_MS = "rendered_duration_ms"
         const val KEY_PROGRESS = "render_progress"
         const val KEY_OUTPUT_URI = "output_uri"

@@ -24,6 +24,21 @@ class SecurityAndCacheTest {
         val ok = OfflineCacheManager.validateExportFilename("Mix Malam 01")
         assertTrue(ok is FilenameValidationResult.Valid)
         assertEquals("Mix Malam 01", (ok as FilenameValidationResult.Valid).sanitizedName)
+
+        assertTrue(OfflineCacheManager.validateExportFilename(".") is FilenameValidationResult.Invalid)
+        assertTrue(OfflineCacheManager.validateExportFilename("Bad\nName") is FilenameValidationResult.Invalid)
+    }
+
+    @Test
+    fun `lrc parser supports multi-timestamp, offset tag, and elrc leading text`() {
+        val raw = "[offset:100]\n[00:10.00][01:00.00]Chorus\n[00:20.00]Hello <00:20.50>world"
+        val parsed = LrcParser.parse(raw)
+        assertEquals(SyncTier.WORD, parsed.tier)
+        assertEquals(3, parsed.lines.size)
+        assertEquals(9_900L, parsed.lines[0].startMs)
+        assertEquals("Chorus", parsed.lines[0].text)
+        assertEquals("Hello world", parsed.lines[1].text)
+        assertEquals(59_900L, parsed.lines[2].startMs)
     }
 
     @Test
@@ -92,5 +107,21 @@ class SecurityAndCacheTest {
         assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://127.0.0.1/admin"))
         assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://169.254.169.254/latest/meta-data/"))
         assertTrue(!SecurityGuard.isSafeRemoteHttpsUrl("https://evil-untrusted-domain.example/audio.mp3"))
+    }
+
+    @Test
+    fun `isAllowedStreamUri sandboxes file URIs to allowed roots`() {
+        val tmpRoot = Files.createTempDirectory("spofy_allowed").toFile()
+        val otherRoot = Files.createTempDirectory("spofy_other").toFile()
+        try {
+            val allowedFile = java.io.File(tmpRoot, "track.m4a")
+            val blockedFile = java.io.File(otherRoot, "secret.db")
+            assertTrue(SecurityGuard.isAllowedStreamUri(allowedFile.toURI().toString(), listOf(tmpRoot)))
+            assertTrue(!SecurityGuard.isAllowedStreamUri(blockedFile.toURI().toString(), listOf(tmpRoot)))
+            assertTrue(!SecurityGuard.isAllowedStreamUri(allowedFile.toURI().toString()))
+        } finally {
+            tmpRoot.deleteRecursively()
+            otherRoot.deleteRecursively()
+        }
     }
 }
