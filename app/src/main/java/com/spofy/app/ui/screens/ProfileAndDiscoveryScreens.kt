@@ -8,6 +8,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,14 +33,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -49,7 +48,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -78,10 +76,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spofy.app.R
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.ListeningStatsRow
@@ -161,7 +162,7 @@ fun ProfileOverlayScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.Start,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = onBack) {
@@ -171,36 +172,20 @@ fun ProfileOverlayScreen(
                                     tint = colors.textPrimary
                                 )
                             }
-                            TextButton(onClick = onOpenStats) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
-                                    contentDescription = null,
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Statistik", color = colors.textPrimary)
-                            }
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            Box(
+                            Image(
+                                painter = painterResource(id = R.drawable.spofy_logo),
+                                contentDescription = prefs.profileName,
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(104.dp)
+                                    .size(96.dp)
                                     .clip(CircleShape)
-                                    .background(avatarBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = initials,
-                                    fontSize = 36.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = avatarFg
-                                )
-                            }
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -243,13 +228,6 @@ fun ProfileOverlayScreen(
                                     text = "Edit",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.textPrimary
-                                )
-                            }
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = "Pengaturan",
-                                    tint = colors.textPrimary
                                 )
                             }
                         }
@@ -463,23 +441,17 @@ fun ProfileOverlayScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(id = R.drawable.spofy_logo),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .background(previewBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = previewInitials,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = previewFg
-                        )
-                    }
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Warna avatar",
+                            text = "Warna latar profil",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = colors.textSecondary
                         )
@@ -956,7 +928,7 @@ fun FullSettingsOverlayScreen(
     val regionLabel = regions.firstOrNull { it.first == prefs.chartRegion }?.second ?: "Indonesia"
 
     val topTitle = when (activeSubPage) {
-        1 -> "Konten dan tampilan"
+        1 -> "Wilayah chart"
         2 -> "Playback"
         3 -> "Penyimpanan dan offline"
         4 -> "Privasi dan keamanan"
@@ -1047,19 +1019,11 @@ fun FullSettingsOverlayScreen(
                         }
                     }
 
-                    item(key = "set_cat_account") {
-                        SpotifySettingsCategoryRow(
-                            icon = Icons.Outlined.Person,
-                            title = "Akun",
-                            subtitle = "${prefs.profileName} · Profil & warna avatar",
-                            onClick = onOpenProfile
-                        )
-                    }
                     item(key = "set_cat_display") {
                         SpotifySettingsCategoryRow(
                             icon = Icons.Outlined.MusicNote,
-                            title = "Konten dan tampilan",
-                            subtitle = "Wilayah $regionLabel · Tema ${if (prefs.darkTheme) "Gelap" else "Terang"}",
+                            title = "Wilayah chart",
+                            subtitle = "Saat ini: $regionLabel",
                             onClick = { activeSubPage = 1 }
                         )
                     }
@@ -1101,19 +1065,6 @@ fun FullSettingsOverlayScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
                 ) {
-                    item(key = "disp_hdr") { SpotifySettingsSectionHeader("Tampilan") }
-                    item(key = "disp_theme") {
-                        SettingsSwitchRow(
-                            title = "Mode gelap",
-                            subtitle = "Gunakan latar gelap kontras tinggi.",
-                            checked = prefs.darkTheme,
-                            onCheckedChange = onToggleDarkTheme,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
-                    }
-                    item(key = "disp_div") {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
-                    }
                     item(key = "disp_region_hdr") { SpotifySettingsSectionHeader("Wilayah chart") }
                     item(key = "disp_region_pills") {
                         Column(
@@ -1160,26 +1111,6 @@ fun FullSettingsOverlayScreen(
                             onCheckedChange = onToggleDspBypass,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                         )
-                    }
-                    item(key = "pb_eq") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenEqualizer)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Equalizer",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Sesuaikan frekuensi 60Hz sampai 14kHz secara real-time.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
                     }
                     item(key = "pb_div") {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))

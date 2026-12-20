@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -90,6 +91,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -102,6 +104,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.spofy.app.R
 import com.spofy.app.ui.lyrics.LrcParser
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
@@ -876,9 +879,6 @@ fun ProfileAvatarButton(
     profileName: String = "Spofy",
     accentIndex: Int = 0
 ) {
-    val initials = remember(profileName) { profileInitials(profileName) }
-    val avatarBg = remember(accentIndex) { profileAvatarColor(accentIndex) }
-    val avatarFg = remember(avatarBg) { profileAvatarOnColor(avatarBg) }
     Box(
         modifier = modifier
             .size(44.dp)
@@ -890,19 +890,14 @@ fun ProfileAvatarButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
+        Image(
+            painter = painterResource(id = R.drawable.spofy_logo),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(avatarBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                color = avatarFg
-            )
-        }
+        )
     }
 }
 
@@ -941,9 +936,9 @@ fun MiniEqualizerBars(
         val barW = 2.8.dp.toPx()
         val gap = (size.width - barW * 3f) / 2f
         val r = CornerRadius(barW / 2f, barW / 2f)
-        val f1 = (b1State?.value ?: 0.38f).coerceIn(0.2f, 1f)
-        val f2 = (b2State?.value ?: 0.78f).coerceIn(0.2f, 1f)
-        val f3 = (b3State?.value ?: 0.50f).coerceIn(0.2f, 1f)
+        val f1 = (b1State?.value ?: 0.22f).coerceIn(0.20f, 1f)
+        val f2 = (b2State?.value ?: 0.22f).coerceIn(0.20f, 1f)
+        val f3 = (b3State?.value ?: 0.22f).coerceIn(0.20f, 1f)
 
         val h1 = size.height * f1
         val h2 = size.height * f2

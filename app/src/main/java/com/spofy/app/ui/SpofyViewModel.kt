@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.compose.runtime.Immutable
+import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -404,6 +406,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var failedUrlToExclude: String? = null
     private val detailBackStack = ArrayDeque<SearchUiState>()
     private var pendingResumePositionMs: Long? = null
+    private var lastUserSeekWallMs: Long = 0L
+    private var lastUserSeekTargetMs: Long = 0L
+    private var shouldPlayAfterSeek: Boolean = false
 
     private val playbackEffectHandler = EffectHandler<PlaybackEffect, PlaybackEvent> { effect, dispatch ->
         when (effect) {
@@ -427,7 +432,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }
             is PlaybackEffect.SeekPlayback -> {
                 viewModelScope.launch(Dispatchers.Main) {
-                    mediaController?.seekTo(effect.positionMs)
+                    val ctrl = mediaController ?: return@launch
+                    val resumePlaying = shouldPlayAfterSeek || ctrl.playWhenReady
+                    ctrl.seekTo(effect.positionMs)
+                    if (resumePlaying) {
+                        if (!ctrl.playWhenReady) ctrl.play()
+                        startProgressPolling()
+                    }
                 }
             }
             is PlaybackEffect.RecordHistoryIfValid -> {
@@ -502,11 +513,15 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         val current = playbackStore.model.value.state
-                        if (isPlaying && current == PlaybackLifecycleState.PAUSED) {
+                        val ctrlState = ctrl.playbackState
+                        if (isPlaying && (current == PlaybackLifecycleState.PAUSED || current == PlaybackLifecycleState.BUFFERING)) {
                             playbackStore.dispatch(PlaybackEvent.Resume)
                         } else if (!isPlaying && current == PlaybackLifecycleState.PLAYING) {
-                            val ctrlState = ctrl.playbackState
-                            if (ctrlState != Player.STATE_ENDED && ctrlState != Player.STATE_IDLE) {
+                            // Never auto-pause on transient BUFFERING during seeks/rebuffering while playWhenReady is true.
+                            if (ctrlState == Player.STATE_BUFFERING && ctrl.playWhenReady) {
+                                return
+                            }
+                            if (ctrlState != Player.STATE_ENDED && ctrlState != Player.STATE_IDLE && !ctrl.playWhenReady) {
                                 playbackStore.dispatch(PlaybackEvent.Pause)
                             }
                         }
@@ -1048,8 +1063,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun seekTo(targetMs: Long) {
-        _playbackPositionMs.value = targetMs.coerceAtLeast(0L)
-        playbackStore.dispatch(PlaybackEvent.Seek(targetMs))
+        val safeTarget = targetMs.coerceAtLeast(0L)
+        shouldPlayAfterSeek = playbackStore.model.value.state == PlaybackLifecycleState.PLAYING ||
+            (mediaController?.playWhenReady == true)
+        lastUserSeekTargetMs = safeTarget
+        lastUserSeekWallMs = SystemClock.elapsedRealtime()
+        _playbackPositionMs.value = safeTarget
+        playbackStore.dispatch(PlaybackEvent.Seek(safeTarget))
     }
 
     fun cyclePlaybackMode() {
@@ -1265,7 +1285,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 val ctrl = mediaController
                 val model = playbackStore.model.value
                 if (ctrl != null && model.state == PlaybackLifecycleState.PLAYING) {
-                    val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                    val rawPos = ctrl.currentPosition.coerceAtLeast(0L)
+                    val justSeeked = (SystemClock.elapsedRealtime() - lastUserSeekWallMs) < 700L
+                    val pos = if (justSeeked && abs(rawPos - lastUserSeekTargetMs) > 2_000L) {
+                        lastUserSeekTargetMs
+                    } else {
+                        rawPos
+                    }
                     val dur = ctrl.duration.takeIf { it > 0L } ?: model.durationMs
                     _playbackPositionMs.value = pos
                     if (dur != model.durationMs && _activeTrack.value != null) {

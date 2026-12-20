@@ -28,6 +28,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -57,14 +58,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -93,6 +91,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -346,41 +345,17 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 SpofyDrawerContent(
                     isDrawerOpen = drawerState.targetValue == DrawerValue.Open || drawerState.currentValue == DrawerValue.Open,
                     profileName = prefs.profileName,
-                    profileAvatarAccent = prefs.profileAvatarAccent,
-                    darkTheme = prefs.darkTheme,
-                    routeLabel = if (outputRoute.isBluetooth) {
-                        "${outputRoute.displayName} (${bluetoothOffsetMs} ms)"
-                    } else {
-                        outputRoute.displayName
-                    },
-                    dspBypass = prefs.dspBypass,
                     onViewProfile = {
                         scope.launch { drawerState.close() }
                         showProfileOverlay = true
-                    },
-                    onOpenStats = {
-                        scope.launch { drawerState.close() }
-                        showStatsOverlay = true
                     },
                     onRecentPlayed = {
                         scope.launch { drawerState.close() }
                         showRecentsOverlay = true
                     },
-                    onOpenDiagnostics = {
+                    onOpenStats = {
                         scope.launch { drawerState.close() }
-                        showDiagnosticsSheet = true
-                    },
-                    onOpenLocalLibrary = {
-                        scope.launch { drawerState.close() }
-                        libraryInitialSubTab = 2
-                        selectedTabIndex = SpofyTab.LIBRARY.ordinal
-                    },
-                    onOpenStudio = {
-                        scope.launch { drawerState.close() }
-                        selectedTabIndex = SpofyTab.STUDIO.ordinal
-                    },
-                    onToggleTheme = {
-                        viewModel.setDarkTheme(!prefs.darkTheme)
+                        showStatsOverlay = true
                     },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
@@ -1221,30 +1196,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 private fun SpofyDrawerContent(
     isDrawerOpen: Boolean,
     profileName: String,
-    profileAvatarAccent: Int,
-    darkTheme: Boolean,
-    routeLabel: String,
-    dspBypass: Boolean,
     onViewProfile: () -> Unit,
-    onOpenStats: () -> Unit,
     onRecentPlayed: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-    onOpenLocalLibrary: () -> Unit,
-    onOpenStudio: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
     val reduceMotion = LocalReduceMotion.current
-    val avatarBg = remember(profileAvatarAccent) {
-        com.spofy.app.ui.components.profileAvatarColor(profileAvatarAccent)
-    }
-    val avatarFg = remember(avatarBg) {
-        com.spofy.app.ui.components.profileAvatarOnColor(avatarBg)
-    }
-    val initials = remember(profileName) {
-        com.spofy.app.ui.components.profileInitials(profileName)
-    }
 
     val drawerProgress = remember { androidx.compose.animation.core.Animatable(if (isDrawerOpen) 1f else 0f) }
     LaunchedEffect(isDrawerOpen, reduceMotion) {
@@ -1267,7 +1225,7 @@ private fun SpofyDrawerContent(
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(top = 12.dp, bottom = 12.dp)
     ) {
-        // Flat Spotify drawer profile header (sp2_settings_drawer.png) with staggered GPU entrance & tactile press
+        // Flat Spotify drawer profile header with Spofy logo & staggered GPU entrance
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1282,7 +1240,10 @@ private fun SpofyDrawerContent(
                 .tactileClickable(reduceMotion = reduceMotion, onClick = onViewProfile)
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
-            Box(
+            Image(
+                painter = painterResource(id = R.drawable.spofy_logo),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier
                     .size(48.dp)
                     .graphicsLayer {
@@ -1292,15 +1253,7 @@ private fun SpofyDrawerContent(
                         scaleY = s
                     }
                     .clip(CircleShape)
-                    .background(avatarBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = avatarFg
-                )
-            }
+            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = profileName,
@@ -1327,28 +1280,10 @@ private fun SpofyDrawerContent(
                 }
         )
 
-        DrawerActionRow(0, drawerProgress.asState(), reduceMotion, Icons.AutoMirrored.Rounded.TrendingUp, "Statistik Mendengarkan", onOpenStats)
-        DrawerActionRow(1, drawerProgress.asState(), reduceMotion, Icons.Rounded.History, "Baru Diputar", onRecentPlayed)
-        DrawerActionRow(
-            2,
-            drawerProgress.asState(),
-            reduceMotion,
-            Icons.Rounded.Equalizer,
-            if (dspBypass) "Equalizer Bypass · $routeLabel" else "Equalizer Aktif · $routeLabel",
-            onOpenDiagnostics
-        )
-        DrawerActionRow(3, drawerProgress.asState(), reduceMotion, Icons.Rounded.FolderOpen, "Pindai Audio Lokal & SAF", onOpenLocalLibrary)
-        DrawerActionRow(4, drawerProgress.asState(), reduceMotion, Icons.Rounded.GraphicEq, "Studio Dual-Deck Mixer", onOpenStudio)
-        DrawerActionRow(
-            5,
-            drawerProgress.asState(),
-            reduceMotion,
-            if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-            if (darkTheme) "Ganti ke Mode Terang" else "Ganti ke Mode Gelap OLED",
-            onToggleTheme,
-            animateIconSwap = true
-        )
-        DrawerActionRow(6, drawerProgress.asState(), reduceMotion, Icons.Rounded.Settings, "Pengaturan dan Privasi", onOpenSettings)
+        // Single non-redundant entry point per destination (no loops or bottom-nav duplicates)
+        DrawerActionRow(0, drawerProgress.asState(), reduceMotion, Icons.Rounded.History, "Baru Diputar", onRecentPlayed)
+        DrawerActionRow(1, drawerProgress.asState(), reduceMotion, Icons.AutoMirrored.Rounded.TrendingUp, "Statistik Mendengarkan", onOpenStats)
+        DrawerActionRow(2, drawerProgress.asState(), reduceMotion, Icons.Rounded.Settings, "Pengaturan dan Privasi", onOpenSettings)
     }
 }
 
@@ -1359,8 +1294,7 @@ private fun DrawerActionRow(
     reduceMotion: Boolean,
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit,
-    animateIconSwap: Boolean = false
+    onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
     Row(
@@ -1371,7 +1305,7 @@ private fun DrawerActionRow(
                     alpha = 1f
                     translationX = 0f
                 } else {
-                    val start = (0.06f * orderIndex).coerceAtMost(0.45f)
+                    val start = (0.08f * orderIndex).coerceAtMost(0.35f)
                     val p = ((progress.value - start) / 0.50f).coerceIn(0f, 1f)
                     val eased = 1f - (1f - p) * (1f - p) * (1f - p)
                     alpha = eased
@@ -1383,34 +1317,12 @@ private fun DrawerActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (animateIconSwap) {
-            AnimatedContent(
-                targetState = icon,
-                transitionSpec = {
-                    if (reduceMotion) {
-                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                    } else {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.72f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 600f))) togetherWith
-                            (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f))
-                    }
-                },
-                label = "DrawerThemeIconSwap"
-            ) { targetIcon ->
-                Icon(
-                    imageVector = targetIcon,
-                    contentDescription = null,
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.textPrimary,
-                modifier = Modifier.size(24.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(24.dp)
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
