@@ -60,7 +60,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -89,12 +88,9 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -159,6 +155,7 @@ import com.spofy.app.ui.components.MixedPlayFab
 import com.spofy.app.ui.components.PlaylistCollageArtwork
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SpofyArtworkImage
+import com.spofy.app.ui.components.SpofyConfirmDialog
 import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatBytesHuman
@@ -780,165 +777,140 @@ fun LibraryScreen(
         }
 
     if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            containerColor = colors.surface,
-            title = { Text("Buat Playlist", color = colors.textPrimary) },
-            text = {
-                Column(
-                    modifier = Modifier.imePadding(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SpofyInputField(
-                        value = newPlaylistName,
-                        onValueChange = {
-                            newPlaylistName = it.take(80)
-                            createError = null
-                        },
-                        label = "Nama playlist (1-80 karakter)",
-                        placeholder = if (newPlaylistIsMixed) "Contoh: GYM Transitions" else "Contoh: Perjalanan Malam",
-                        errorText = createError
-                    )
-                    Text("Kategori Playlist", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Surface(
-                            modifier = Modifier.weight(1f).clickable { newPlaylistIsMixed = false },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (!newPlaylistIsMixed) colors.accentPrimary else colors.surfaceMuted
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    "Normal",
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (!newPlaylistIsMixed) colors.onAccent else colors.textPrimary
-                                )
-                                Text(
-                                    "Daftar biasa",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (!newPlaylistIsMixed) colors.onAccent.copy(alpha = 0.8f) else colors.textSecondary
-                                )
-                            }
-                        }
-                        Surface(
-                            modifier = Modifier.weight(1f).clickable { newPlaylistIsMixed = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (newPlaylistIsMixed) colors.accentPrimary else colors.surfaceMuted
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(
-                                        Icons.Rounded.Tune,
-                                        null,
-                                        tint = if (newPlaylistIsMixed) colors.onAccent else colors.accentPrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        "Mixed",
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (newPlaylistIsMixed) colors.onAccent else colors.textPrimary
-                                    )
-                                }
-                                Text(
-                                    "BPM & Transisi",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (newPlaylistIsMixed) colors.onAccent.copy(alpha = 0.8f) else colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val trimmed = newPlaylistName.trim()
-                    if (trimmed.isEmpty()) {
-                        createError = "Nama playlist wajib diisi."
-                    } else {
-                        onCreatePlaylist(trimmed, newPlaylistIsMixed)
-                        showCreateDialog = false
-                    }
-                }) {
-                    Text("Simpan")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Batal")
+        SpofyConfirmDialog(
+            title = "Buat playlist",
+            confirmLabel = "Simpan",
+            onDismiss = { showCreateDialog = false },
+            onConfirm = {
+                val trimmed = newPlaylistName.trim()
+                if (trimmed.isEmpty()) {
+                    createError = "Nama playlist wajib diisi."
+                } else {
+                    onCreatePlaylist(trimmed, newPlaylistIsMixed)
+                    showCreateDialog = false
                 }
             }
-        )
+        ) {
+            Column(
+                modifier = Modifier.imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SpofyInputField(
+                    value = newPlaylistName,
+                    onValueChange = {
+                        newPlaylistName = it.take(80)
+                        createError = null
+                    },
+                    label = "Nama playlist (1-80 karakter)",
+                    placeholder = if (newPlaylistIsMixed) "Contoh: GYM Transitions" else "Contoh: Perjalanan Malam",
+                    errorText = createError,
+                    containerColor = if (colors.background.luminance() < 0.5f) Color(0xFF2A2A2A) else colors.surfaceMuted
+                )
+                Text("Tipe playlist", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    val normalBg by animateColorAsState(
+                        targetValue = if (!newPlaylistIsMixed) colors.accentPrimary else if (colors.background.luminance() < 0.5f) Color(0xFF282828) else colors.surfaceMuted,
+                        animationSpec = if (reduceMotion) tween(1) else tween(180),
+                        label = "CreateNormalBg"
+                    )
+                    val mixedBg by animateColorAsState(
+                        targetValue = if (newPlaylistIsMixed) colors.accentPrimary else if (colors.background.luminance() < 0.5f) Color(0xFF282828) else colors.surfaceMuted,
+                        animationSpec = if (reduceMotion) tween(1) else tween(180),
+                        label = "CreateMixedBg"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(normalBg)
+                            .tactileClickable(reduceMotion = reduceMotion) { newPlaylistIsMixed = false }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "Normal",
+                                fontWeight = FontWeight.Bold,
+                                color = if (!newPlaylistIsMixed) colors.onAccent else colors.textPrimary
+                            )
+                            Text(
+                                "Daftar biasa",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!newPlaylistIsMixed) colors.onAccent.copy(alpha = 0.85f) else colors.textSecondary
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(mixedBg)
+                            .tactileClickable(reduceMotion = reduceMotion) { newPlaylistIsMixed = true }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    Icons.Rounded.Tune,
+                                    null,
+                                    tint = if (newPlaylistIsMixed) colors.onAccent else colors.accentPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    "Mixed",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (newPlaylistIsMixed) colors.onAccent else colors.textPrimary
+                                )
+                            }
+                            Text(
+                                "BPM & Transisi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (newPlaylistIsMixed) colors.onAccent.copy(alpha = 0.85f) else colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     playlistPendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { playlistPendingDelete = null },
-            containerColor = colors.surface,
-            title = { Text("Hapus Playlist?", color = colors.textPrimary) },
-            text = {
-                Text(
-                    "Hapus playlist \"${target.name}\"? File audio asli di penyimpanan lokal tidak akan terhapus.",
-                    color = colors.textSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeletePlaylist(target.id)
-                        playlistPendingDelete = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.errorPrimary,
-                        contentColor = colors.onErrorPrimary
-                    )
-                ) {
-                    Text("Hapus")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistPendingDelete = null }) {
-                    Text("Batal")
-                }
+        SpofyConfirmDialog(
+            title = "Hapus playlist?",
+            confirmLabel = "Hapus",
+            isDestructive = true,
+            onDismiss = { playlistPendingDelete = null },
+            onConfirm = {
+                onDeletePlaylist(target.id)
+                playlistPendingDelete = null
             }
-        )
+        ) {
+            Text(
+                "Hapus playlist \"${target.name}\"? File audio asli di penyimpanan lokal tidak akan terhapus.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        }
     }
 
     if (showClearCacheConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearCacheConfirm = false },
-            containerColor = colors.surface,
-            title = { Text("Bersihkan Cache?", color = colors.textPrimary) },
-            text = {
-                Text(
-                    "Semua cache otomatis (non-pinned) akan dihapus. Lagu yang di-pin tetap tersimpan.",
-                    color = colors.textSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onClearUnpinnedCache()
-                        showClearCacheConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.errorPrimary,
-                        contentColor = colors.onErrorPrimary
-                    )
-                ) {
-                    Text("Bersihkan")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearCacheConfirm = false }) {
-                    Text("Batal")
-                }
+        SpofyConfirmDialog(
+            title = "Bersihkan cache?",
+            confirmLabel = "Bersihkan",
+            isDestructive = true,
+            onDismiss = { showClearCacheConfirm = false },
+            onConfirm = {
+                onClearUnpinnedCache()
+                showClearCacheConfirm = false
             }
-        )
+        ) {
+            Text(
+                "Semua cache otomatis (non-pinned) akan dihapus. Lagu yang di-pin tetap tersimpan.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        }
     }
 }
 
@@ -1501,55 +1473,11 @@ fun PlaylistDetailOverlay(
                                 Icon(Icons.Rounded.DownloadForOffline, "Unduh offline", tint = onHeroPrimary, modifier = Modifier.size(26.dp))
                             }
                             if (activePlaylist != null) {
-                                Box {
-                                    IconButton(
-                                        onClick = { showPlaylistMenu = true },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.MoreVert, "Opsi playlist", tint = onHeroSecondary)
-                                    }
-                                    DropdownMenu(
-                                        expanded = showPlaylistMenu,
-                                        onDismissRequest = { showPlaylistMenu = false },
-                                        containerColor = colors.surface
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Ubah Nama", color = colors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.textPrimary) },
-                                            onClick = {
-                                                showPlaylistMenu = false
-                                                renameInput = playlistName
-                                                showRenameDialog = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(if (showPlaylistSearch) "Tutup Pencarian" else "Cari di Playlist", color = colors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.textPrimary) },
-                                            onClick = {
-                                                showPlaylistMenu = false
-                                                showPlaylistSearch = !showPlaylistSearch
-                                                if (!showPlaylistSearch) playlistSearchQuery = ""
-                                            }
-                                        )
-                                        if (isMixedMode) {
-                                            DropdownMenuItem(
-                                                text = { Text("Urutkan BPM & Key", color = colors.textPrimary) },
-                                                leadingIcon = { Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary) },
-                                                onClick = {
-                                                    showPlaylistMenu = false
-                                                    onSortByBpmKey(playlistId)
-                                                }
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text("Hapus Playlist", color = colors.errorPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = colors.errorPrimary) },
-                                            onClick = {
-                                                showPlaylistMenu = false
-                                                playlistPendingDelete = activePlaylist
-                                            }
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = { showPlaylistMenu = true },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.MoreVert, "Opsi playlist", tint = onHeroSecondary)
                                 }
                             }
                         }
@@ -1831,7 +1759,7 @@ fun PlaylistDetailOverlay(
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.AutoAwesome,
+                                                        imageVector = Icons.Rounded.Tune,
                                                         contentDescription = null,
                                                         tint = Color.Black,
                                                         modifier = Modifier.size(12.dp)
@@ -1961,73 +1889,116 @@ fun PlaylistDetailOverlay(
         )
     }
 
-    if (showRenameDialog) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = colors.surface,
-            title = { Text("Ubah Nama Playlist", color = colors.textPrimary) },
-            text = {
-                SpofyInputField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it.take(80) },
-                    label = "Nama baru",
-                    placeholder = "Masukkan nama playlist..."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRenamePlaylist(playlistId, renameInput)
-                        showRenameDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accentPrimary,
-                        contentColor = colors.onAccent
-                    )
+    if (showPlaylistMenu && activePlaylist != null) {
+        val menuSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showPlaylistMenu = false },
+            sheetState = menuSheetState,
+            containerColor = if (isDark) Color(0xFF1F1F1F) else colors.surface,
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
-                    Text("Simpan")
+                    PlaylistCollageArtwork(
+                        artworkUris = collageArts,
+                        size = 44.dp,
+                        cornerRadius = 6.dp,
+                        isMixed = isMixedMode
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlistName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = durationLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Batal")
+                HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 4.dp))
+                PlaylistMenuSheetRow(Icons.Rounded.Edit, "Ubah nama playlist", colors.textPrimary) {
+                    showPlaylistMenu = false
+                    renameInput = playlistName
+                    showRenameDialog = true
+                }
+                PlaylistMenuSheetRow(
+                    Icons.Rounded.Search,
+                    if (showPlaylistSearch) "Tutup pencarian" else "Cari di playlist",
+                    colors.textPrimary
+                ) {
+                    showPlaylistMenu = false
+                    showPlaylistSearch = !showPlaylistSearch
+                    if (!showPlaylistSearch) playlistSearchQuery = ""
+                }
+                if (isMixedMode) {
+                    PlaylistMenuSheetRow(Icons.Rounded.SwapVert, "Urutkan BPM & Key", colors.textPrimary) {
+                        showPlaylistMenu = false
+                        onSortByBpmKey(playlistId)
+                    }
+                }
+                PlaylistMenuSheetRow(Icons.Rounded.DeleteOutline, "Hapus playlist", colors.errorPrimary) {
+                    showPlaylistMenu = false
+                    playlistPendingDelete = activePlaylist
                 }
             }
-        )
+        }
+    }
+
+    if (showRenameDialog) {
+        SpofyConfirmDialog(
+            title = "Ubah nama playlist",
+            confirmLabel = "Simpan",
+            onDismiss = { showRenameDialog = false },
+            onConfirm = {
+                onRenamePlaylist(playlistId, renameInput)
+                showRenameDialog = false
+            }
+        ) {
+            SpofyInputField(
+                value = renameInput,
+                onValueChange = { renameInput = it.take(80) },
+                label = "Nama baru",
+                placeholder = "Masukkan nama playlist",
+                containerColor = if (isDark) Color(0xFF2A2A2A) else colors.surfaceMuted
+            )
+        }
     }
 
     playlistPendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { playlistPendingDelete = null },
-            containerColor = colors.surface,
-            title = { Text("Hapus Playlist?", color = colors.textPrimary) },
-            text = {
-                Text(
-                    "Hapus playlist \"${target.name}\"? File audio asli di penyimpanan lokal tidak akan terhapus.",
-                    color = colors.textSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeletePlaylist(target.id)
-                        playlistPendingDelete = null
-                        onClose()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.errorPrimary,
-                        contentColor = colors.onErrorPrimary
-                    )
-                ) {
-                    Text("Hapus")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistPendingDelete = null }) {
-                    Text("Batal")
-                }
+        SpofyConfirmDialog(
+            title = "Hapus playlist?",
+            confirmLabel = "Hapus",
+            isDestructive = true,
+            onDismiss = { playlistPendingDelete = null },
+            onConfirm = {
+                onDeletePlaylist(target.id)
+                playlistPendingDelete = null
+                onClose()
             }
-        )
+        ) {
+            Text(
+                "Hapus playlist \"${target.name}\"? File audio asli di penyimpanan lokal tidak akan terhapus.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        }
     }
 
     if (showAddToPlaylistSheet) {
@@ -2686,6 +2657,31 @@ private fun EditPlaylistOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaylistMenuSheetRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = tint
+        )
     }
 }
 

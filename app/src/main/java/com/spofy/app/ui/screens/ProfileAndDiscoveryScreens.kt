@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,15 +51,13 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -64,6 +65,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,10 +77,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.ListeningStatsRow
 import com.spofy.app.data.db.PersonalTopRow
@@ -91,9 +95,11 @@ import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.PlaylistCollageArtwork
 import com.spofy.app.ui.components.SpofyArtworkImage
+import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.formatDurationClock
-import com.spofy.app.ui.components.profileAvatarGradient
+import com.spofy.app.ui.components.profileAvatarColor
+import com.spofy.app.ui.components.profileAvatarOnColor
 import com.spofy.app.ui.components.profileInitials
 import com.spofy.app.ui.components.tactileClickable
 import java.text.SimpleDateFormat
@@ -101,6 +107,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileOverlayScreen(
     prefs: UserPreferences,
@@ -118,10 +125,13 @@ fun ProfileOverlayScreen(
     bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
 ) {
     val colors = LocalSpofyColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val isDark = colors.background.luminance() < 0.5f
     var showEditDialog by remember { mutableStateOf(false) }
-    val avatarColors = remember(prefs.profileAvatarAccent) { profileAvatarGradient(prefs.profileAvatarAccent) }
+    val avatarBg = remember(prefs.profileAvatarAccent) { profileAvatarColor(prefs.profileAvatarAccent) }
+    val avatarFg = remember(avatarBg) { profileAvatarOnColor(avatarBg) }
     val initials = remember(prefs.profileName) { profileInitials(prefs.profileName) }
-    val heroTint = avatarColors.first().copy(alpha = 0.55f)
+    val heroTint = avatarBg.copy(alpha = if (isDark) 0.42f else 0.24f)
 
     Box(
         modifier = Modifier
@@ -139,8 +149,8 @@ fun ProfileOverlayScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color(0xFF8C3B2B).copy(alpha = 0.90f),
-                                    heroTint.copy(alpha = 0.35f),
+                                    heroTint,
+                                    heroTint.copy(alpha = heroTint.alpha * 0.35f),
                                     colors.background
                                 )
                             )
@@ -181,14 +191,14 @@ fun ProfileOverlayScreen(
                                 modifier = Modifier
                                     .size(104.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.linearGradient(avatarColors)),
+                                    .background(avatarBg),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = initials,
                                     fontSize = 36.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.Black
+                                    color = avatarFg
                                 )
                             }
                             Column(
@@ -207,13 +217,15 @@ fun ProfileOverlayScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary
                                 )
-                                Text(
-                                    text = prefs.profileBio,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textPrimary.copy(alpha = 0.85f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (prefs.profileBio.isNotBlank()) {
+                                    Text(
+                                        text = prefs.profileBio,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary.copy(alpha = 0.85f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -413,69 +425,160 @@ fun ProfileOverlayScreen(
     }
 
     if (showEditDialog) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var nameInput by remember(prefs.profileName) { mutableStateOf(prefs.profileName) }
         var bioInput by remember(prefs.profileBio) { mutableStateOf(prefs.profileBio) }
         var accentInput by remember(prefs.profileAvatarAccent) { mutableIntStateOf(prefs.profileAvatarAccent) }
-        AlertDialog(
+        val previewBg = remember(accentInput) { profileAvatarColor(accentInput) }
+        val previewFg = remember(previewBg) { profileAvatarOnColor(previewBg) }
+        val previewInitials = remember(nameInput) { profileInitials(nameInput.ifBlank { "Spofy User" }) }
+        val sheetBg = if (isDark) Color(0xFF1F1F1F) else colors.surface
+        val fieldBg = if (isDark) Color(0xFF2A2A2A) else colors.surfaceMuted
+        val cancelBg = if (isDark) Color(0xFF2E2E2E) else colors.surfaceMuted
+
+        ModalBottomSheet(
             onDismissRequest = { showEditDialog = false },
-            containerColor = colors.surface,
-            title = { Text("Edit Profil", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it.take(32) },
-                        label = { Text("Nama tampilan") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = bioInput,
-                        onValueChange = { bioInput = it.take(80) },
-                        label = { Text("Bio singkat") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Warna avatar", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        (0..5).forEach { idx ->
-                            val grad = profileAvatarGradient(idx)
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(grad))
-                                    .clickable { accentInput = idx },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (accentInput == idx) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+            sheetState = sheetState,
+            containerColor = sheetBg,
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "Edit profil",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(previewBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = previewInitials,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = previewFg
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Warna avatar",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            (0..5).forEach { idx ->
+                                val swatchColor = profileAvatarColor(idx)
+                                val selected = accentInput == idx
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(2.dp, colors.textPrimary, CircleShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .padding(if (selected) 3.dp else 0.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .tactileClickable(reduceMotion = reduceMotion) { accentInput = idx },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Warna terpilih",
+                                            tint = profileAvatarOnColor(swatchColor),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSaveProfile(nameInput, bioInput, accentInput)
-                        showEditDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccent)
+
+                SpofyInputField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(32) },
+                    label = "Nama tampilan",
+                    placeholder = "Masukkan nama tampilan",
+                    containerColor = fieldBg
+                )
+
+                SpofyInputField(
+                    value = bioInput,
+                    onValueChange = { bioInput = it.take(80) },
+                    label = "Bio singkat",
+                    placeholder = "Tambahkan bio singkat (opsional)",
+                    containerColor = fieldBg
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Simpan")
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(cancelBg)
+                            .tactileClickable(reduceMotion = reduceMotion) { showEditDialog = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Batal",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentPrimary)
+                            .tactileClickable(reduceMotion = reduceMotion) {
+                                onSaveProfile(nameInput, bioInput, accentInput)
+                                showEditDialog = false
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Simpan",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onAccent
+                        )
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditDialog = false }) { Text("Batal") }
             }
-        )
+        }
     }
 }
 
@@ -493,6 +596,7 @@ fun ListeningStatsOverlayScreen(
     bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
 ) {
     val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
     val ranges = remember { listOf(7 to "7 Hari", 30 to "30 Hari", 0 to "Semua") }
     val totalMinutes = (stats.totalListenMs / 60_000L).toInt()
 
@@ -500,23 +604,33 @@ fun ListeningStatsOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 4.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
             }
             Text(
                 text = "Statistik Mendengarkan",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center)
             )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
         Box(
             modifier = Modifier
@@ -653,17 +767,18 @@ fun ListeningStatsOverlayScreen(
 @Composable
 private fun StatKpiCard(label: String, value: String, modifier: Modifier = Modifier) {
     val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceMuted.copy(alpha = 0.7f)
+        shape = RoundedCornerShape(10.dp),
+        color = if (isDark) Color(0xFF1F1F1F) else colors.surfaceMuted
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             Text(
                 value,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = colors.accentPrimary
+                color = colors.textPrimary
             )
         }
     }
@@ -677,6 +792,7 @@ fun RecentsOverlayScreen(
     bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
 ) {
     val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
     val grouped = remember(history) { groupHistoryByDay(history) }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
@@ -684,23 +800,33 @@ fun RecentsOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 4.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
             }
             Text(
                 text = "Baru Diputar",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center)
             )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
         if (history.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

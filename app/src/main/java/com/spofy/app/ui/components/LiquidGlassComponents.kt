@@ -76,7 +76,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -654,17 +657,26 @@ fun LikedGradientSquareBadge(
     }
 }
 
-private val PROFILE_AVATAR_GRADIENTS = listOf(
-    listOf(Color(0xFF1ED760), Color(0xFF0E6832)),
-    listOf(Color(0xFFFF6B4A), Color(0xFFB52B3E)),
-    listOf(Color(0xFF4F8BFF), Color(0xFF283EA3)),
-    listOf(Color(0xFFB36CFF), Color(0xFF6016B5)),
-    listOf(Color(0xFFFFB74D), Color(0xFFD66A0A)),
-    listOf(Color(0xFF2ED5C4), Color(0xFF016450))
+private val PROFILE_AVATAR_COLORS = listOf(
+    Color(0xFF1ED760), // Emerald
+    Color(0xFFE85D4A), // Coral
+    Color(0xFF4F8BFF), // Blue
+    Color(0xFFA864F5), // Violet
+    Color(0xFFF5A623), // Amber
+    Color(0xFF26B8A6)  // Teal
 )
 
+fun profileAvatarColor(accentIndex: Int): Color {
+    return PROFILE_AVATAR_COLORS[accentIndex.coerceIn(0, PROFILE_AVATAR_COLORS.lastIndex)]
+}
+
+fun profileAvatarOnColor(bg: Color): Color {
+    return if (bg.luminance() > 0.42f) Color(0xFF000000) else Color(0xFFFFFFFF)
+}
+
 fun profileAvatarGradient(accentIndex: Int): List<Color> {
-    return PROFILE_AVATAR_GRADIENTS[accentIndex.coerceIn(0, PROFILE_AVATAR_GRADIENTS.lastIndex)]
+    val flat = profileAvatarColor(accentIndex)
+    return listOf(flat, flat)
 }
 
 fun profileInitials(name: String): String {
@@ -865,7 +877,8 @@ fun ProfileAvatarButton(
     accentIndex: Int = 0
 ) {
     val initials = remember(profileName) { profileInitials(profileName) }
-    val gradColors = remember(accentIndex) { profileAvatarGradient(accentIndex) }
+    val avatarBg = remember(accentIndex) { profileAvatarColor(accentIndex) }
+    val avatarFg = remember(avatarBg) { profileAvatarOnColor(avatarBg) }
     Box(
         modifier = modifier
             .size(44.dp)
@@ -881,13 +894,13 @@ fun ProfileAvatarButton(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(gradColors)),
+                .background(avatarBg),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = initials,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                color = Color.Black
+                color = avatarFg
             )
         }
     }
@@ -1153,32 +1166,26 @@ fun EmptyStateCard(
     onAction: (() -> Unit)? = null
 ) {
     val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
     Surface(
-        color = colors.surface,
-        shape = RoundedCornerShape(20.dp),
+        color = if (isDark) Color(0xFF1F1F1F) else colors.surface,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.Start
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(colors.accentTint),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = colors.onAccentTint
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(28.dp)
+            )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.textPrimary
             )
             Text(
@@ -1189,13 +1196,16 @@ fun EmptyStateCard(
             if (actionLabel != null && onAction != null) {
                 Button(
                     onClick = onAction,
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.onAccent
                     ),
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .height(44.dp)
                 ) {
-                    Text(actionLabel)
+                    Text(actionLabel, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1246,14 +1256,92 @@ fun ErrorStateCard(
 }
 
 @Composable
+fun SpofyConfirmDialog(
+    title: String,
+    confirmLabel: String,
+    dismissLabel: String = "Batal",
+    isDestructive: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val isDark = colors.background.luminance() < 0.5f
+    val containerBg = if (isDark) Color(0xFF1F1F1F) else colors.surface
+    val dismissBg = if (isDark) Color(0xFF282828) else colors.surfaceMuted
+    val confirmBg = if (isDestructive) colors.errorPrimary else colors.accentPrimary
+    val confirmFg = if (isDestructive) colors.onErrorPrimary else colors.onAccent
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = containerBg,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                content()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(dismissBg)
+                            .tactileClickable(reduceMotion = reduceMotion, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = dismissLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(confirmBg)
+                            .tactileClickable(reduceMotion = reduceMotion, onClick = onConfirm),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = confirmLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = confirmFg
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun LoadingSkeletonList(count: Int = 5) {
     val colors = LocalSpofyColors.current
-    Surface(
-        color = colors.surface,
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
             repeat(count) { idx ->
                 Row(
                     modifier = Modifier
@@ -1292,6 +1380,5 @@ fun LoadingSkeletonList(count: Int = 5) {
                     HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                 }
             }
-        }
     }
 }

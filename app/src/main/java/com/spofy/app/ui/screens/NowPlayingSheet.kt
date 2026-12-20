@@ -87,8 +87,6 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -1756,7 +1754,7 @@ private fun KaraokeLyricsTab(
                     }
                 }
                 TextButton(onClick = onOpenBluetoothCalibration) {
-                    Text("BT ${bluetoothOffsetMs} ms", color = colors.accentTint)
+                    Text("BT ${bluetoothOffsetMs} ms", color = colors.accentPrimary)
                 }
             }
         }

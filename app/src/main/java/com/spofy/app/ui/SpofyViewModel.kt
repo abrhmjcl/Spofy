@@ -1639,7 +1639,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             showBanner(
-                if (nextMixed) "Mode Mix aktif — transisi & BPM/Key ditampilkan."
+                if (nextMixed) "Mode Mix aktif: transisi & BPM/Key ditampilkan."
                 else "Mode Mix dinonaktifkan (Normal playlist)."
             )
         }

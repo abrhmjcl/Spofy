@@ -29,7 +29,7 @@ data class UserPreferences(
     val crossfadeCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
     val vocalReductionLevel: Int = 0, // 0..100 integer percent
     val profileName: String = "Spofy User",
-    val profileBio: String = "Personal Music & Mix Studio",
+    val profileBio: String = "",
     val profileAvatarAccent: Int = 0
 )
 
@@ -76,7 +76,7 @@ class PreferencesRepository(private val context: Context) {
             crossfadeCurve = curve,
             vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
             profileName = prefs[Keys.PROFILE_NAME]?.takeIf { it.isNotBlank() } ?: "Spofy User",
-            profileBio = prefs[Keys.PROFILE_BIO]?.takeIf { it.isNotBlank() } ?: "Personal Music & Mix Studio",
+            profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
             profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5)
         )
     }
@@ -151,7 +151,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setProfile(name: String, bio: String, accentIndex: Int) {
         context.spofyDataStore.edit {
             it[Keys.PROFILE_NAME] = name.trim().ifBlank { "Spofy User" }.take(32)
-            it[Keys.PROFILE_BIO] = bio.trim().ifBlank { "Personal Music & Mix Studio" }.take(80)
+            it[Keys.PROFILE_BIO] = bio.trim().take(80)
             it[Keys.PROFILE_AVATAR_ACCENT] = accentIndex.coerceIn(0, 5)
         }
     }

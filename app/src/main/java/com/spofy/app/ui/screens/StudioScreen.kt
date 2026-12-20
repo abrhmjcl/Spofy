@@ -56,8 +56,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -66,7 +66,6 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,6 +107,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -137,6 +137,7 @@ import com.spofy.app.audio.studio.VolumeTransitionStyle
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.components.EmptyStateCard
+import com.spofy.app.ui.components.SpofyConfirmDialog
 import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.liquidGlassContainer
@@ -705,7 +706,7 @@ fun StudioScreen(
                                     ) {
                                         if (preset == TransitionPreset.AUTO) {
                                             Icon(
-                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                imageVector = Icons.Rounded.Tune,
                                                 contentDescription = null,
                                                 tint = cardTextColor,
                                                 modifier = Modifier.size(16.dp)
@@ -1025,130 +1026,113 @@ fun StudioScreen(
         }
         val leadOptions = listOf(0, 4, 8, 15)
         val tailOptions = listOf(0, 6, 12, 20)
-        AlertDialog(
-            onDismissRequest = {
+        SpofyConfirmDialog(
+            title = "Export Transition Mix (.WAV)",
+            confirmLabel = "Render WAV",
+            onDismiss = {
                 onClearMixError()
                 showSaveDialog = false
             },
-            containerColor = colors.surface,
-            title = { Text("Export Transition Mix (.WAV)", color = colors.textPrimary) },
-            text = {
-                Column(
-                    modifier = Modifier.imePadding(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Transisi ${studioState.transitionBars} bar (${studioState.preset.label}) · Estimasi durasi: ${formatDurationClock(estimatedTotalMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
-                    SpofyInputField(
-                        value = exportTitle,
-                        onValueChange = {
-                            exportTitle = it
-                            if (mixRenderError != null) onClearMixError()
-                        },
-                        label = "Nama file mix (tanpa .wav)",
-                        placeholder = "Spofy_Transition_01",
-                        errorText = mixRenderError
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Durasi sebelum transisi (Lead-in)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            leadOptions.forEach { sec ->
-                                val selected = exportLeadSec == sec
-                                val pillBg by animateColorAsState(
-                                    targetValue = if (selected) colors.accentPrimary else colors.surfaceMuted,
-                                    animationSpec = if (reduceMotion) tween(1) else tween(180),
-                                    label = "LeadPillBg"
-                                )
-                                val pillFg by animateColorAsState(
-                                    targetValue = if (selected) colors.onAccent else colors.textPrimary,
-                                    animationSpec = if (reduceMotion) tween(1) else tween(160),
-                                    label = "LeadPillFg"
-                                )
-                                Surface(
-                                    color = pillBg,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .tactileClickable(reduceMotion = reduceMotion) { exportLeadSec = sec }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "${sec}s",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = pillFg
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Durasi sesudah transisi (Tail-out)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            tailOptions.forEach { sec ->
-                                val selected = exportTailSec == sec
-                                val pillBg by animateColorAsState(
-                                    targetValue = if (selected) colors.accentPrimary else colors.surfaceMuted,
-                                    animationSpec = if (reduceMotion) tween(1) else tween(180),
-                                    label = "TailPillBg"
-                                )
-                                val pillFg by animateColorAsState(
-                                    targetValue = if (selected) colors.onAccent else colors.textPrimary,
-                                    animationSpec = if (reduceMotion) tween(1) else tween(160),
-                                    label = "TailPillFg"
-                                )
-                                Surface(
-                                    color = pillBg,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .tactileClickable(reduceMotion = reduceMotion) { exportTailSec = sec }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "${sec}s",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = pillFg
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = exportTitle.trim()
-                        val valid = com.spofy.app.data.cache.OfflineCacheManager.validateExportFilename(trimmed)
-                        onExportMix(exportTitle, exportLeadSec, exportTailSec)
-                        if (valid is com.spofy.app.data.cache.FilenameValidationResult.Valid) {
-                            showSaveDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accentPrimary,
-                        contentColor = colors.onAccent
-                    )
-                ) {
-                    Text("Render WAV")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    onClearMixError()
+            onConfirm = {
+                val trimmed = exportTitle.trim()
+                val valid = com.spofy.app.data.cache.OfflineCacheManager.validateExportFilename(trimmed)
+                onExportMix(exportTitle, exportLeadSec, exportTailSec)
+                if (valid is com.spofy.app.data.cache.FilenameValidationResult.Valid) {
                     showSaveDialog = false
-                }) {
-                    Text("Batal")
                 }
             }
-        )
+        ) {
+            Column(
+                modifier = Modifier.imePadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Transisi ${studioState.transitionBars} bar (${studioState.preset.label}) · Estimasi durasi: ${formatDurationClock(estimatedTotalMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                val studioDialogFieldBg = if (colors.background.luminance() < 0.5f) Color(0xFF2A2A2A) else colors.surfaceMuted
+                SpofyInputField(
+                    value = exportTitle,
+                    onValueChange = {
+                        exportTitle = it
+                        if (mixRenderError != null) onClearMixError()
+                    },
+                    label = "Nama file mix (tanpa .wav)",
+                    placeholder = "Spofy_Transition_01",
+                    errorText = mixRenderError,
+                    containerColor = studioDialogFieldBg
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Durasi sebelum transisi (Lead-in)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        leadOptions.forEach { sec ->
+                            val selected = exportLeadSec == sec
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) colors.accentPrimary else studioDialogFieldBg,
+                                animationSpec = if (reduceMotion) tween(1) else tween(180),
+                                label = "LeadPillBg"
+                            )
+                            val pillFg by animateColorAsState(
+                                targetValue = if (selected) colors.onAccent else colors.textPrimary,
+                                animationSpec = if (reduceMotion) tween(1) else tween(160),
+                                label = "LeadPillFg"
+                            )
+                            Surface(
+                                color = pillBg,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .tactileClickable(reduceMotion = reduceMotion) { exportLeadSec = sec }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${sec}s",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = pillFg
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Durasi sesudah transisi (Tail-out)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        tailOptions.forEach { sec ->
+                            val selected = exportTailSec == sec
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) colors.accentPrimary else studioDialogFieldBg,
+                                animationSpec = if (reduceMotion) tween(1) else tween(180),
+                                label = "TailPillBg"
+                            )
+                            val pillFg by animateColorAsState(
+                                targetValue = if (selected) colors.onAccent else colors.textPrimary,
+                                animationSpec = if (reduceMotion) tween(1) else tween(160),
+                                label = "TailPillFg"
+                            )
+                            Surface(
+                                color = pillBg,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .tactileClickable(reduceMotion = reduceMotion) { exportTailSec = sec }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${sec}s",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = pillFg
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pickerForDeckA?.let { isDeckA ->
