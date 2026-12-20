@@ -179,4 +179,81 @@ class SpofyV2ParityAndPerfTest {
         assertTrue(!PlaylistAddPolicy.canTriggerAction(lastActionMs = 1_000L, nowMs = 1_499L))
         assertTrue(PlaylistAddPolicy.canTriggerAction(lastActionMs = 1_000L, nowMs = 1_500L))
     }
+
+    @Test
+    fun lrcParser_denseMultiTimestamp_capsExpandedLinesAndRunsInLinearTime() {
+        val sb = StringBuilder()
+        // 1000 raw lines x 10 timestamps = 10,000 expanded lines (> MAX_LYRIC_LINES * 4 = 8000)
+        for (i in 0 until 1000) {
+            for (rep in 0 until 10) {
+                val totalSec = i + rep * 2
+                val mm = totalSec / 60
+                val ss = totalSec % 60
+                sb.append("[%02d:%02d.00]".format(mm, ss))
+            }
+            sb.append("Dense line ").append(i).append('\n')
+        }
+        val raw = sb.toString()
+        val startNs = System.nanoTime()
+        val parsed = LrcParser.parse(raw)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        assertEquals(LrcParser.MAX_EXPANDED_LYRIC_LINES, parsed.lines.size)
+        assertTrue("Expected linear parse time < 2000ms, got ${elapsedMs}ms", elapsedMs < 2_000L)
+
+        // Verify sorting and next-distinct-start endMs invariant in linear time
+        val distinctStarts = parsed.lines.map { it.startMs }.distinct()
+        var distinctIdx = 0
+        for (i in parsed.lines.indices) {
+            val cur = parsed.lines[i]
+            if (i > 0) {
+                assertTrue("Lines not sorted at idx=$i", cur.startMs >= parsed.lines[i - 1].startMs)
+            }
+            while (distinctIdx < distinctStarts.size && distinctStarts[distinctIdx] <= cur.startMs) {
+                distinctIdx++
+            }
+            val expectedNext = if (distinctIdx < distinctStarts.size) {
+                distinctStarts[distinctIdx]
+            } else {
+                cur.startMs + 4000L
+            }
+            assertEquals(
+                "endMs mismatch at idx=$i startMs=${cur.startMs}",
+                maxOf(cur.startMs + 250L, expectedNext),
+                cur.endMs
+            )
+        }
+    }
+
+    @Test
+    fun lrcParser_appliesOffsetTagEvenWhenPlacedAfterLyricLines() {
+        val rawPos = """
+            [00:01.00]Line A
+            [00:04.20]Line B
+            [offset:+500]
+        """.trimIndent()
+        val parsedPos = LrcParser.parse(rawPos)
+        assertEquals(2, parsedPos.lines.size)
+        assertEquals(500L, parsedPos.lines[0].startMs)
+        assertEquals(3_700L, parsedPos.lines[1].startMs)
+
+        val rawClamp = """
+            [00:00.20]Clamped
+            [00:02.00]Next
+            [offset:+500]
+        """.trimIndent()
+        val parsedClamp = LrcParser.parse(rawClamp)
+        assertEquals(0L, parsedClamp.lines[0].startMs)
+        assertEquals(1_500L, parsedClamp.lines[1].startMs)
+
+        val rawNeg = """
+            [00:01.00]<00:01.00>Hello <00:01.40>world
+            [offset:-300]
+        """.trimIndent()
+        val parsedNeg = LrcParser.parse(rawNeg)
+        assertEquals(1, parsedNeg.lines.size)
+        assertEquals(1_300L, parsedNeg.lines[0].startMs)
+        assertEquals(1_300L, parsedNeg.lines[0].words[0].startMs)
+        assertEquals(1_700L, parsedNeg.lines[0].words[1].startMs)
+    }
 }

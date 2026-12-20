@@ -123,7 +123,7 @@ object DspMathEngine {
         crossfaderPos: Float,
         curve: CrossfadeCurve
     ): Pair<Float, Float> {
-        val p = crossfaderPos.coerceIn(0f, 1f)
+        val p = (if (crossfaderPos.isFinite()) crossfaderPos else 0.5f).coerceIn(0f, 1f)
         val (gA, gB) = when (curve) {
             CrossfadeCurve.EQUAL_POWER, CrossfadeCurve.EQ_BASS_SWAP -> equalPowerGains(p)
             CrossfadeCurve.LINEAR -> (1f - p) to p

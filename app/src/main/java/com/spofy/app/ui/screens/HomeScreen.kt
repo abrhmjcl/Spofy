@@ -179,18 +179,6 @@ fun HomeScreen(
                     pillHeight = 36.dp,
                     horizontalSpacing = 7.dp
                 )
-                if (homeState.filterMode == HomeFilterMode.SONGS_ONLY) {
-                    val selectedRegionIdx = regionCodes.indexOf(chartRegion).coerceAtLeast(0)
-                    LiquidGlidingPillRow(
-                        labels = regionLabels,
-                        selectedIndex = selectedRegionIdx,
-                        reduceMotion = reduceMotion,
-                        onSelect = { idx -> onSelectRegion(regionCodes[idx]) },
-                        useMutedSelectedStyle = true,
-                        pillHeight = 34.dp,
-                        horizontalSpacing = 6.dp
-                    )
-                }
             }
             IconButton(
                 onClick = onOpenEq,
@@ -372,6 +360,15 @@ fun HomeScreen(
 
                     HomeFilterMode.SONGS_ONLY -> {
                         if (showError && homeState.errorMessage != null) {
+                            item(key = "home-error-region", contentType = "pills") {
+                                HomeRegionSelectorRow(
+                                    regionCodes = regionCodes,
+                                    regionLabels = regionLabels,
+                                    chartRegion = chartRegion,
+                                    reduceMotion = reduceMotion,
+                                    onSelectRegion = onSelectRegion
+                                )
+                            }
                             item(key = "home-error", contentType = "error") {
                                 ErrorStateCard(message = homeState.errorMessage, onRetry = onRefresh)
                             }
@@ -380,6 +377,15 @@ fun HomeScreen(
                                 LoadingSkeletonList(count = 6)
                             }
                         } else if (uniqueTracks.isEmpty()) {
+                            item(key = "home-empty-region", contentType = "pills") {
+                                HomeRegionSelectorRow(
+                                    regionCodes = regionCodes,
+                                    regionLabels = regionLabels,
+                                    chartRegion = chartRegion,
+                                    reduceMotion = reduceMotion,
+                                    onSelectRegion = onSelectRegion
+                                )
+                            }
                             item(key = "home-empty", contentType = "empty") {
                                 EmptyStateCard(
                                     title = "Katalog belum dimuat",
@@ -576,12 +582,14 @@ fun HomeScreen(
                                 }
                             }
 
-                            // 4. Standard Top Charts Carousel
+                            // 4. Standard Top Charts Carousel with clean unclipped region selector
                             item(key = "home-editorial-header", contentType = "header") {
-                                Text(
-                                    text = "Top Charts ($chartRegion)",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary
+                                HomeRegionSelectorRow(
+                                    regionCodes = regionCodes,
+                                    regionLabels = regionLabels,
+                                    chartRegion = chartRegion,
+                                    reduceMotion = reduceMotion,
+                                    onSelectRegion = onSelectRegion
                                 )
                             }
 
@@ -800,6 +808,45 @@ private fun QuickShortcutCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeRegionSelectorRow(
+    regionCodes: List<String>,
+    regionLabels: List<String>,
+    chartRegion: String,
+    reduceMotion: Boolean,
+    onSelectRegion: (String) -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val selectedRegionIdx = regionCodes.indexOf(chartRegion).coerceAtLeast(0)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Top Charts",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.textPrimary,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .padding(start = 10.dp)
+                .horizontalScroll(rememberScrollState())
+        ) {
+            LiquidGlidingPillRow(
+                labels = regionLabels,
+                selectedIndex = selectedRegionIdx,
+                reduceMotion = reduceMotion,
+                onSelect = { idx -> onSelectRegion(regionCodes[idx]) },
+                useMutedSelectedStyle = true,
+                pillHeight = 32.dp,
+                horizontalSpacing = 6.dp
+            )
         }
     }
 }

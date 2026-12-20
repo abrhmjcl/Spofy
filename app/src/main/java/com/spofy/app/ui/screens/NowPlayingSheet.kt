@@ -173,7 +173,6 @@ import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.components.EmptyStateCard
-import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.MiniEqualizerBars
 import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.SpofyInputField
@@ -227,6 +226,13 @@ fun NowPlayingPane(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSpofyColors.current
+    val upcomingCount = remember(queue, track?.id) {
+        val activeId = track?.id
+        queue.asSequence()
+            .map { it.id }
+            .distinct()
+            .count { it != activeId }
+    }
     var innerTab by remember { mutableIntStateOf(0) } // 0 = Spotify Liquid Player, 1 = Full Lyrics, 2 = Queue
     var menuExpanded by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
@@ -399,7 +405,7 @@ fun NowPlayingPane(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "${queue.size} lagu berikutnya",
+                                    text = "$upcomingCount lagu berikutnya",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFB3B3BC)
                                 )
@@ -520,7 +526,7 @@ fun NowPlayingPane(
                             menuExpanded = false
                             innerTab = 1
                         }
-                        PlayerMenuSheetRow(Icons.AutoMirrored.Rounded.QueueMusic, "Buka Antrean (${queue.size})") {
+                        PlayerMenuSheetRow(Icons.AutoMirrored.Rounded.QueueMusic, "Buka Antrean ($upcomingCount)") {
                             menuExpanded = false
                             innerTab = 2
                         }
@@ -614,7 +620,7 @@ fun NowPlayingPane(
                                 positionMsFlow = positionMsFlow,
                                 lyricsState = lyricsState,
                                 bluetoothOffsetMs = bluetoothOffsetMs,
-                                queueSize = queue.size,
+                                queueSize = upcomingCount,
                                 reduceMotion = reduceMotion,
                                 onTogglePlayPause = onTogglePlayPause,
                                 onSeek = onSeek,
@@ -879,6 +885,12 @@ private fun SpotifyLiquidPlayerContent(
         resolveActiveLyricIndex(lyricsState, effectivePosMs)
     }
 
+    val hasPlaybackError = playbackState.state == PlaybackLifecycleState.ERROR && playbackState.errorMessage != null
+    val artWidthFraction by animateFloatAsState(
+        targetValue = if (hasPlaybackError) 0.76f else 1.0f,
+        animationSpec = if (reduceMotion) tween(1) else spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        label = "ArtErrorFitFraction"
+    )
     val artScale by animateFloatAsState(
         targetValue = if (isPlaying || reduceMotion) 1.0f else 0.94f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
@@ -896,8 +908,8 @@ private fun SpotifyLiquidPlayerContent(
         // Large Square Album Art (Spotify Hero + subtle specular glass frame)
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp)
+                .fillMaxWidth(artWidthFraction)
+                .padding(vertical = if (hasPlaybackError) 4.dp else 8.dp)
                 .aspectRatio(1f)
                 .graphicsLayer {
                     scaleX = artScale
@@ -1011,12 +1023,44 @@ private fun SpotifyLiquidPlayerContent(
             }
         }
 
-        if (playbackState.state == PlaybackLifecycleState.ERROR && playbackState.errorMessage != null) {
-            Spacer(modifier = Modifier.height(8.dp))
-            ErrorStateCard(
-                message = playbackState.errorMessage,
-                onRetry = onTogglePlayPause
-            )
+        if (hasPlaybackError) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = colors.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = playbackState.errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                        color = colors.onError,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = colors.errorPrimary,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause)
+                    ) {
+                        Text(
+                            text = "Coba Lagi",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onErrorPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -1763,7 +1807,7 @@ private fun QueueTabContent(
             }
         }
     }
-    val latestUniqueQueue by rememberUpdatedState(uniqueQueue)
+    val latestQueue by rememberUpdatedState(queue)
     val latestOnMove by rememberUpdatedState(onMove)
     val listState = rememberLazyListState()
     val sheetScope = rememberCoroutineScope()
@@ -1866,7 +1910,7 @@ private fun QueueTabContent(
             }
         }
 
-        // Tapping the dimmed backdrop above the half-sheet dismisses Antrean
+        // Tapping the empty area above the half-sheet dismisses Antrean
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2291,19 +2335,23 @@ private fun QueueTabContent(
                                                         val startIdx = dragStartUpIdx
                                                         val finalList = localUpcoming
                                                         val finalIdx = finalList.indexOfFirst { it.id == item.id }
-                                                        val qNow = latestUniqueQueue
+                                                        val qNow = latestQueue
                                                         if (startIdx >= 0 && finalIdx >= 0 && startIdx != finalIdx) {
                                                             val fromQ = qNow.indexOfFirst { it.id == item.id }
-                                                            val neighborIdx = if (finalIdx > startIdx) finalIdx - 1 else finalIdx + 1
-                                                            val neighborId = finalList.getOrNull(neighborIdx)?.id
-                                                            val toQ = if (neighborId != null) {
-                                                                qNow.indexOfFirst { it.id == neighborId }
-                                                            } else {
-                                                                -1
-                                                            }
-                                                            if (fromQ >= 0 && toQ >= 0 && fromQ != toQ) {
-                                                                pendingDropIds = finalList.map { it.id }
-                                                                latestOnMove(fromQ, toQ)
+                                                            if (fromQ >= 0) {
+                                                                val withoutMoved = qNow.toMutableList().apply { removeAt(fromQ) }
+                                                                val toQ = if (finalIdx < finalList.lastIndex) {
+                                                                    val nextId = finalList[finalIdx + 1].id
+                                                                    withoutMoved.indexOfFirst { it.id == nextId }
+                                                                } else {
+                                                                    val prevId = finalList.getOrNull(finalIdx - 1)?.id
+                                                                    val prevPos = prevId?.let { id -> withoutMoved.indexOfFirst { it.id == id } } ?: -1
+                                                                    if (prevPos >= 0) prevPos + 1 else -1
+                                                                }
+                                                                if (toQ in qNow.indices && fromQ != toQ) {
+                                                                    pendingDropIds = finalList.map { it.id }
+                                                                    latestOnMove(fromQ, toQ)
+                                                                }
                                                             }
                                                         }
                                                         draggedTrackId = null

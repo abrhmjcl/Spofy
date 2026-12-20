@@ -31,6 +31,7 @@ data class ParsedLyrics(
 object LrcParser {
     const val MAX_LYRIC_BYTES = 512 * 1024
     const val MAX_LYRIC_LINES = 2000
+    const val MAX_EXPANDED_LYRIC_LINES = MAX_LYRIC_LINES * 4
 
     private val LINE_TAG_PREFIX = Regex("""^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?])+)(.*)$""")
     private val SINGLE_TAG = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
@@ -44,17 +45,21 @@ object LrcParser {
         val cleaned = rawContent.removePrefix("\uFEFF")
         val rawLines = cleaned.lineSequence().take(MAX_LYRIC_LINES).toList()
 
-        val syncedLines = mutableListOf<LyricLine>()
         var globalOffsetMs = 0L
+        for (rawLine in rawLines) {
+            val offMatch = OFFSET_TAG.matchEntire(rawLine.trim())
+            if (offMatch != null) {
+                globalOffsetMs = offMatch.groupValues[1].toLongOrNull() ?: 0L
+            }
+        }
+
+        val syncedLines = mutableListOf<LyricLine>()
         var hasWordTags = false
 
         for (rawLine in rawLines) {
+            if (syncedLines.size >= MAX_EXPANDED_LYRIC_LINES) break
             val trimmed = rawLine.trim()
-            val offMatch = OFFSET_TAG.matchEntire(trimmed)
-            if (offMatch != null) {
-                globalOffsetMs = offMatch.groupValues[1].toLongOrNull() ?: 0L
-                continue
-            }
+            if (OFFSET_TAG.matches(trimmed)) continue
             val match = LINE_TAG_PREFIX.matchEntire(trimmed) ?: continue
             val tagBlock = match.groupValues[1]
             val body = match.groupValues[2].trim()
@@ -65,6 +70,7 @@ object LrcParser {
 
             val wordMatches = WORD_TAG.findAll(body).toList()
             for (rawStart in timestamps) {
+                if (syncedLines.size >= MAX_EXPANDED_LYRIC_LINES) break
                 val lineStart = (rawStart - globalOffsetMs).coerceAtLeast(0L)
                 if (wordMatches.isNotEmpty()) {
                     hasWordTags = true
@@ -108,10 +114,20 @@ object LrcParser {
         }
 
         syncedLines.sortBy { it.startMs }
-        val normalized = syncedLines.mapIndexed { idx, line ->
-            val nextDistinctStart = syncedLines.drop(idx + 1).firstOrNull { it.startMs > line.startMs }?.startMs
-                ?: (line.startMs + 4000L)
-            line.copy(endMs = maxOf(line.startMs + 250L, nextDistinctStart))
+        val n = syncedLines.size
+        val computedEndMs = LongArray(n)
+        var nextDistinctStart = -1L
+        for (i in n - 1 downTo 0) {
+            val lineStart = syncedLines[i].startMs
+            if (i + 1 < n && syncedLines[i + 1].startMs > lineStart) {
+                nextDistinctStart = syncedLines[i + 1].startMs
+            }
+            val candidateEnd = if (nextDistinctStart >= 0L) nextDistinctStart else (lineStart + 4000L)
+            computedEndMs[i] = maxOf(lineStart + 250L, candidateEnd)
+        }
+        val normalized = ArrayList<LyricLine>(n)
+        for (i in 0 until n) {
+            normalized.add(syncedLines[i].copy(endMs = computedEndMs[i]))
         }
 
         return ParsedLyrics(

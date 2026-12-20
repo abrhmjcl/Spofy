@@ -403,7 +403,7 @@ private class RollingStreamSession(
                     call.execute().use { resp ->
                         if (resp.code == 206 || (resp.code == 200 && offset == 0L)) {
                             val contentRange = resp.header("Content-Range")
-                            if (resp.code == 206 && contentRange != null && !contentRange.trim().startsWith("bytes $offset-")) {
+                            if (resp.code == 206 && (contentRange.isNullOrBlank() || !contentRange.trim().startsWith("bytes $offset-"))) {
                                 throw IOException("Mismatched Content-Range '$contentRange' at offset $offset")
                             }
                             val learnedTotal = totalBytesKnown ?: when {
@@ -411,13 +411,13 @@ private class RollingStreamSession(
                                 else -> resp.body?.contentLength()?.takeIf { it > 0L }
                             }
                             val bodyStream = resp.body?.byteStream() ?: return 0L to learnedTotal
+                            raf.seek(offset)
+                            val maxChunkRead = min(requestedSize, 4L * 1024L * 1024L)
                             var chunkWritten = 0L
                             while (!cancelled) {
-                                val remaining = (requestedSize - chunkWritten).coerceAtLeast(0L)
-                                if (remaining <= 0L && resp.code == 200 && learnedTotal != null && offset + chunkWritten < learnedTotal) {
-                                    break
-                                }
-                                val toRead = if (remaining > 0L) min(ioBuf.size.toLong(), remaining).toInt() else ioBuf.size
+                                val remaining = maxChunkRead - chunkWritten
+                                if (remaining <= 0L) break
+                                val toRead = min(ioBuf.size.toLong(), remaining).toInt()
                                 val read = bodyStream.read(ioBuf, 0, toRead)
                                 if (read <= 0) break
                                 raf.write(ioBuf, 0, read)
@@ -426,7 +426,9 @@ private class RollingStreamSession(
                                     if (totalLength == null && learnedTotal != null) {
                                         totalLength = learnedTotal
                                     }
-                                    downloadedBytes = offset + chunkWritten
+                                    if (offset + chunkWritten > downloadedBytes) {
+                                        downloadedBytes = offset + chunkWritten
+                                    }
                                     lock.notifyAll()
                                 }
                             }
@@ -667,6 +669,13 @@ private class YouTubeChunkedDataSource(
         val isRemoteGoogleVideo = scheme == "https" && host.endsWith("googlevideo.com")
 
         if (!isRemoteGoogleVideo) {
+            val allowedRoots = listOf(
+                File(context.filesDir, "offline_cache"),
+                File(context.cacheDir, "yt_stream_buf")
+            )
+            if (!SecurityGuard.isAllowedStreamUri(rawUri, allowedRoots)) {
+                throw IOException("Blocked stream URI")
+            }
             activeDelegate = delegate
             opened = true
             return delegate.open(dataSpec)

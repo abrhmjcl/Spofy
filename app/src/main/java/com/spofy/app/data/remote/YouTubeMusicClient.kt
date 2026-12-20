@@ -691,9 +691,10 @@ class YouTubeMusicClient(
         filter: SearchFilterMode,
         tracks: MutableList<TrackEntity>,
         artists: MutableList<ArtistSummary>,
-        nowMs: Long
+        nowMs: Long,
+        depth: Int = 0
     ) {
-        if (node == null || (tracks.size >= 30 && artists.size >= 8)) return
+        if (depth > MAX_JSON_DEPTH || node == null || (tracks.size >= 30 && artists.size >= 8)) return
         when (node) {
             is JSONObject -> {
                 node.optJSONObject("musicCardShelfRenderer")?.let { card ->
@@ -720,12 +721,12 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    collectSearchItemsRecursively(node.opt(keys.next()), filter, tracks, artists, nowMs)
+                    collectSearchItemsRecursively(node.opt(keys.next()), filter, tracks, artists, nowMs, depth + 1)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectSearchItemsRecursively(node.opt(i), filter, tracks, artists, nowMs)
+                    collectSearchItemsRecursively(node.opt(i), filter, tracks, artists, nowMs, depth + 1)
                 }
             }
         }
@@ -817,8 +818,13 @@ class YouTubeMusicClient(
         return collected
     }
 
-    private fun collectTracksRecursively(node: Any?, out: MutableList<TrackEntity>, nowMs: Long) {
-        if (out.size >= 60 || node == null) return
+    private fun collectTracksRecursively(
+        node: Any?,
+        out: MutableList<TrackEntity>,
+        nowMs: Long,
+        depth: Int = 0
+    ) {
+        if (depth > MAX_JSON_DEPTH || out.size >= 60 || node == null) return
         when (node) {
             is JSONObject -> {
                 if (node.has("musicResponsiveListItemRenderer")) {
@@ -831,12 +837,12 @@ class YouTubeMusicClient(
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    collectTracksRecursively(node.opt(key), out, nowMs)
+                    collectTracksRecursively(node.opt(key), out, nowMs, depth + 1)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectTracksRecursively(node.opt(i), out, nowMs)
+                    collectTracksRecursively(node.opt(i), out, nowMs, depth + 1)
                 }
             }
         }
@@ -875,45 +881,40 @@ class YouTubeMusicClient(
         )
         if (title.isBlank()) return null
 
-        val subtitleRuns = flexCols.optJSONObject(1)
-            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-            ?.optJSONObject("text")
-            ?.optJSONArray("runs")
-        val firstRunText = subtitleRuns?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
-        if (firstRunText.equals("Episode", ignoreCase = true) ||
-            firstRunText.equals("Podcast", ignoreCase = true) ||
-            firstRunText.equals("Album", ignoreCase = true) ||
-            firstRunText.equals("Playlist", ignoreCase = true) ||
-            firstRunText.equals("Artist", ignoreCase = true) ||
-            firstRunText.equals("Profile", ignoreCase = true)
-        ) {
+        val col1 = extractColumnTokens(flexColumnText(flexCols, 1))
+        if (col1.firstRawToken.lowercase() in NON_TRACK_FIRST_TOKENS) {
             return null
         }
 
-        var artist = ""
+        var artist = col1.artistFromEndpoint
         var album = ""
         var durationMs = 0L
-        if (subtitleRuns != null) {
-            for (i in 0 until subtitleRuns.length()) {
-                val text = subtitleRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
-                if (text.isBlank() || text == "•" || text == "·" || text == "-") continue
-                if (text.matches(Regex("""^\d{1,2}:\d{2}(?::\d{2})?$"""))) {
-                    durationMs = parseClockDuration(text)
-                    continue
-                }
-                val lower = text.lowercase()
-                if (lower == "song" || lower == "video" || lower == "single" || lower == "ep" ||
-                    lower == "&" || lower == "x" || lower == "feat." || lower == "ft." ||
-                    lower.contains("plays") || lower.contains("views") || lower.contains("listeners")
-                ) {
-                    continue
-                }
-                if (artist.isBlank()) {
-                    artist = text
-                } else if (album.isBlank()) {
-                    album = text
-                }
+        for (text in col1.tokens) {
+            if (text.isBlank() || text == "•" || text == "·" || text == "-" || text == ",") continue
+            if (CLOCK_DURATION_REGEX.matches(text)) {
+                if (durationMs == 0L) durationMs = parseClockDuration(text)
+                continue
             }
+            if (PLAY_COUNT_REGEX.matches(text)) continue
+            if (text.lowercase() in SKIPPED_ARTIST_TOKENS) continue
+            if (artist.isBlank()) {
+                artist = text
+            } else if (album.isBlank() && !text.equals(artist, ignoreCase = true)) {
+                album = text
+            }
+        }
+
+        val col2 = extractColumnTokens(flexColumnText(flexCols, 2))
+        if (artist.isBlank()) {
+            artist = col2.artistFromEndpoint.ifBlank { firstArtistCandidate(col2.tokens) }
+        }
+        if (durationMs == 0L) {
+            durationMs = col2.tokens.firstOrNull { CLOCK_DURATION_REGEX.matches(it) }
+                ?.let(::parseClockDuration) ?: 0L
+        }
+        if (artist.isBlank()) {
+            artist = extractArtistFromTextObject(renderer.optJSONObject("longBylineText"))
+                .ifBlank { extractArtistFromTextObject(renderer.optJSONObject("shortBylineText")) }
         }
         if (artist.isBlank()) {
             artist = "Unknown Artist"
@@ -958,8 +959,7 @@ class YouTubeMusicClient(
         val title = extractRunsText(renderer.optJSONObject("title"))
         if (title.isBlank()) return null
 
-        val subtitleRuns = renderer.optJSONObject("subtitle")?.optJSONArray("runs")
-        val artist = subtitleRuns?.optJSONObject(0)?.optString("text").orEmpty()
+        val artist = extractArtistFromTextObject(renderer.optJSONObject("subtitle"))
             .ifBlank { "Unknown Artist" }
         val thumb = extractLastThumbnail(
             renderer.optJSONObject("thumbnailRenderer")
@@ -1044,9 +1044,10 @@ class YouTubeMusicClient(
         node: Any?,
         seedVideoId: String,
         out: MutableList<TrackEntity>,
-        nowMs: Long
+        nowMs: Long,
+        depth: Int = 0
     ) {
-        if (node == null || out.size >= 36) return
+        if (depth > MAX_JSON_DEPTH || node == null || out.size >= 36) return
         when (node) {
             is JSONObject -> {
                 node.optJSONObject("playlistPanelVideoRenderer")?.let { renderer ->
@@ -1060,13 +1061,13 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    collectPlaylistPanelTracksRecursively(node.opt(keys.next()), seedVideoId, out, nowMs)
+                    collectPlaylistPanelTracksRecursively(node.opt(keys.next()), seedVideoId, out, nowMs, depth + 1)
                     if (out.size >= 36) return
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectPlaylistPanelTracksRecursively(node.opt(i), seedVideoId, out, nowMs)
+                    collectPlaylistPanelTracksRecursively(node.opt(i), seedVideoId, out, nowMs, depth + 1)
                     if (out.size >= 36) return
                 }
             }
@@ -1075,22 +1076,12 @@ class YouTubeMusicClient(
 
     private fun parsePlaylistPanelItem(renderer: JSONObject, nowMs: Long): TrackEntity? {
         val videoId = renderer.optString("videoId").takeIf { it.isNotBlank() } ?: return null
-        val title = renderer.optJSONObject("title")
-            ?.optJSONArray("runs")
-            ?.optJSONObject(0)
-            ?.optString("text")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() } ?: return null
-        val bylineRuns = (renderer.optJSONObject("longBylineText")
-            ?: renderer.optJSONObject("shortBylineText"))
-            ?.optJSONArray("runs")
-        val artist = bylineRuns?.optJSONObject(0)?.optString("text")?.trim()
-            ?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
-        val lengthStr = renderer.optJSONObject("lengthText")
-            ?.optJSONArray("runs")
-            ?.optJSONObject(0)
-            ?.optString("text")
-            .orEmpty()
+        val title = extractRunsText(renderer.optJSONObject("title"))
+            .takeIf { it.isNotBlank() } ?: return null
+        val artist = extractArtistFromTextObject(renderer.optJSONObject("longBylineText"))
+            .ifBlank { extractArtistFromTextObject(renderer.optJSONObject("shortBylineText")) }
+            .ifBlank { "Unknown Artist" }
+        val lengthStr = extractRunsText(renderer.optJSONObject("lengthText"))
         val durationMs = parseDurationClockMs(lengthStr)
         val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
         val thumb = if (thumbs != null && thumbs.length() > 0) {
@@ -1142,9 +1133,92 @@ class YouTubeMusicClient(
         const val WEB_REMIX_CLIENT_VERSION = "1.20250401.01.00"
         const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
         const val RATE_LIMIT_COOLDOWN_MS = 45L * 1000L
+        const val MAX_JSON_DEPTH = 48
+        val CLOCK_DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
+        val PLAY_COUNT_REGEX = Regex("""^\d+(?:[.,]\d+)*\s*[KMB]?\s+(?:plays|views|listeners)$""", RegexOption.IGNORE_CASE)
+        val BULLET_SEPARATOR_REGEX = Regex("""\s*[•·]\s*""")
+        val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
+        val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
     }
 
-    private fun findLyricsBrowseId(node: Any?): String? {
+    private data class ColumnTokens(
+        val firstRawToken: String,
+        val artistFromEndpoint: String,
+        val tokens: List<String>
+    )
+
+    private fun flexColumnText(flexCols: JSONArray, index: Int): JSONObject? =
+        flexCols.optJSONObject(index)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+
+    private fun isArtistNavigationRun(run: JSONObject): Boolean {
+        val pageType = run.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optJSONObject("browseEndpointContextSupportedConfigs")
+            ?.optJSONObject("browseEndpointContextMusicConfig")
+            ?.optString("pageType")
+            .orEmpty()
+        return pageType == "MUSIC_PAGE_TYPE_ARTIST"
+    }
+
+    private fun isSkippableArtistToken(text: String): Boolean {
+        if (text.isBlank() || text == "•" || text == "·" || text == "-" || text == ",") return true
+        if (CLOCK_DURATION_REGEX.matches(text) || PLAY_COUNT_REGEX.matches(text)) return true
+        val lower = text.lowercase()
+        return lower in SKIPPED_ARTIST_TOKENS || lower in NON_TRACK_FIRST_TOKENS
+    }
+
+    private fun firstArtistCandidate(tokens: List<String>): String =
+        tokens.firstOrNull { !isSkippableArtistToken(it) }.orEmpty()
+
+    private fun extractColumnTokens(textObj: JSONObject?): ColumnTokens {
+        if (textObj == null) return ColumnTokens("", "", emptyList())
+        val runs = textObj.optJSONArray("runs")
+        if (runs != null && runs.length() > 0) {
+            val tokens = mutableListOf<String>()
+            var firstRaw = ""
+            var artistFromEndpoint = ""
+            for (i in 0 until runs.length()) {
+                val run = runs.optJSONObject(i) ?: continue
+                val rawText = run.optString("text").trim()
+                if (i == 0) firstRaw = rawText
+                if (rawText.isEmpty()) continue
+                if (artistFromEndpoint.isBlank() &&
+                    isArtistNavigationRun(run) &&
+                    !isSkippableArtistToken(rawText)
+                ) {
+                    artistFromEndpoint = rawText
+                }
+                if (rawText.contains('•') || rawText.contains('·')) {
+                    rawText.split(BULLET_SEPARATOR_REGEX)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { tokens.add(it) }
+                } else {
+                    tokens.add(rawText)
+                }
+            }
+            if (firstRaw.contains('•') || firstRaw.contains('·')) {
+                firstRaw = firstRaw.split(BULLET_SEPARATOR_REGEX).firstOrNull()?.trim().orEmpty()
+            }
+            return ColumnTokens(firstRaw, artistFromEndpoint, tokens)
+        }
+        val simple = textObj.optString("simpleText", "").trim()
+        if (simple.isEmpty()) return ColumnTokens("", "", emptyList())
+        val parts = simple.split(BULLET_SEPARATOR_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return ColumnTokens(parts.firstOrNull().orEmpty(), "", parts)
+    }
+
+    private fun extractArtistFromTextObject(textObj: JSONObject?): String {
+        val parsed = extractColumnTokens(textObj)
+        return parsed.artistFromEndpoint.ifBlank { firstArtistCandidate(parsed.tokens) }
+    }
+
+    private fun findLyricsBrowseId(node: Any?, depth: Int = 0): String? {
+        if (depth > MAX_JSON_DEPTH || node == null) return null
         when (node) {
             is JSONObject -> {
                 if (node.has("tabRenderer")) {
@@ -1158,12 +1232,12 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    findLyricsBrowseId(node.opt(keys.next()))?.let { return it }
+                    findLyricsBrowseId(node.opt(keys.next()), depth + 1)?.let { return it }
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    findLyricsBrowseId(node.opt(i))?.let { return it }
+                    findLyricsBrowseId(node.opt(i), depth + 1)?.let { return it }
                 }
             }
         }
@@ -1189,7 +1263,8 @@ class YouTubeMusicClient(
         return sb.toString().takeIf { it.isNotBlank() }
     }
 
-    private fun extractPlainLyrics(node: Any?): String? {
+    private fun extractPlainLyrics(node: Any?, depth: Int = 0): String? {
+        if (depth > MAX_JSON_DEPTH || node == null) return null
         when (node) {
             is JSONObject -> {
                 if (node.has("musicDescriptionShelfRenderer")) {
@@ -1200,19 +1275,20 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    extractPlainLyrics(node.opt(keys.next()))?.let { return it }
+                    extractPlainLyrics(node.opt(keys.next()), depth + 1)?.let { return it }
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    extractPlainLyrics(node.opt(i))?.let { return it }
+                    extractPlainLyrics(node.opt(i), depth + 1)?.let { return it }
                 }
             }
         }
         return null
     }
 
-    private fun findJsonArrayByKey(node: Any?, targetKey: String): JSONArray? {
+    private fun findJsonArrayByKey(node: Any?, targetKey: String, depth: Int = 0): JSONArray? {
+        if (depth > MAX_JSON_DEPTH || node == null) return null
         when (node) {
             is JSONObject -> {
                 if (node.has(targetKey) && node.optJSONArray(targetKey) != null) {
@@ -1220,12 +1296,12 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    findJsonArrayByKey(node.opt(keys.next()), targetKey)?.let { return it }
+                    findJsonArrayByKey(node.opt(keys.next()), targetKey, depth + 1)?.let { return it }
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    findJsonArrayByKey(node.opt(i), targetKey)?.let { return it }
+                    findJsonArrayByKey(node.opt(i), targetKey, depth + 1)?.let { return it }
                 }
             }
         }
@@ -1270,7 +1346,7 @@ class YouTubeMusicClient(
 
     private fun extractRunsText(textObj: JSONObject?): String {
         if (textObj == null) return ""
-        val runs = textObj.optJSONArray("runs") ?: return textObj.optString("simpleText", "")
+        val runs = textObj.optJSONArray("runs") ?: return textObj.optString("simpleText", "").trim()
         val sb = StringBuilder()
         for (i in 0 until runs.length()) {
             sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())

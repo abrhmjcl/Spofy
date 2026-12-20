@@ -21,43 +21,89 @@ import com.spofy.app.data.remote.YouTubeMusicClient
 import com.spofy.app.core.security.SecurityGuard
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
 
+    private val safeDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (hostname.isBlank()) {
+                throw UnknownHostException("Empty hostname")
+            }
+            val addresses = InetAddress.getAllByName(hostname).toList()
+            if (addresses.isEmpty()) {
+                throw UnknownHostException("No addresses resolved for $hostname")
+            }
+            if (addresses.any { SecurityGuard.isPrivateOrReservedAddress(it) }) {
+                throw UnknownHostException("Blocked private or reserved address for $hostname")
+            }
+            return addresses
+        }
+    }
+
     private val safeRedirectInterceptor = Interceptor { chain ->
         var request = chain.request()
+        val initialUrl = request.url.toString()
+        if (!SecurityGuard.isSafeRemoteHttpsUrl(initialUrl, resolveDns = false)) {
+            throw IOException("Blocked untrusted request target")
+        }
+        val visitedUrls = HashSet<String>()
+        visitedUrls.add(request.url.newBuilder().fragment(null).build().toString())
         var response = chain.proceed(request)
         var hops = 0
-        while (response.isRedirect && hops < 5) {
+        while (response.isRedirect) {
             val location = response.header("Location") ?: break
+            if (hops >= MAX_REDIRECT_HOPS) {
+                response.close()
+                throw IOException("Too many redirects")
+            }
             val resolved = request.url.resolve(location)
                 ?: run {
                     response.close()
                     throw IOException("Invalid redirect target")
                 }
             val resolvedStr = resolved.toString()
-            if (!SecurityGuard.isSafeRemoteHttpsUrl(resolvedStr, resolveDns = true)) {
+            if (!SecurityGuard.isSafeRemoteHttpsUrl(resolvedStr, resolveDns = false)) {
                 response.close()
                 throw IOException("Blocked untrusted redirect target")
             }
+            val normalizedKey = resolved.newBuilder().fragment(null).build().toString()
+            if (!visitedUrls.add(normalizedKey)) {
+                response.close()
+                throw IOException("Redirect loop detected")
+            }
+            val sameOrigin = request.url.scheme.equals(resolved.scheme, ignoreCase = true) &&
+                request.url.host.equals(resolved.host, ignoreCase = true) &&
+                request.url.port == resolved.port
+            val crossOriginBodyRedirect = !sameOrigin &&
+                (response.code == 307 || response.code == 308) &&
+                request.body != null
             val method = when {
+                crossOriginBodyRedirect -> "GET"
                 response.code == 303 -> "GET"
                 response.code == 301 || response.code == 302 -> if (request.method == "HEAD") "HEAD" else "GET"
                 else -> request.method
             }
-            val body = if (method == request.method) request.body else null
-            val sameHost = request.url.host.equals(resolved.host, ignoreCase = true)
+            val body = if (method == request.method && sameOrigin) request.body else null
             val nextReqBuilder = request.newBuilder()
                 .url(resolved)
                 .method(method, body)
-            if (!sameHost) {
+            if (!sameOrigin) {
                 nextReqBuilder.removeHeader("Authorization")
                 nextReqBuilder.removeHeader("Cookie")
+                nextReqBuilder.removeHeader("Proxy-Authorization")
+                if (body == null && request.body != null) {
+                    nextReqBuilder.removeHeader("Content-Type")
+                    nextReqBuilder.removeHeader("Content-Length")
+                    nextReqBuilder.removeHeader("Content-Encoding")
+                }
             }
             response.close()
             request = nextReqBuilder.build()
@@ -72,6 +118,7 @@ class SpofyContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .dns(safeDns)
         .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor(safeRedirectInterceptor)
@@ -123,6 +170,8 @@ class SpofyContainer(context: Context) {
     }
 
     companion object {
+        private const val MAX_REDIRECT_HOPS = 5
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN camelot_key TEXT")

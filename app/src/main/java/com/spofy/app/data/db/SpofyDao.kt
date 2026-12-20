@@ -94,7 +94,12 @@ interface SpofyDao {
             val keepOldStream = old.streamOrUri.contains("googlevideo.com") &&
                 (old.streamExpiresAtMs ?: 0L) > now + 60_000L &&
                 !fresh.streamOrUri.contains("googlevideo.com")
+            val freshArtistValid = fresh.artist.isNotBlank() &&
+                !fresh.artist.trim().equals("Unknown Artist", ignoreCase = true)
+            val oldArtistValid = old.artist.isNotBlank() &&
+                !old.artist.trim().equals("Unknown Artist", ignoreCase = true)
             fresh.copy(
+                artist = if (!freshArtistValid && oldArtistValid) old.artist else fresh.artist,
                 durationMs = if (fresh.durationMs > 0L) fresh.durationMs else old.durationMs,
                 bpmTenths = fresh.bpmTenths ?: old.bpmTenths,
                 camelotKey = fresh.camelotKey ?: old.camelotKey,

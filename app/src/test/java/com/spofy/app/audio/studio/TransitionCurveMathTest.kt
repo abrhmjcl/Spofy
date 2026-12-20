@@ -27,14 +27,23 @@ class TransitionCurveMathTest {
     }
 
     @Test
-    fun `smooth crossfade endpoints and 1-bar cut out transition accurately`() {
+    fun `smooth crossfade uses equal power midpoint and 1-bar cut out transitions accurately`() {
         val (a0, b0) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.SMOOTH_CROSSFADE, 0f, 8)
         assertEquals(1f, a0, 1e-4f)
         assertEquals(0f, b0, 1e-4f)
 
+        val (aMid, bMid) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.SMOOTH_CROSSFADE, 0.5f, 8)
+        assertTrue("Equal-power midpoint gA must be >= 0.707f, got $aMid", aMid >= 0.707f)
+        assertTrue("Equal-power midpoint gB must be >= 0.707f, got $bMid", bMid >= 0.707f)
+        assertEquals(1f, aMid * aMid + bMid * bMid, 1e-4f)
+
         val (a1, b1) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.SMOOTH_CROSSFADE, 1f, 8)
         assertEquals(0f, a1, 1e-4f)
         assertEquals(1f, b1, 1e-4f)
+
+        val (overlapA0, overlapB0) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.OVERLAP, 0f, 8)
+        assertEquals(1f, overlapA0, 1e-4f)
+        assertEquals(1f, overlapB0, 1e-4f)
 
         val (cutBeforeA, _) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.OVERLAP_1_BAR_CUT_OUT, 0.5f, 8)
         val (cutAfterA, _) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.OVERLAP_1_BAR_CUT_OUT, 0.92f, 8)
@@ -43,7 +52,7 @@ class TransitionCurveMathTest {
     }
 
     @Test
-    fun `all 8 eq styles and centre bass swap bias stay valid`() {
+    fun `all eq styles including vocal mid duck and centre bass swap bias stay valid`() {
         for (style in EqTransitionStyle.entries) {
             for (step in 0..20) {
                 val p = step / 20f
@@ -63,7 +72,7 @@ class TransitionCurveMathTest {
     }
 
     @Test
-    fun `all 11 filter and 12 effect styles evaluate safely including noise sweep`() {
+    fun `all filter and effect styles including flanger and gate evaluate safely`() {
         for (style in FilterTransitionStyle.entries) {
             for (step in 0..20) {
                 val pt = TransitionCurveMath.evalFilter(style = style, pRaw = step / 20f, intensity = 0.9f)

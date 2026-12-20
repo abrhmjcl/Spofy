@@ -55,16 +55,46 @@ class MixRenderWorker(
             if (trackA == null || trackB == null) {
                 return Result.failure(workDataOf(KEY_ERROR to "Data lagu Deck A/B tidak ditemukan untuk render ulang."))
             }
-            val bufA = runCatching { studio.decodeTrackForWorker(isDeckA = true, trackA) }.getOrNull()
-                ?: return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck A setelah proses restart."))
-            val bufB = runCatching { studio.decodeTrackForWorker(isDeckA = false, trackB) }.getOrNull()
-                ?: return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck B setelah proses restart."))
-            DualDeckStudioEngine.OfflineRenderSnapshot(bufA, bufB, studio.state.value)
+            val bufA = try {
+                studio.decodeTrackForWorker(isDeckA = true, track = trackA, shouldCancel = { isStopped })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck A setelah proses restart."))
+            }
+            val bufB = try {
+                studio.decodeTrackForWorker(isDeckA = false, track = trackB, shouldCancel = { isStopped })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck B setelah proses restart."))
+            }
+            val recoveryBase = studio.state.value.copy(
+                deckATrack = trackA.copy(
+                    durationMs = if (trackA.durationMs > 0L) trackA.durationMs else bufA.durationMs,
+                    bpmTenths = bufA.analysis.estimatedBpmTenths,
+                    camelotKey = bufA.keyLabel
+                ),
+                deckBTrack = trackB.copy(
+                    durationMs = if (trackB.durationMs > 0L) trackB.durationMs else bufB.durationMs,
+                    bpmTenths = bufB.analysis.estimatedBpmTenths,
+                    camelotKey = bufB.keyLabel
+                ),
+                deckABpmTenths = bufA.analysis.estimatedBpmTenths,
+                deckBBpmTenths = bufB.analysis.estimatedBpmTenths,
+                deckAKeyLabel = bufA.keyLabel,
+                deckBKeyLabel = bufB.keyLabel
+            )
+            DualDeckStudioEngine.OfflineRenderSnapshot(
+                bufA = bufA,
+                bufB = bufB,
+                uiState = studio.normalizeStateForBuffers(recoveryBase, bufA, bufB)
+            )
         } else {
             return Result.failure(workDataOf(KEY_ERROR to "Snapshot Deck A/B tidak tersedia."))
         }
 
-        val estDurationMs = studio.estimateExportDurationMs(leadSeconds, tailSeconds).coerceAtLeast(3_000L)
+        val estDurationMs = studio.estimateExportDurationMs(renderSnapshot, leadSeconds, tailSeconds).coerceAtLeast(3_000L)
         val estBytes = ((estDurationMs / 1000L) * 176_400L) + 44L
 
         val stat = StatFs(applicationContext.cacheDir.absolutePath)

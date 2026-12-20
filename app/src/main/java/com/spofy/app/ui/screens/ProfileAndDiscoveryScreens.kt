@@ -124,7 +124,7 @@ fun ProfileOverlayScreen(
     onManagePlaylists: () -> Unit,
     onArtistClick: (String) -> Unit,
     onOpenStats: () -> Unit,
-    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 24.dp
 ) {
     val colors = LocalSpofyColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -139,6 +139,7 @@ fun ProfileOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
+            .navigationBarsPadding()
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -566,7 +567,7 @@ fun ListeningStatsOverlayScreen(
     onPlayTopTrack: (PersonalTopRow) -> Unit,
     onArtistClick: (String) -> Unit,
     reduceMotion: Boolean = false,
-    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 24.dp
 ) {
     val colors = LocalSpofyColors.current
     val isDark = colors.background.luminance() < 0.5f
@@ -701,33 +702,43 @@ fun ListeningStatsOverlayScreen(
                 )
             }
 
-            items(
-                items = topArtists.take(10),
-                key = { "stat_ar_${it.artist}" },
-                contentType = { "stat_artist" }
-            ) { artist ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onArtistClick(artist.artist) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
+            if (topArtists.isEmpty()) {
+                item(key = "top_artists_empty", contentType = "empty") {
+                    Text(
+                        text = "Belum ada artis yang tercatat pada periode ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                items(
+                    items = topArtists.take(10),
+                    key = { "stat_ar_${it.artist}" },
+                    contentType = { "stat_artist" }
+                ) { artist ->
+                    Row(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceMuted),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onArtistClick(artist.artist) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.Person, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
-                        SpofyArtworkImage(artist.sampleArtworkUri, null, Modifier.fillMaxSize(), 46.dp)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(artist.artist, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${artist.playCount}× • ${(artist.totalListenMs / 60_000L)} mnt", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Person, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                            SpofyArtworkImage(artist.sampleArtworkUri, null, Modifier.fillMaxSize(), 46.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(artist.artist, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${artist.playCount}× • ${(artist.totalListenMs / 60_000L)} mnt", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -760,7 +771,7 @@ fun RecentsOverlayScreen(
     history: List<RecentHistoryRow>,
     onBack: () -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
-    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 24.dp
 ) {
     val colors = LocalSpofyColors.current
     val isDark = colors.background.luminance() < 0.5f
@@ -908,7 +919,7 @@ fun FullSettingsOverlayScreen(
     onResetBtOffsets: () -> Unit,
     onSetChartRegion: (String) -> Unit,
     reduceMotion: Boolean = false,
-    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 24.dp
 ) {
     val colors = LocalSpofyColors.current
     var activeSubPage by remember { mutableIntStateOf(0) } // 0=Main, 1=Konten & Tampilan, 2=Playback, 3=Penyimpanan, 4=Privasi & Keamanan, 5=Tentang
@@ -1245,7 +1256,7 @@ private fun SettingsQuickTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (colors.background == Color(0xFF121212)) Color(0xFF282828) else colors.surfaceMuted)
+            .background(if (colors.background.luminance() < 0.5f) Color(0xFF282828) else colors.surfaceMuted)
             .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.os.StatFs
 import android.util.Log
+import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.OfflineAssetEntity
 import com.spofy.app.data.db.OfflineStatus
 import com.spofy.app.data.db.SpofyDao
@@ -12,11 +13,13 @@ import com.spofy.app.data.remote.YouTubeChunkedDownloader
 import com.spofy.app.data.remote.YouTubeMusicClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,6 +37,8 @@ class OfflineDownloadManager(
     private val cacheRoot = File(context.filesDir, "offline_cache").apply { mkdirs() }
     private val cacheManager = OfflineCacheManager(cacheRoot, dao)
     private val trackLocks = ConcurrentHashMap<String, Mutex>()
+    private val opGate = Mutex()
+    private var activeDownloads = 0
 
     suspend fun downloadAndPinTrack(
         track: TrackEntity,
@@ -107,20 +112,22 @@ class OfflineDownloadManager(
         val partFile = File(finalFile.parentFile, "${finalFile.name}.${UUID.randomUUID()}.part")
         partFile.parentFile?.mkdirs()
 
-        dao.upsertOfflineAsset(
-            OfflineAssetEntity(
-                trackId = track.id,
-                localCachePath = finalFile.absolutePath,
-                fileSizeBytes = 0L,
-                probeOk = false,
-                isPinned = isPinned,
-                status = OfflineStatus.DOWNLOADING,
-                lastAccessedMs = System.currentTimeMillis()
-            )
-        )
-
-        var lastErrorMsg: String? = null
+        opGate.withLock { activeDownloads++ }
+        var markedTerminal = false
         try {
+            dao.upsertOfflineAsset(
+                OfflineAssetEntity(
+                    trackId = track.id,
+                    localCachePath = finalFile.absolutePath,
+                    fileSizeBytes = 0L,
+                    probeOk = false,
+                    isPinned = isPinned,
+                    status = OfflineStatus.DOWNLOADING,
+                    lastAccessedMs = System.currentTimeMillis()
+                )
+            )
+
+            var lastErrorMsg: String? = null
             val downloadOk = run {
                 val copiedFromBuffer = YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, partFile) &&
                     partFile.length() > 0L && verifyMediaHeader(partFile)
@@ -165,17 +172,8 @@ class OfflineDownloadManager(
 
             val partSize = partFile.length()
             if (!downloadOk || !partFile.exists() || partSize <= 0L) {
-                dao.upsertOfflineAsset(
-                    OfflineAssetEntity(
-                        trackId = track.id,
-                        localCachePath = finalFile.absolutePath,
-                        fileSizeBytes = 0L,
-                        probeOk = false,
-                        isPinned = isPinned,
-                        status = OfflineStatus.FAILED,
-                        lastAccessedMs = System.currentTimeMillis()
-                    )
-                )
+                markAssetFailed(track.id, finalFile.absolutePath, isPinned)
+                markedTerminal = true
                 return DownloadResult.Failure(
                     if (lastErrorMsg?.contains("403") == true || lastErrorMsg?.contains("memutus", ignoreCase = true) == true) {
                         "Server audio menolak unduhan penuh (HTTP 403). Coba lagu lain atau tunggu sebentar."
@@ -185,36 +183,38 @@ class OfflineDownloadManager(
                 )
             }
 
+            // partFile is already written under cacheRoot, so add partSize back to avoid double-counting against free disk space.
+            val currentFree = getFreeBytes()
+            val adjustedFreeBytes = if (Long.MAX_VALUE - currentFree < partSize) Long.MAX_VALUE else currentFree + partSize
             val actualQuotaOk = cacheManager.ensurePinQuotaOrEvictLru(
                 incomingBytes = partSize,
                 maxQuotaBytes = maxQuotaBytes,
-                freeDiskBytes = getFreeBytes()
+                freeDiskBytes = adjustedFreeBytes
             )
             if (!actualQuotaOk) {
-                dao.upsertOfflineAsset(
-                    OfflineAssetEntity(
-                        trackId = track.id,
-                        localCachePath = finalFile.absolutePath,
-                        fileSizeBytes = 0L,
-                        probeOk = false,
-                        isPinned = isPinned,
-                        status = OfflineStatus.FAILED,
-                        lastAccessedMs = System.currentTimeMillis()
-                    )
-                )
+                markAssetFailed(track.id, finalFile.absolutePath, isPinned)
+                markedTerminal = true
                 return DownloadResult.Failure("Penyimpanan tidak cukup untuk menyimpan file hasil unduhan.")
             }
 
             val renamed = partFile.renameTo(finalFile)
+            val backupFile = File(finalFile.parentFile, "${finalFile.name}.bak")
+            var backedUp = false
             if (!renamed) {
-                val backupFile = File(finalFile.parentFile, "${finalFile.name}.bak")
                 val hadExisting = finalFile.exists()
-                if (hadExisting) finalFile.renameTo(backupFile)
+                backedUp = hadExisting && finalFile.renameTo(backupFile)
+                if (hadExisting && !backedUp) {
+                    throw IOException("Tidak dapat mencadangkan file cache lama sebelum mengganti.")
+                }
                 try {
                     partFile.copyTo(finalFile, overwrite = true)
+                    if (finalFile.length() <= 0L) {
+                        throw IOException("File hasil unduhan kosong setelah disalin.")
+                    }
                     if (backupFile.exists()) backupFile.delete()
                 } catch (io: Throwable) {
-                    if (hadExisting && backupFile.exists() && !finalFile.exists()) {
+                    if (finalFile.exists()) finalFile.delete()
+                    if (backedUp && backupFile.exists()) {
                         backupFile.renameTo(finalFile)
                     }
                     throw io
@@ -224,6 +224,11 @@ class OfflineDownloadManager(
             val finalSize = finalFile.length()
             if (finalSize <= 0L) {
                 finalFile.delete()
+                if (backedUp && backupFile.exists()) {
+                    backupFile.renameTo(finalFile)
+                }
+                markAssetFailed(track.id, finalFile.absolutePath, isPinned)
+                markedTerminal = true
                 return DownloadResult.Failure("File hasil unduhan kosong.")
             }
             dao.upsertTracks(
@@ -247,24 +252,67 @@ class OfflineDownloadManager(
                     lastAccessedMs = System.currentTimeMillis()
                 )
             )
+            markedTerminal = true
             return DownloadResult.Success(finalFile.absolutePath, finalSize)
         } finally {
             if (partFile.exists()) partFile.delete()
+            withContext(NonCancellable) {
+                if (!markedTerminal) {
+                    runCatching { markAssetFailed(track.id, finalFile.absolutePath, isPinned) }
+                }
+                opGate.withLock { activeDownloads = (activeDownloads - 1).coerceAtLeast(0) }
+            }
         }
     }
 
+    private suspend fun markAssetFailed(trackId: String, localPath: String, isPinned: Boolean) {
+        dao.upsertOfflineAsset(
+            OfflineAssetEntity(
+                trackId = trackId,
+                localCachePath = localPath,
+                fileSizeBytes = 0L,
+                probeOk = false,
+                isPinned = isPinned,
+                status = OfflineStatus.FAILED,
+                lastAccessedMs = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun deleteCachedAsset(trackId: String) = withContext(Dispatchers.IO) {
-        val asset = dao.getOfflineAsset(trackId)
-        if (asset != null) {
-            File(asset.localCachePath).delete()
+        val mutex = trackLocks.computeIfAbsent(trackId) { Mutex() }
+        mutex.withLock {
+            val asset = dao.getOfflineAsset(trackId)
+            if (asset != null) {
+                val target = File(asset.localCachePath)
+                if (SecurityGuard.isWithinDirectory(cacheRoot, target)) {
+                    target.delete()
+                }
+            }
+            dao.deleteOfflineAsset(trackId)
         }
-        dao.deleteOfflineAsset(trackId)
     }
 
     suspend fun clearUnpinnedCache() = withContext(Dispatchers.IO) {
         val evictable = dao.getEvictableLruAssets()
-        evictable.forEach { File(it.localCachePath).delete() }
-        dao.deleteUnpinnedOfflineAssets()
+        evictable.forEach { entry ->
+            val mutex = trackLocks.computeIfAbsent(entry.trackId) { Mutex() }
+            mutex.withLock {
+                val current = dao.getOfflineAsset(entry.trackId)
+                if (current != null && !current.isPinned && current.status != OfflineStatus.DOWNLOADING) {
+                    val target = File(current.localCachePath)
+                    if (SecurityGuard.isWithinDirectory(cacheRoot, target)) {
+                        target.delete()
+                    }
+                    dao.deleteOfflineAsset(entry.trackId)
+                }
+            }
+        }
+        opGate.withLock {
+            if (activeDownloads == 0) {
+                dao.deleteUnpinnedOfflineAssets()
+            }
+        }
     }
 
     fun getFreeBytes(): Long = runCatching {

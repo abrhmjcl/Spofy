@@ -1080,7 +1080,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (fallbackTracks.isNotEmpty()) {
                     viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { dao.upsertTracks(fallbackTracks) }
+                        runCatching { dao.upsertTracksPreservingMeta(fallbackTracks) }
                     }
                 }
                 _searchState.value = _searchState.value.copy(
@@ -1197,7 +1197,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addToQueue(track: TrackEntity) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { runCatching { dao.upsertTracks(listOf(track)) } }
+            withContext(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(listOf(track)) } }
             recordRecentTrack(track)
             val current = _queue.value.toMutableList()
             if (current.none { it.id == track.id }) {
@@ -1702,9 +1702,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     IllegalStateException("403_STREAM_RESOLVE|URI audio kosong.")
                 )
             }
+            val app = getApplication<Application>()
             val allowedFileRoots = listOf(
-                File(getApplication<Application>().filesDir, "offline_cache"),
-                getApplication<Application>().cacheDir
+                File(app.filesDir, "offline_cache"),
+                File(app.cacheDir, "yt_stream_buf")
             )
             if (!SecurityGuard.isAllowedStreamUri(resolvedUri, allowedFileRoots)) {
                 return@withContext Result.failure<Pair<TrackEntity, String>>(
@@ -2169,7 +2170,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             val tracks = tracksRes?.tracks.orEmpty()
             val albums = albumsRes?.albums.orEmpty().distinctBy { it.id }
             if (tracks.isNotEmpty()) {
-                launch(Dispatchers.IO) { runCatching { dao.upsertTracks(tracks) } }
+                launch(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(tracks) } }
             }
             _categoryHubState.value = CategoryHubUiState(
                 title = title,
@@ -2422,7 +2423,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (seedResults.isNotEmpty()) {
-                    launch(Dispatchers.IO) { runCatching { dao.upsertTracks(seedResults) } }
+                    launch(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(seedResults) } }
                 }
 
                 // Re-read current playlist tracks defensively in case user added while loading
@@ -2540,7 +2541,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrDefault(emptyList())
             if (online.isNotEmpty()) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    runCatching { dao.upsertTracks(online) }
+                    runCatching { dao.upsertTracksPreservingMeta(online) }
                 }
             }
             _studioSearchResults.value = (local + online).distinctBy { it.id }
@@ -2556,7 +2557,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadStudioDeck(isDeckA: Boolean, track: TrackEntity) {
         viewModelScope.launch {
-            launch(Dispatchers.IO) { runCatching { dao.upsertTracks(listOf(track)) } }
+            launch(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(listOf(track)) } }
             studioEngine.loadTrackToDeck(isDeckA, track)
         }
     }
@@ -2679,7 +2680,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         saveFavoriteIds(updated)
         if (adding) {
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { dao.upsertTracks(listOf(track)) }
+                runCatching { dao.upsertTracksPreservingMeta(listOf(track)) }
             }
             showBanner("\"${track.title}\" ditambahkan ke Lagu yang Disukai")
         } else {

@@ -223,8 +223,14 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        val desiredNorm = if (normEnabled) targetNormGain else 1.0f
-        smoothedNormGain += (desiredNorm - smoothedNormGain) * 0.25f
+        val rawDesired = if (normEnabled) targetNormGain else 1.0f
+        val desiredNorm = if (rawDesired.isFinite()) rawDesired else 1.0f
+        val nextSmoothed = if (smoothedNormGain.isFinite()) {
+            smoothedNormGain + (desiredNorm - smoothedNormGain) * 0.25f
+        } else {
+            desiredNorm
+        }
+        smoothedNormGain = if (nextSmoothed.isFinite()) nextSmoothed else 1.0f
         val normGain = smoothedNormGain
         val attackCoeff = cachedAttackCoeff
         val releaseCoeff = cachedReleaseCoeff
@@ -279,8 +285,10 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
 
                 val hpOutRaw = vocalHpCoeffs[0] * mid + vocalHpZ1
                 val hpOut = if (hpOutRaw.isFinite()) {
-                    vocalHpZ1 = (vocalHpCoeffs[1] * mid - vocalHpCoeffs[3] * hpOutRaw + vocalHpZ2).takeIf { it.isFinite() } ?: 0f
-                    vocalHpZ2 = (vocalHpCoeffs[2] * mid - vocalHpCoeffs[4] * hpOutRaw).takeIf { it.isFinite() } ?: 0f
+                    val nextHpZ1 = vocalHpCoeffs[1] * mid - vocalHpCoeffs[3] * hpOutRaw + vocalHpZ2
+                    val nextHpZ2 = vocalHpCoeffs[2] * mid - vocalHpCoeffs[4] * hpOutRaw
+                    vocalHpZ1 = if (nextHpZ1.isFinite()) nextHpZ1 else 0f
+                    vocalHpZ2 = if (nextHpZ2.isFinite()) nextHpZ2 else 0f
                     hpOutRaw
                 } else {
                     vocalHpZ1 = 0f
@@ -290,8 +298,10 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
 
                 val bandVocalRaw = vocalLpCoeffs[0] * hpOut + vocalLpZ1
                 val bandVocal = if (bandVocalRaw.isFinite()) {
-                    vocalLpZ1 = (vocalLpCoeffs[1] * hpOut - vocalLpCoeffs[3] * bandVocalRaw + vocalLpZ2).takeIf { it.isFinite() } ?: 0f
-                    vocalLpZ2 = (vocalLpCoeffs[2] * hpOut - vocalLpCoeffs[4] * bandVocalRaw).takeIf { it.isFinite() } ?: 0f
+                    val nextLpZ1 = vocalLpCoeffs[1] * hpOut - vocalLpCoeffs[3] * bandVocalRaw + vocalLpZ2
+                    val nextLpZ2 = vocalLpCoeffs[2] * hpOut - vocalLpCoeffs[4] * bandVocalRaw
+                    vocalLpZ1 = if (nextLpZ1.isFinite()) nextLpZ1 else 0f
+                    vocalLpZ2 = if (nextLpZ2.isFinite()) nextLpZ2 else 0f
                     bandVocalRaw
                 } else {
                     vocalLpZ1 = 0f
@@ -300,8 +310,10 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                 }
 
                 val reducedMid = mid - bandVocal * vocalRed
-                samples[0] = (reducedMid + side).takeIf { it.isFinite() } ?: 0f
-                samples[1] = (reducedMid - side).takeIf { it.isFinite() } ?: 0f
+                val outL = reducedMid + side
+                val outR = reducedMid - side
+                samples[0] = if (outL.isFinite()) outL else 0f
+                samples[1] = if (outR.isFinite()) outR else 0f
             }
 
             // Envelope soft limiter <= -0.3 dBFS (0.966f)

@@ -104,7 +104,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -140,7 +140,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
@@ -156,6 +155,7 @@ import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.SpofyViewModel
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SoftLiquidDroplet
+import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.liquidTabSelectionMotion
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
@@ -421,7 +421,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     )
                 }
             }
-            val dockScrollConnection = remember {
+            val collapseThresholdPx = with(density) { 36.dp.toPx() }
+            val expandThresholdPx = with(density) { 20.dp.toPx() }
+            val dockScrollConnection = remember(collapseThresholdPx, expandThresholdPx) {
                 object : NestedScrollConnection {
                     private var downAccum = 0f
                     private var upAccum = 0f
@@ -433,14 +435,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         if (consumed.y < -1f) {
                             downAccum += -consumed.y
                             upAccum = 0f
-                            if (downAccum > 90f && isDockExpanded) {
+                            if (downAccum > collapseThresholdPx && isDockExpanded) {
                                 isDockExpanded = false
                                 downAccum = 0f
                             }
                         } else if (consumed.y > 1f) {
                             upAccum += consumed.y
                             downAccum = 0f
-                            if (upAccum > 48f && !isDockExpanded) {
+                            if (upAccum > expandThresholdPx && !isDockExpanded) {
                                 isDockExpanded = true
                                 upAccum = 0f
                             }
@@ -627,12 +629,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onSelectPreset = viewModel.studioEngine::applyPreset,
                                         onSelectBars = viewModel.studioEngine::setTransitionBars,
                                         onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                                        onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
                                         onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
                                         onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
                                         onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
                                         onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                                        onSelectLoopTarget = viewModel.studioEngine::selectLoopTarget,
                                         onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
                                         onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                                        onCustomVolumeFloorBChange = viewModel.studioEngine::setCustomVolumeFloorB,
                                         onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
                                         onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
                                         onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
@@ -708,7 +713,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 recommendedLoading = playlistRecommendationsLoading,
                                 onSearchOnlineForAdd = viewModel::searchTracksForStudio,
                                 onClearOnlineSearch = {
-                                    viewModel.clearPlaylistRecommendations()
+                                    viewModel.clearStudioSearch()
                                 },
                                 onLoadRecommendations = { forceRefresh ->
                                     viewModel.loadPlaylistRecommendations(
@@ -1188,12 +1193,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 onSelectPreset = viewModel.studioEngine::applyPreset,
                 onSelectBars = viewModel.studioEngine::setTransitionBars,
                 onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
                 onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
                 onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
                 onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
                 onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                onSelectLoopTarget = viewModel.studioEngine::selectLoopTarget,
                 onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
                 onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                onCustomVolumeFloorBChange = viewModel.studioEngine::setCustomVolumeFloorB,
                 onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
                 onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
                 onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
@@ -1374,7 +1382,7 @@ private fun SpofyDrawerContent(
         // Single non-redundant entry point per destination (no loops or bottom-nav duplicates)
         DrawerActionRow(0, drawerProgress.asState(), reduceMotion, Icons.Rounded.History, "Baru Diputar", onRecentPlayed)
         DrawerActionRow(1, drawerProgress.asState(), reduceMotion, Icons.AutoMirrored.Rounded.TrendingUp, "Statistik Mendengarkan", onOpenStats)
-        DrawerActionRow(2, drawerProgress.asState(), reduceMotion, Icons.Rounded.Settings, "Pengaturan dan Privasi", onOpenSettings)
+        DrawerActionRow(2, drawerProgress.asState(), reduceMotion, Icons.Rounded.Settings, "Pengaturan", onOpenSettings)
     }
 }
 
@@ -1531,15 +1539,6 @@ private fun LiquidMorphingBottomDock(
     val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
     val isError = playbackState.state == PlaybackLifecycleState.ERROR
 
-    val effectivePosMs by rememberSmoothPositionMs(
-        positionMsFlow = positionMsFlow,
-        isPlaying = isPlaying && hasTrack && tickersActive,
-        trackOffsetMs = 0,
-        bluetoothOffsetMs = 0,
-        throttleMs = 120L
-    )
-    val trackFraction = (effectivePosMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-
     // Single layout pass drives both navbar width & mini-player puck->capsule morph without parent relayouts!
     Box(
         modifier = Modifier
@@ -1605,39 +1604,6 @@ private fun LiquidMorphingBottomDock(
                     modifier = Modifier
                         .fillMaxSize()
                         .liquidGlassContainer(colors = colors, shape = capsuleShape, elevation = 0.dp)
-                        .drawWithContent {
-                            drawContent()
-                            if (ringAlpha > 0.01f) {
-                                // Draw strictly as a circle hugging the 64dp artwork puck (never stretches to an oval!)
-                                val strokePx = 2.4.dp.toPx()
-                                val ringDia = size.height - strokePx - 3.dp.toPx()
-                                val inset = (size.height - ringDia) / 2f
-                                val arcSize = Size(ringDia, ringDia)
-                                val trackRingBase = if (colors.background.luminance() < 0.5f) {
-                                    Color.White.copy(alpha = 0.16f * ringAlpha)
-                                } else {
-                                    Color.Black.copy(alpha = 0.14f * ringAlpha)
-                                }
-                                drawArc(
-                                    color = trackRingBase,
-                                    startAngle = -90f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    topLeft = Offset(inset, inset),
-                                    size = arcSize,
-                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    color = colors.accentPrimary.copy(alpha = ringAlpha),
-                                    startAngle = -90f,
-                                    sweepAngle = 360f * trackFraction,
-                                    useCenter = false,
-                                    topLeft = Offset(inset, inset),
-                                    size = arcSize,
-                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                                )
-                            }
-                        }
                         .clip(capsuleShape)
                         .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
                 ) {
@@ -1660,10 +1626,10 @@ private fun LiquidMorphingBottomDock(
                             label = "MorphArtwork"
                         ) { (artUri, _) ->
                             if (!artUri.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = artUri,
+                                SpofyArtworkImage(
+                                    uri = artUri,
                                     contentDescription = activeTrack.title,
-                                    contentScale = ContentScale.Crop,
+                                    sizeDp = 48.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -1784,11 +1750,24 @@ private fun LiquidMorphingBottomDock(
                                 MiniPlayerProgressBar(
                                     positionMsFlow = positionMsFlow,
                                     durationMs = duration,
+                                    isPlaying = isPlaying && tickersActive,
                                     color = colors.accentPrimary,
                                     trackColor = colors.surfaceMuted
                                 )
                             }
                         }
+                    }
+
+                    if (ringAlpha > 0.01f) {
+                        MorphingPuckProgressRing(
+                            positionMsFlow = positionMsFlow,
+                            durationMs = duration,
+                            isPlaying = isPlaying && hasTrack && tickersActive,
+                            ringAlpha = ringAlpha,
+                            color = colors.accentPrimary,
+                            isDark = colors.background.luminance() < 0.5f,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -1933,10 +1912,10 @@ private fun FloatingMiniPlayerDock(
                         contentAlignment = Alignment.Center
                     ) {
                         if (!artUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = artUri,
+                            SpofyArtworkImage(
+                                uri = artUri,
                                 contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
+                                sizeDp = 48.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -2058,6 +2037,7 @@ private fun FloatingMiniPlayerDock(
                 MiniPlayerProgressBar(
                     positionMsFlow = positionMsFlow,
                     durationMs = duration,
+                    isPlaying = isPlaying && tickersActive,
                     color = colors.accentTint,
                     trackColor = colors.surfaceMuted
                 )
@@ -2198,13 +2178,72 @@ private fun MiniPlayerLyricStrip(
 }
 
 @Composable
+private fun MorphingPuckProgressRing(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    isPlaying: Boolean,
+    ringAlpha: Float,
+    color: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val effectivePosMs by rememberSmoothPositionMs(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying,
+        trackOffsetMs = 0,
+        bluetoothOffsetMs = 0,
+        throttleMs = 120L
+    )
+    val trackFraction = (effectivePosMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier.drawBehind {
+            // Draw strictly as a circle hugging the 64dp artwork puck (never stretches to an oval!)
+            val strokePx = 2.4.dp.toPx()
+            val ringDia = size.height - strokePx - 3.dp.toPx()
+            val inset = (size.height - ringDia) / 2f
+            val arcSize = Size(ringDia, ringDia)
+            val trackRingBase = if (isDark) {
+                Color.White.copy(alpha = 0.16f * ringAlpha)
+            } else {
+                Color.Black.copy(alpha = 0.14f * ringAlpha)
+            }
+            drawArc(
+                color = trackRingBase,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = color.copy(alpha = ringAlpha),
+                startAngle = -90f,
+                sweepAngle = 360f * trackFraction,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        }
+    )
+}
+
+@Composable
 private fun MiniPlayerProgressBar(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
+    isPlaying: Boolean,
     color: Color,
     trackColor: Color
 ) {
-    val posMs by positionMsFlow.collectAsStateWithLifecycle()
+    val posMs by rememberSmoothPositionMs(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying,
+        trackOffsetMs = 0,
+        bluetoothOffsetMs = 0,
+        throttleMs = 120L
+    )
     val progress = (posMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
     LinearProgressIndicator(
         progress = { progress },

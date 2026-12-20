@@ -105,6 +105,18 @@ class DspMathEngineTest {
 
         assertEquals(1f, DspMathEngine.computeNormalizeGainLinear(Float.NaN, 1f), 1e-6f)
         assertTrue(DspMathEngine.computeNormalizeGainLinear(-18f, Float.NaN).isFinite())
+
+        val (mixL, mixR) = DspMathEngine.mixStereoPair(
+            aL = 0.8f,
+            aR = -0.8f,
+            bL = 0.6f,
+            bR = -0.6f,
+            crossfaderPos = Float.NaN,
+            curve = CrossfadeCurve.LINEAR
+        )
+        assertTrue("mixStereoPair(NaN) must produce finite outputs", mixL.isFinite() && mixR.isFinite())
+        assertTrue(kotlin.math.abs(mixL) <= DspMathEngine.SOFT_LIMITER_CEILING)
+        assertTrue(kotlin.math.abs(mixR) <= DspMathEngine.SOFT_LIMITER_CEILING)
     }
 
     @Test

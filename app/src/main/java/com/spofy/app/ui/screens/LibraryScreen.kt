@@ -1881,7 +1881,7 @@ fun PlaylistDetailOverlay(
             playlistId = playlistId,
             initialRows = selectedPlaylistTracks,
             reduceMotion = reduceMotion,
-            onPreviewTrack = { tr -> onPlayTrack(tr, selectedPlaylistTracks.map { it.track }, null, blendSec) },
+            onPreviewTrack = { tr, previewQueue -> onPlayTrack(tr, previewQueue, null, blendSec) },
             onCancel = { isEditingPlaylist = false },
             onSave = { removedIds, orderedIds ->
                 onCommitPlaylistEdits(playlistName, removedIds, orderedIds)
@@ -2333,7 +2333,7 @@ private fun EditPlaylistOverlay(
     playlistId: String,
     initialRows: List<PlaylistTrackRow>,
     reduceMotion: Boolean,
-    onPreviewTrack: (TrackEntity) -> Unit,
+    onPreviewTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onCancel: () -> Unit,
     onSave: (removedEntryIds: List<String>, orderedEntryIds: List<String>) -> Unit
 ) {
@@ -2504,7 +2504,7 @@ private fun EditPlaylistOverlay(
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(colors.surfaceMuted)
-                                .clickable { onPreviewTrack(row.track) },
+                                .clickable { onPreviewTrack(row.track, draftRows.map { it.track }) },
                             contentAlignment = Alignment.Center
                         ) {
                             SpofyArtworkImage(row.track.artworkUri, row.track.title, Modifier.fillMaxSize(), 48.dp, crossfade = false)
