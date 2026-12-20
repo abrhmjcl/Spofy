@@ -19,3 +19,8 @@ local.properties
 *.pem
 key.properties
 google-services.json
+
+# Local exported binaries & visual reference captures (avoid committing personal phone captures)
+Spofy.apk
+.antislop-pixel/
+Edit Transition/

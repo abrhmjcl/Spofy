@@ -59,6 +59,7 @@ import com.spofy.app.ui.HomeUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
+import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.LoadingSkeletonList
 import com.spofy.app.ui.components.MiniEqualizerBars
 import com.spofy.app.ui.components.PlaylistCollageArtwork
@@ -95,6 +96,7 @@ fun HomeScreen(
     onOpenPlaylist: (String) -> Unit = {},
     onOpenRecents: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
+    onOpenFavorites: () -> Unit = onOpenOfflineLibrary,
     onOpenArtist: (String) -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
@@ -111,6 +113,12 @@ fun HomeScreen(
     val regionLabels = remember { listOf("ID", "US", "Global") }
 
     val uniqueTracks = remember(homeState.tracks) { homeState.tracks.distinctBy { it.id } }
+    val popularArtists = remember(uniqueTracks) {
+        uniqueTracks
+            .filter { it.artist.isNotBlank() && it.artist != "Unknown Artist" && !it.artworkUri.isNullOrBlank() }
+            .distinctBy { it.artist.lowercase() }
+            .take(12)
+    }
     val uniqueRecents = remember(recentHistory) { recentHistory.distinctBy { it.track.id }.take(10) }
     val savedTracks = remember(favoriteTracks, localTracks, offlineAssets) {
         (favoriteTracks + localTracks).distinctBy { it.id }
@@ -134,42 +142,29 @@ fun HomeScreen(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                filterModes.forEachIndexed { idx, fm ->
-                    val selected = homeState.filterMode == fm
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) colors.accentPrimary else colors.surfaceMuted,
-                        modifier = Modifier.clickable { onSelectFilter(fm) }
-                    ) {
-                        Text(
-                            text = filterLabels[idx],
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) colors.onAccent else colors.textPrimary,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
+                val selectedFilterIdx = filterModes.indexOf(homeState.filterMode).coerceAtLeast(0)
+                LiquidGlidingPillRow(
+                    labels = filterLabels,
+                    selectedIndex = selectedFilterIdx,
+                    reduceMotion = reduceMotion,
+                    onSelect = { idx -> onSelectFilter(filterModes[idx]) },
+                    pillHeight = 36.dp,
+                    horizontalSpacing = 7.dp
+                )
                 if (homeState.filterMode == HomeFilterMode.SONGS_ONLY) {
-                    regionCodes.forEachIndexed { idx, code ->
-                        val active = chartRegion == code
-                        Surface(
-                            shape = CircleShape,
-                            color = if (active) colors.successContainer else colors.surfaceMuted.copy(alpha = 0.65f),
-                            modifier = Modifier.clickable { onSelectRegion(code) }
-                        ) {
-                            Text(
-                                text = regionLabels[idx],
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (active) colors.onSuccess else colors.textSecondary,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
+                    val selectedRegionIdx = regionCodes.indexOf(chartRegion).coerceAtLeast(0)
+                    LiquidGlidingPillRow(
+                        labels = regionLabels,
+                        selectedIndex = selectedRegionIdx,
+                        reduceMotion = reduceMotion,
+                        onSelect = { idx -> onSelectRegion(regionCodes[idx]) },
+                        useMutedSelectedStyle = true,
+                        pillHeight = 34.dp,
+                        horizontalSpacing = 6.dp
+                    )
                 }
             }
             IconButton(
@@ -400,12 +395,12 @@ fun HomeScreen(
                                             pair.forEach { entry ->
                                                 when (entry) {
                                                     QuickPickEntry.Liked -> QuickShortcutCard(
-                                                        title = "Lagu Disukai",
+                                                        title = "Lagu yang Disukai",
                                                         artworkUri = null,
                                                         isLikedCard = true,
                                                         isActive = false,
                                                         isMixed = false,
-                                                        onClick = onOpenOfflineLibrary,
+                                                        onClick = onOpenFavorites,
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                     is QuickPickEntry.Playlist -> QuickShortcutCard(
@@ -450,7 +445,7 @@ fun HomeScreen(
                                             color = colors.textPrimary
                                         )
                                         TextButton(onClick = onOpenRecents) {
-                                            Text("Lihat semua", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
+                                            Text("Tampilkan semua", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
                                 }
@@ -618,6 +613,51 @@ fun HomeScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4.5. Spotify-parity Popular Artists circular carousel (real chart artists only)
+                            if (popularArtists.isNotEmpty()) {
+                                item(key = "home-popular-artists-header", contentType = "header") {
+                                    Text(
+                                        text = "Artis populer",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                item(key = "home-popular-artists-carousel", contentType = "carousel") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        itemsIndexed(
+                                            items = popularArtists,
+                                            key = { _, tr -> "hart_${tr.artist.lowercase()}" },
+                                            contentType = { _, _ -> "artist_avatar_card" }
+                                        ) { _, tr ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .width(114.dp)
+                                                    .clickable { onOpenArtist(tr.artist) },
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(114.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.surfaceMuted),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    SpofyArtworkImage(tr.artworkUri, tr.artist, Modifier.fillMaxSize(), 114.dp)
+                                                }
+                                                Text(
+                                                    text = tr.artist,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }

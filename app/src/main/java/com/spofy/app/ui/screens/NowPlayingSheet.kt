@@ -61,9 +61,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
@@ -98,6 +101,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -118,9 +122,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -349,9 +355,11 @@ fun NowPlayingPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Lirik Tersinkron",
+                                    text = track?.artist.orEmpty(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFB3B3BC)
+                                    color = Color(0xFFB3B3BC),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             2 -> {
@@ -410,77 +418,106 @@ fun NowPlayingPane(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(48.dp)
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Opsi pemutar",
+                        tint = Color.White
+                    )
+                }
+            }
+
+            if (menuExpanded) {
+                ModalBottomSheet(
+                    onDismissRequest = { menuExpanded = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    containerColor = Color(0xFF1F1F1F),
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(bottom = 16.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Opsi pemutar",
-                            tint = Color.White
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Lirik Layar Penuh") },
-                            leadingIcon = { Icon(Icons.Rounded.Lyrics, null) },
-                            onClick = {
-                                menuExpanded = false
-                                innerTab = 1
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Antrean (${queue.size})") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
-                            onClick = {
-                                menuExpanded = false
-                                innerTab = 2
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Equalizer & Sinyal Audio") },
-                            leadingIcon = { Icon(Icons.Rounded.Tune, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenDiagnostics()
-                            }
-                        )
                         if (track != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (isFavorite) "Hapus dari Favorit" else "Tambahkan ke Favorit")
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        null
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF2D2D32)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+                                    if (!track.artworkUri.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = track.artworkUri,
+                                            contentDescription = track.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onToggleFavorite(track)
+                                    Text(
+                                        text = track.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFB3B3B3),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Tambahkan ke Playlist") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    showPlaylistSheet = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Simpan ke Cache Offline") },
-                                leadingIcon = { Icon(Icons.Rounded.DownloadForOffline, null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onPinOffline(track)
-                                }
-                            )
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.12f))
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        PlayerMenuSheetRow(Icons.Rounded.Lyrics, "Lirik") {
+                            menuExpanded = false
+                            innerTab = 1
+                        }
+                        PlayerMenuSheetRow(Icons.AutoMirrored.Rounded.QueueMusic, "Buka Antrean (${queue.size})") {
+                            menuExpanded = false
+                            innerTab = 2
+                        }
+                        PlayerMenuSheetRow(Icons.Rounded.Tune, "Equalizer & Sinyal Audio") {
+                            menuExpanded = false
+                            onOpenDiagnostics()
+                        }
+                        if (track != null) {
+                            PlayerMenuSheetRow(
+                                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                label = if (isFavorite) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                                iconTint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f)
+                            ) {
+                                menuExpanded = false
+                                onToggleFavorite(track)
+                            }
+                            PlayerMenuSheetRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Tambahkan ke playlist") {
+                                menuExpanded = false
+                                showPlaylistSheet = true
+                            }
+                            PlayerMenuSheetRow(Icons.Rounded.DownloadForOffline, "Simpan offline") {
+                                menuExpanded = false
+                                onPinOffline(track)
+                            }
                         }
                     }
                 }
@@ -564,6 +601,7 @@ fun NowPlayingPane(
                                 isFavorite = isFavorite,
                                 onToggleFavorite = { onToggleFavorite(track) },
                                 onOpenPlaylistPicker = { showPlaylistSheet = true },
+                                ambientTopColor = ambientTopState.value,
                                 onOpenArtist = onOpenArtist
                             )
                         }
@@ -702,6 +740,32 @@ fun NowPlayingPane(
 }
 
 @Composable
+private fun PlayerMenuSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    iconTint: Color = Color.White.copy(alpha = 0.88f),
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun SpotifyLiquidPlayerContent(
     track: TrackEntity,
     playbackState: PlaybackSessionModel,
@@ -722,9 +786,22 @@ private fun SpotifyLiquidPlayerContent(
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onOpenPlaylistPicker: () -> Unit = {},
+    ambientTopColor: Color = Color(0xFF1F222A),
     onOpenArtist: (String) -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val stickyThresholdPx = remember(density) { with(density) { 350.dp.roundToPx() } }
+    val showStickyMiniHeader by remember {
+        derivedStateOf { scrollState.value > stickyThresholdPx }
+    }
+    val stickyHeaderBg = remember(ambientTopColor) {
+        lerp(ambientTopColor, Color(0xFF0A0B0E), 0.30f)
+    }
+    val lyricCardBg = remember(ambientTopColor) {
+        lerp(ambientTopColor, Color(0xFF141418), 0.35f)
+    }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var pinnedSaved by remember(track.id) { mutableStateOf(false) }
@@ -759,13 +836,14 @@ private fun SpotifyLiquidPlayerContent(
         label = "ArtBreathingScale"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
         // Large Square Album Art (Spotify Hero + subtle specular glass frame)
         Box(
             modifier = Modifier
@@ -1144,11 +1222,12 @@ private fun SpotifyLiquidPlayerContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Scrollable Spotify-style Apple Liquid Glass Live Lyrics Card peeking below Controls
+        // Scrollable Spotify-style artwork-tinted Live Lyrics Card with white Tampilkan lirik pill
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(20.dp))
+                .background(lyricCardBg)
                 .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenLyrics)
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
@@ -1162,31 +1241,20 @@ private fun SpotifyLiquidPlayerContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Lirik Langsung",
+                        text = "Pratinjau lirik",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )
                     Surface(
-                        color = Color.White.copy(alpha = 0.14f),
+                        color = Color.White,
                         shape = CircleShape
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Perbesar",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInFull,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
+                        Text(
+                            text = "Tampilkan lirik",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.Black,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
@@ -1288,7 +1356,171 @@ private fun SpotifyLiquidPlayerContent(
             }
         }
 
+        // Spotify-parity Tentang artis card (honest metadata only, no fabricated listener counts)
+        if (track.artist.isNotBlank()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF282828),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .tactileClickable(reduceMotion = reduceMotion) { onOpenArtist(track.artist) }
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Tentang artis",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Buka halaman artis",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF3A3A3E)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.6f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (!track.artworkUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = track.artworkUri,
+                                    contentDescription = track.artist,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = track.artist,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Artis terverifikasi",
+                                    tint = Color(0xFFC5F0C9),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = "Ketuk untuk melihat lagu populer & rilis",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.74f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(24.dp))
+    }
+
+        // Spotify-parity sticky compact mini-header + white bottom progress hairline on scroll
+        AnimatedVisibility(
+            visible = showStickyMiniHeader,
+            enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { -it / 2 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(stickyHeaderBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onToggleFavorite, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Check else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (isFavorite) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                            tint = if (isFavorite) Color(0xFF1ED760) else Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Jeda" else "Putar",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(Color.White.copy(alpha = 0.22f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(playFraction.coerceIn(0f, 1f))
+                            .height(2.dp)
+                            .background(Color.White)
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -635,13 +635,13 @@ fun StudioScreen(
                                 launch {
                                     animX.animateTo(
                                         tx,
-                                        spring(dampingRatio = 0.86f, stiffness = 380f)
+                                        spring(dampingRatio = 0.90f, stiffness = 680f)
                                     )
                                 }
                                 launch {
                                     animW.animateTo(
                                         tw,
-                                        spring(dampingRatio = 0.86f, stiffness = 380f)
+                                        spring(dampingRatio = 0.90f, stiffness = 680f)
                                     )
                                 }
                             }
@@ -1057,8 +1057,18 @@ fun StudioScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             leadOptions.forEach { sec ->
                                 val selected = exportLeadSec == sec
+                                val pillBg by animateColorAsState(
+                                    targetValue = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(180),
+                                    label = "LeadPillBg"
+                                )
+                                val pillFg by animateColorAsState(
+                                    targetValue = if (selected) colors.onAccent else colors.textPrimary,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(160),
+                                    label = "LeadPillFg"
+                                )
                                 Surface(
-                                    color = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    color = pillBg,
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .weight(1f)
@@ -1069,7 +1079,7 @@ fun StudioScreen(
                                         Text(
                                             text = "${sec}s",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (selected) colors.onAccent else colors.textPrimary
+                                            color = pillFg
                                         )
                                     }
                                 }
@@ -1081,8 +1091,18 @@ fun StudioScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             tailOptions.forEach { sec ->
                                 val selected = exportTailSec == sec
+                                val pillBg by animateColorAsState(
+                                    targetValue = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(180),
+                                    label = "TailPillBg"
+                                )
+                                val pillFg by animateColorAsState(
+                                    targetValue = if (selected) colors.onAccent else colors.textPrimary,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(160),
+                                    label = "TailPillFg"
+                                )
                                 Surface(
-                                    color = if (selected) colors.accentPrimary else colors.surfaceMuted,
+                                    color = pillBg,
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .weight(1f)
@@ -1093,7 +1113,7 @@ fun StudioScreen(
                                         Text(
                                             text = "${sec}s",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (selected) colors.onAccent else colors.textPrimary
+                                            color = pillFg
                                         )
                                     }
                                 }

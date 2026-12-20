@@ -38,12 +38,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
@@ -68,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,12 +78,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -132,6 +137,7 @@ private data class VibeCardSpec(
 fun SearchScreen(
     state: SearchUiState,
     recentSearches: List<RecentSearchEntry> = emptyList(),
+    favoriteTrackIds: Set<String> = emptySet(),
     activeTrackId: String?,
     reduceMotion: Boolean,
     bottomReserve: Dp,
@@ -153,9 +159,12 @@ fun SearchScreen(
     onCloseDetail: () -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onOpenTrackActions: (TrackEntity) -> Unit,
+    onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
+    onToggleFavoriteRecent: (RecentSearchEntry) -> Unit = {},
     hostDetailSheetExternally: Boolean = true
 ) {
     val colors = LocalSpofyColors.current
+    val verifiedBadgeColor = if (colors.background.luminance() < 0.5f) Color(0xFFC5F0C9) else Color(0xFF0F7B34)
 
     val browseCategories = remember {
         listOf(
@@ -466,7 +475,7 @@ fun SearchScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Terverifikasi",
-                                            tint = Color(0xFF3897F0),
+                                            tint = verifiedBadgeColor,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -479,9 +488,23 @@ fun SearchScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (!entry.isArtist && entry.trackId != null) {
+                                val isFavEntry = entry.trackId in favoriteTrackIds
+                                IconButton(
+                                    onClick = { onToggleFavoriteRecent(entry) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFavEntry) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                        contentDescription = if (isFavEntry) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                                        tint = if (isFavEntry) colors.accentPrimary else colors.textSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { onRemoveRecentEntry(entry.key) },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -621,7 +644,21 @@ fun SearchScreen(
                         reduceMotion = reduceMotion,
                         onPlay = { onPlayTrack(track, state.localResults) },
                         onMore = { onOpenTrackActions(track) },
-                        onArtistClick = onOpenArtistByName
+                        onArtistClick = onOpenArtistByName,
+                        trailingActionAfterMore = {
+                            val isFav = track.id in favoriteTrackIds
+                            IconButton(
+                                onClick = { onToggleFavoriteTrack(track) },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                    contentDescription = if (isFav) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                                    tint = if (isFav) colors.accentPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                     )
                 }
             }
@@ -877,7 +914,21 @@ fun SearchScreen(
                                     reduceMotion = reduceMotion,
                                     onPlay = { onPlayTrack(track, uniqueOnline) },
                                     onMore = { onOpenTrackActions(track) },
-                                    onArtistClick = onOpenArtistByName
+                                    onArtistClick = onOpenArtistByName,
+                                    trailingActionAfterMore = {
+                                        val isFav = track.id in favoriteTrackIds
+                                        IconButton(
+                                            onClick = { onToggleFavoriteTrack(track) },
+                                            modifier = Modifier.size(44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFav) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                                contentDescription = if (isFav) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                                                tint = if (isFav) colors.accentPrimary else colors.textSecondary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -892,10 +943,12 @@ fun SearchScreen(
         SearchDetailModalSheet(
             state = state,
             activeTrackId = activeTrackId,
+            favoriteTrackIds = favoriteTrackIds,
             reduceMotion = reduceMotion,
             onCloseDetail = onCloseDetail,
             onPlayTrack = onPlayTrack,
             onOpenTrackActions = onOpenTrackActions,
+            onToggleFavoriteTrack = onToggleFavoriteTrack,
             onOpenAlbum = onOpenAlbum
         )
     }
@@ -909,10 +962,13 @@ fun SearchDetailModalSheet(
     onCloseDetail: () -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onOpenTrackActions: (TrackEntity) -> Unit,
-    onOpenAlbum: (AlbumSummary) -> Unit = {}
+    onOpenAlbum: (AlbumSummary) -> Unit = {},
+    favoriteTrackIds: Set<String> = emptySet(),
+    onToggleFavoriteTrack: (TrackEntity) -> Unit = {}
 ) {
     val detailTitle = state.detailTitle ?: return
     val colors = LocalSpofyColors.current
+    val verifiedBadgeColor = if (colors.background.luminance() < 0.5f) Color(0xFFC5F0C9) else Color(0xFF0F7B34)
     var expandAllTracks by remember(detailTitle) { mutableStateOf(false) }
     var expandAllReleases by remember(detailTitle) { mutableStateOf(false) }
 
@@ -971,21 +1027,19 @@ fun SearchDetailModalSheet(
                                     )
                                 )
                         )
-                        Box(
+                        IconButton(
+                            onClick = onCloseDetail,
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(start = 6.dp, top = 6.dp)
                                 .align(Alignment.TopStart)
-                                .size(44.dp)
-                                .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
-                                .tactileClickable(reduceMotion = reduceMotion, onClick = onCloseDetail),
-                            contentAlignment = Alignment.Center
+                                .size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = "Kembali",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(22.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                         Column(
@@ -1008,7 +1062,7 @@ fun SearchDetailModalSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = null,
-                                    tint = Color(0xFF3897F0),
+                                    tint = verifiedBadgeColor,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -1140,7 +1194,22 @@ fun SearchDetailModalSheet(
                                         onPlayTrack(track, uniqueTracks)
                                         onCloseDetail()
                                     },
-                                    onMore = { onOpenTrackActions(track) }
+                                    onMore = { onOpenTrackActions(track) },
+                                    trailingAction = if (track.id in favoriteTrackIds) {
+                                        {
+                                            IconButton(
+                                                onClick = { onToggleFavoriteTrack(track) },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Tersimpan di Lagu yang Disukai",
+                                                    tint = colors.accentPrimary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    } else null
                                 )
                             }
                         }
@@ -1448,7 +1517,7 @@ fun SearchDetailModalSheet(
                                             Icon(
                                                 imageVector = Icons.Rounded.CheckCircle,
                                                 contentDescription = null,
-                                                tint = Color(0xFF3897F0),
+                                                tint = verifiedBadgeColor,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -1476,12 +1545,23 @@ fun SearchDetailModalSheet(
         } else {
             val uniqueDetailTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
             val totalDurMs = remember(uniqueDetailTracks) { uniqueDetailTracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.navigationBars),
-                contentPadding = PaddingValues(bottom = 110.dp)
-            ) {
+            val totalMins = (totalDurMs / 60_000L).toInt()
+            val albumListState = rememberLazyListState()
+            val showAlbumSticky by remember {
+                derivedStateOf {
+                    albumListState.firstVisibleItemIndex > 0 || albumListState.firstVisibleItemScrollOffset > 300
+                }
+            }
+            val isDark = colors.background.luminance() < 0.5f
+            val stickyBg = if (isDark) Color(0xFF3E3E3E) else colors.surface
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = albumListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+                    contentPadding = PaddingValues(bottom = 110.dp)
+                ) {
                 item(key = "alb_hero", contentType = "hero") {
                     Box(
                         modifier = Modifier
@@ -1499,18 +1579,15 @@ fun SearchDetailModalSheet(
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
-                                    .clickable(onClick = onCloseDetail),
-                                contentAlignment = Alignment.Center
+                            IconButton(
+                                onClick = onCloseDetail,
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "Kembali",
                                     tint = colors.textPrimary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                             Row(
@@ -1576,7 +1653,7 @@ fun SearchDetailModalSheet(
                                             .size(50.dp)
                                             .clip(CircleShape)
                                             .background(colors.accentPrimary)
-                                            .clickable { onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks) },
+                                            .tactileClickable(reduceMotion = reduceMotion) { onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks) },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, "Putar", tint = colors.onAccent, modifier = Modifier.size(30.dp))
@@ -1612,6 +1689,66 @@ fun SearchDetailModalSheet(
                             },
                             onMore = { onOpenTrackActions(track) }
                         )
+                    }
+                    item(key = "alb_summary_footer") {
+                        Text(
+                            text = if (totalMins > 0) "${uniqueDetailTracks.size} lagu • $totalMins mnt" else "${uniqueDetailTracks.size} lagu",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)
+                        )
+                    }
+                }
+            }
+                AnimatedVisibility(
+                    visible = showAlbumSticky,
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(140)),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(stickyBg)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(start = 6.dp, end = 80.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = onCloseDetail,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
+                            }
+                            Text(
+                                text = detailTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (uniqueDetailTracks.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 16.dp)
+                                    .offset(y = 24.dp)
+                                    .size(48.dp)
+                                    .shadow(6.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(colors.accentPrimary)
+                                    .tactileClickable(reduceMotion = reduceMotion) {
+                                        onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
+                                        onCloseDetail()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, "Putar", tint = colors.onAccent, modifier = Modifier.size(28.dp))
+                            }
+                        }
                     }
                 }
             }

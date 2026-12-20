@@ -1,5 +1,12 @@
 package com.spofy.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,11 +30,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.ArrowCircleDown
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
@@ -72,12 +88,14 @@ import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.TopArtistRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.preferences.UserPreferences
+import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.PlaylistCollageArtwork
 import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.profileAvatarGradient
 import com.spofy.app.ui.components.profileInitials
+import com.spofy.app.ui.components.tactileClickable
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -471,6 +489,7 @@ fun ListeningStatsOverlayScreen(
     onSelectRangeDays: (Int) -> Unit,
     onPlayTopTrack: (PersonalTopRow) -> Unit,
     onArtistClick: (String) -> Unit,
+    reduceMotion: Boolean = false,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
 ) {
     val colors = LocalSpofyColors.current
@@ -499,27 +518,20 @@ fun ListeningStatsOverlayScreen(
             )
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
-            ranges.forEach { (days, label) ->
-                val active = rangeDays == days
-                Surface(
-                    shape = CircleShape,
-                    color = if (active) colors.accentPrimary else colors.surfaceMuted,
-                    modifier = Modifier.clickable { onSelectRangeDays(days) }
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (active) colors.onAccent else colors.textPrimary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
+            val selectedRangeIdx = ranges.indexOfFirst { it.first == rangeDays }.coerceAtLeast(0)
+            LiquidGlidingPillRow(
+                labels = ranges.map { it.second },
+                selectedIndex = selectedRangeIdx,
+                reduceMotion = reduceMotion,
+                onSelect = { idx -> onSelectRangeDays(ranges[idx].first) },
+                pillHeight = 36.dp,
+                horizontalSpacing = 8.dp
+            )
         }
 
         LazyColumn(
@@ -793,14 +805,19 @@ fun FullSettingsOverlayScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleLoudnessNorm: (Boolean) -> Unit,
     onToggleDspBypass: (Boolean) -> Unit,
-    onToggleScreenSecurity: (Boolean) -> Unit,
     onSetCacheQuota: (Long) -> Unit,
     onClearUnpinnedCache: () -> Unit,
     onResetBtOffsets: () -> Unit,
     onSetChartRegion: (String) -> Unit,
+    reduceMotion: Boolean = false,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp
 ) {
     val colors = LocalSpofyColors.current
+    var activeSubPage by remember { mutableIntStateOf(0) } // 0=Main, 1=Konten & Tampilan, 2=Playback, 3=Penyimpanan, 4=Privasi & Keamanan, 5=Tentang
+    androidx.activity.compose.BackHandler(enabled = activeSubPage != 0) {
+        activeSubPage = 0
+    }
+
     val quotaOptions = remember {
         listOf(
             512L * 1024L * 1024L to "512 MB",
@@ -810,168 +827,348 @@ fun FullSettingsOverlayScreen(
         )
     }
     val regions = remember { listOf("ID" to "Indonesia", "US" to "US", "GLOBAL" to "Global") }
+    val regionLabel = regions.firstOrNull { it.first == prefs.chartRegion }?.second ?: "Indonesia"
+
+    val topTitle = when (activeSubPage) {
+        1 -> "Konten dan tampilan"
+        2 -> "Playback"
+        3 -> "Penyimpanan dan offline"
+        4 -> "Privasi dan keamanan"
+        5 -> "Tentang"
+        else -> "Pengaturan"
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
     ) {
-        Row(
+        // Spotify flat #1F1F1F app bar with centered bold title
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .background(if (prefs.darkTheme) Color(0xFF1F1F1F) else colors.surface)
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 4.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = { if (activeSubPage != 0) activeSubPage = 0 else onBack() },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = colors.textPrimary)
             }
             Text(
-                text = "Pengaturan dan Privasi",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
+                text = topTitle,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center)
             )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomContentPadding),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item(key = "set_profile") {
-                SettingsSectionCard("Profil") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenProfile)
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val grad = profileAvatarGradient(prefs.profileAvatarAccent)
-                        Box(
+        AnimatedContent(
+            targetState = activeSubPage,
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                } else {
+                    val forward = targetState > initialState
+                    val dir = if (forward) 1 else -1
+                    (slideInHorizontally(tween(220)) { (it * 0.22f * dir).toInt() } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -(it * 0.14f * dir).toInt() } + fadeOut(tween(160)))
+                }
+            },
+            label = "SettingsSubPageTransition",
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            when (page) {
+                0 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 18.dp, bottom = bottomContentPadding)
+                ) {
+                    // Two compact quick-toggle tiles matching real Spotify Settings (sp4_set_0.png)
+                    item(key = "set_quick_tiles") {
+                        Row(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(grad)),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(profileInitials(prefs.profileName), color = Color.Black, fontWeight = FontWeight.ExtraBold)
+                            SettingsQuickTile(
+                                icon = Icons.Rounded.GraphicEq,
+                                title = "Equalizer",
+                                status = if (prefs.dspBypass) "Bypass" else "Aktif",
+                                active = !prefs.dspBypass,
+                                reduceMotion = reduceMotion,
+                                onClick = onOpenEqualizer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SettingsQuickTile(
+                                icon = if (prefs.darkTheme) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                title = "Tema gelap",
+                                status = if (prefs.darkTheme) "Aktif" else "Nonaktif",
+                                active = prefs.darkTheme,
+                                reduceMotion = reduceMotion,
+                                onClick = { onToggleDarkTheme(!prefs.darkTheme) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(prefs.profileName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Ketuk untuk edit nama, bio & warna avatar", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    item(key = "set_cat_account") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.Outlined.Person,
+                            title = "Akun",
+                            subtitle = "${prefs.profileName} · Profil & warna avatar",
+                            onClick = onOpenProfile
+                        )
+                    }
+                    item(key = "set_cat_display") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.Outlined.MusicNote,
+                            title = "Konten dan tampilan",
+                            subtitle = "Wilayah $regionLabel · Tema ${if (prefs.darkTheme) "Gelap" else "Terang"}",
+                            onClick = { activeSubPage = 1 }
+                        )
+                    }
+                    item(key = "set_cat_privacy") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "Privasi dan keamanan",
+                            subtitle = "Keamanan backend · Screenshot diizinkan",
+                            onClick = { activeSubPage = 4 }
+                        )
+                    }
+                    item(key = "set_cat_playback") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            title = "Playback",
+                            subtitle = "Normalisasi volume · Equalizer · Bypass DSP",
+                            onClick = { activeSubPage = 2 }
+                        )
+                    }
+                    item(key = "set_cat_storage") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.Outlined.ArrowCircleDown,
+                            title = "Penyimpanan dan offline",
+                            subtitle = "Terpakai ${formatBytesHuman(totalCacheBytes)} dari ${formatBytesHuman(prefs.cacheQuotaBytes)}",
+                            onClick = { activeSubPage = 3 }
+                        )
+                    }
+                    item(key = "set_cat_about") {
+                        SpotifySettingsCategoryRow(
+                            icon = Icons.Outlined.Info,
+                            title = "Tentang",
+                            subtitle = "Spofy · Versi 1.0.0",
+                            onClick = { activeSubPage = 5 }
+                        )
+                    }
+                }
+
+                1 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
+                ) {
+                    item(key = "disp_hdr") { SpotifySettingsSectionHeader("Tampilan") }
+                    item(key = "disp_theme") {
+                        SettingsSwitchRow(
+                            title = "Mode gelap",
+                            subtitle = "Gunakan latar gelap kontras tinggi.",
+                            checked = prefs.darkTheme,
+                            onCheckedChange = onToggleDarkTheme,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    }
+                    item(key = "disp_div") {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    item(key = "disp_region_hdr") { SpotifySettingsSectionHeader("Wilayah chart") }
+                    item(key = "disp_region_pills") {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Pilih wilayah daftar lagu populer di Beranda.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            val selectedRegionIdx = regions.indexOfFirst { it.first == prefs.chartRegion }.coerceAtLeast(0)
+                            LiquidGlidingPillRow(
+                                labels = regions.map { it.second },
+                                selectedIndex = selectedRegionIdx,
+                                reduceMotion = reduceMotion,
+                                onSelect = { idx -> onSetChartRegion(regions[idx].first) },
+                                pillHeight = 36.dp,
+                                horizontalSpacing = 8.dp
+                            )
                         }
                     }
                 }
-            }
 
-            item(key = "set_playback") {
-                SettingsSectionCard("Pemutaran & Wilayah") {
-                    Text("Wilayah Chart Beranda", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        regions.forEach { (code, label) ->
-                            val selected = prefs.chartRegion == code
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) colors.accentPrimary else colors.surface,
-                                modifier = Modifier.clickable { onSetChartRegion(code) }
-                            ) {
+                2 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
+                ) {
+                    item(key = "pb_listen_hdr") { SpotifySettingsSectionHeader("Kontrol mendengarkan") }
+                    item(key = "pb_norm") {
+                        SettingsSwitchRow(
+                            title = "Normalisasi volume",
+                            subtitle = "Menetapkan tingkat kenyaringan yang sama untuk semua lagu.",
+                            checked = prefs.loudnessNormEnabled,
+                            onCheckedChange = onToggleLoudnessNorm,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    }
+                    item(key = "pb_bypass") {
+                        SettingsSwitchRow(
+                            title = "Bypass DSP",
+                            subtitle = "Lewati equalizer dan limiter untuk output audio langsung.",
+                            checked = prefs.dspBypass,
+                            onCheckedChange = onToggleDspBypass,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    }
+                    item(key = "pb_eq") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenEqualizer)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Equalizer",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Sesuaikan frekuensi 60Hz sampai 14kHz secara real-time.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    item(key = "pb_div") {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    item(key = "pb_bt_hdr") { SpotifySettingsSectionHeader("Perangkat audio") }
+                    item(key = "pb_bt_reset") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onResetBtOffsets)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Reset kalibrasi delay Bluetooth",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Kembalikan kompensasi jeda lirik dan audio Bluetooth ke 0 ms.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                3 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
+                ) {
+                    item(key = "st_hdr") { SpotifySettingsSectionHeader("Kapasitas cache offline") }
+                    item(key = "st_quota") {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Terpakai ${formatBytesHuman(totalCacheBytes)} dari ${formatBytesHuman(prefs.cacheQuotaBytes)}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            val selectedQuotaIdx = quotaOptions.indexOfFirst { it.first == prefs.cacheQuotaBytes }.coerceAtLeast(0)
+                            LiquidGlidingPillRow(
+                                labels = quotaOptions.map { it.second },
+                                selectedIndex = selectedQuotaIdx,
+                                reduceMotion = reduceMotion,
+                                onSelect = { idx -> onSetCacheQuota(quotaOptions[idx].first) },
+                                pillHeight = 36.dp,
+                                horizontalSpacing = 8.dp
+                            )
+                        }
+                    }
+                    item(key = "st_div") {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                    item(key = "st_clear") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onClearUnpinnedCache)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(Icons.Outlined.Delete, null, tint = colors.errorPrimary, modifier = Modifier.size(22.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    label,
-                                    color = if (selected) colors.onAccent else colors.textPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    text = "Hapus cache sementara",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.errorPrimary
+                                )
+                                Text(
+                                    text = "Hapus berkas audio cache yang tidak disematkan.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
                                 )
                             }
                         }
                     }
-                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
-                    SettingsSwitchRow(
-                        title = "Normalisasi Loudness (-14 LUFS)",
-                        subtitle = "Menyamakan volume antar lagu secara halus",
-                        checked = prefs.loudnessNormEnabled,
-                        onCheckedChange = onToggleLoudnessNorm
-                    )
                 }
-            }
 
-            item(key = "set_audio") {
-                SettingsSectionCard("Equalizer & Audio DSP") {
-                    SettingsSwitchRow(
-                        title = "Bypass DSP (Bit-Transparent)",
-                        subtitle = "Lewati EQ & limiter untuk output langsung",
-                        checked = prefs.dspBypass,
-                        onCheckedChange = onToggleDspBypass
-                    )
-                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenEqualizer)
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.GraphicEq, null, tint = colors.accentPrimary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Buka Equalizer 5-Band & Vocal Cut", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Atur 60Hz – 14kHz secara real-time", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                        }
+                4 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
+                ) {
+                    item(key = "pr_hdr") { SpotifySettingsSectionHeader("Keamanan backend") }
+                    item(key = "pr_tls") {
+                        SpotifySettingsInfoRow("Koneksi HTTPS-Only", "Seluruh permintaan jaringan wajib memakai TLS terenkripsi.")
                     }
-                    TextButton(onClick = onResetBtOffsets) {
-                        Text("Reset Kalibrasi Delay Bluetooth", color = colors.accentPrimary)
+                    item(key = "pr_ssrf") {
+                        SpotifySettingsInfoRow("Filter host SSRF", "Alamat lokal dan IP privat ditolak oleh validasi jaringan.")
+                    }
+                    item(key = "pr_storage") {
+                        SpotifySettingsInfoRow("Validasi path & SQL", "Nama file ekspor dan query lokal disanitasi sebelum diproses.")
+                    }
+                    item(key = "pr_backup") {
+                        SpotifySettingsInfoRow("Cadangan otomatis nonaktif", "AllowBackup dimatikan agar data lokal tidak ikut tersalin keluar perangkat.")
+                    }
+                    item(key = "pr_div") {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    item(key = "pr_screen_hdr") { SpotifySettingsSectionHeader("Tangkapan layar") }
+                    item(key = "pr_screen") {
+                        SpotifySettingsInfoRow("Screenshot diizinkan", "Layar aplikasi tidak diblokir FLAG_SECURE sehingga tangkapan layar berjalan normal.")
                     }
                 }
-            }
 
-            item(key = "set_storage") {
-                SettingsSectionCard("Penyimpanan & Cache Offline") {
-                    Text(
-                        text = "Terpakai: ${formatBytesHuman(totalCacheBytes)} dari ${formatBytesHuman(prefs.cacheQuotaBytes)}",
-                        color = colors.textSecondary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                        quotaOptions.forEach { (bytes, label) ->
-                            val selected = prefs.cacheQuotaBytes == bytes
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) colors.accentPrimary else colors.surface,
-                                modifier = Modifier.clickable { onSetCacheQuota(bytes) }
-                            ) {
-                                Text(
-                                    label,
-                                    color = if (selected) colors.onAccent else colors.textPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                    TextButton(onClick = onClearUnpinnedCache) {
-                        Icon(Icons.Rounded.DeleteSweep, null, tint = colors.errorPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Bersihkan Cache Non-Pinned", color = colors.errorPrimary)
-                    }
-                }
-            }
-
-            item(key = "set_privacy") {
-                SettingsSectionCard("Tampilan & Privasi") {
-                    SettingsSwitchRow(
-                        title = "Mode Gelap OLED",
-                        subtitle = "Tampilan gelap kontras tinggi ala Spotify",
-                        checked = prefs.darkTheme,
-                        onCheckedChange = onToggleDarkTheme
-                    )
-                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
-                    SettingsSwitchRow(
-                        title = "Proteksi Layar (FLAG_SECURE)",
-                        subtitle = "Blokir tangkapan layar aplikasi",
-                        checked = prefs.screenSecurityEnabled,
-                        onCheckedChange = onToggleScreenSecurity
-                    )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
+                ) {
+                    item(key = "ab_hdr") { SpotifySettingsSectionHeader("Aplikasi") }
+                    item(key = "ab_ver") { SpotifySettingsInfoRow("Versi", "1.0.0") }
+                    item(key = "ab_mode") { SpotifySettingsInfoRow("Penggunaan", "Aplikasi pemutar musik pribadi.") }
                 }
             }
         }
@@ -979,22 +1176,114 @@ fun FullSettingsOverlayScreen(
 }
 
 @Composable
-private fun SettingsSectionCard(title: String, content: @Composable () -> Unit) {
+private fun SettingsQuickTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    status: String,
+    active: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = LocalSpofyColors.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceMuted.copy(alpha = 0.65f)
+    val fgTint = if (active) colors.accentPrimary else colors.textPrimary
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (colors.background == Color(0xFF121212)) Color(0xFF282828) else colors.surfaceMuted)
+            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Icon(imageVector = icon, contentDescription = null, tint = fgTint, modifier = Modifier.size(22.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = if (active) colors.accentPrimary else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) colors.accentPrimary.copy(alpha = 0.90f) else colors.textSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SpotifySettingsCategoryRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = colors.accentPrimary,
-                modifier = Modifier.padding(bottom = 8.dp)
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, fontSize = 16.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            content()
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+    }
+}
+
+@Composable
+private fun SpotifySettingsSectionHeader(title: String) {
+    val colors = LocalSpofyColors.current
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
+        color = colors.textPrimary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun SpotifySettingsInfoRow(title: String, subtitle: String) {
+    val colors = LocalSpofyColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = colors.textPrimary
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
     }
 }
 
@@ -1003,16 +1292,17 @@ private fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalSpofyColors.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = colors.textPrimary, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
             Text(subtitle, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         }
         Switch(
@@ -1020,7 +1310,10 @@ private fun SettingsSwitchRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.Black,
-                checkedTrackColor = colors.accentPrimary
+                checkedTrackColor = colors.accentPrimary,
+                uncheckedThumbColor = colors.textSecondary,
+                uncheckedTrackColor = colors.surfaceMuted,
+                uncheckedBorderColor = colors.textSecondary.copy(alpha = 0.65f)
             )
         )
     }

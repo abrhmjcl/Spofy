@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -22,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -58,6 +62,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -75,7 +80,10 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SwapVert
@@ -103,25 +111,33 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
@@ -306,38 +322,36 @@ fun LibraryScreen(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
             val mixedCount = remember(playlists) { playlists.count { it.automixEnabled } }
             val chipLabels = listOf(
-                "Playlist" to (subTab == 0 && !onlyMixedFilter),
-                "Mixed ($mixedCount)" to (subTab == 0 && onlyMixedFilter),
-                "Offline (${offlineAssets.size})" to (subTab == 1),
-                "Lokal (${localTracks.size + mixExports.size})" to (subTab == 2)
+                "Playlist",
+                "Mixed ($mixedCount)",
+                "Offline (${offlineAssets.size})",
+                "Lokal (${localTracks.size + mixExports.size})"
             )
-            chipLabels.forEachIndexed { idx, (label, selected) ->
-                Surface(
-                    shape = CircleShape,
-                    color = if (selected) colors.accentPrimary else colors.surfaceMuted,
-                    modifier = Modifier.clickable {
-                        when (idx) {
-                            0 -> { subTab = 0; onlyMixedFilter = false }
-                            1 -> { subTab = 0; onlyMixedFilter = true }
-                            2 -> { subTab = 1; onlyMixedFilter = false }
-                            3 -> { subTab = 2; onlyMixedFilter = false }
-                        }
-                    }
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) colors.onAccent else colors.textPrimary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
+            val selectedChipIdx = when {
+                subTab == 0 && !onlyMixedFilter -> 0
+                subTab == 0 && onlyMixedFilter -> 1
+                subTab == 1 -> 2
+                else -> 3
             }
+            LiquidGlidingPillRow(
+                labels = chipLabels,
+                selectedIndex = selectedChipIdx,
+                reduceMotion = reduceMotion,
+                onSelect = { idx ->
+                    when (idx) {
+                        0 -> { subTab = 0; onlyMixedFilter = false }
+                        1 -> { subTab = 0; onlyMixedFilter = true }
+                        2 -> { subTab = 1; onlyMixedFilter = false }
+                        3 -> { subTab = 2; onlyMixedFilter = false }
+                    }
+                },
+                pillHeight = 36.dp,
+                horizontalSpacing = 8.dp
+            )
         }
 
         val currentSubTab = subTab
@@ -958,6 +972,12 @@ fun FavoritesDetailOverlay(
 
     var favSearchQuery by remember { mutableStateOf("") }
     var favSortMode by remember { mutableIntStateOf(0) } // 0=Terbaru, 1=Judul, 2=Artis
+    val listState = rememberLazyListState()
+    val showStickyHeader by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 300
+        }
+    }
 
     BackHandler(onBack = onClose)
 
@@ -984,6 +1004,7 @@ fun FavoritesDetailOverlay(
             .background(colors.background)
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomReserve)
         ) {
@@ -994,8 +1015,8 @@ fun FavoritesDetailOverlay(
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color(0xFF283A92),
-                                    0.42f to Color(0xFF1A2560),
+                                    0.0f to Color(0xFF24337D),
+                                    0.42f to Color(0xFF1B244A),
                                     0.82f to Color(0xFF121738),
                                     1.0f to colors.background
                                 )
@@ -1143,6 +1164,63 @@ fun FavoritesDetailOverlay(
                 }
             }
         }
+
+        // Spotify-parity scrolled sticky header + floating emerald Play FAB straddling its bottom edge
+        AnimatedVisibility(
+            visible = showStickyHeader,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF2C3C85))
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(start = 6.dp, end = 80.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = Color.White)
+                    }
+                    Text(
+                        text = "Lagu yang Disukai",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (filteredFavs.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp)
+                            .offset(y = 26.dp)
+                            .size(52.dp)
+                            .shadow(6.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1ED760))
+                            .tactileClickable(reduceMotion = reduceMotion) {
+                                onPlayTrack(filteredFavs.first(), filteredFavs)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar semua",
+                            tint = Color.Black,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1172,6 +1250,8 @@ fun PlaylistDetailOverlay(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onMovePlaylistTrack: (List<PlaylistTrackRow>, Int, Int) -> Unit,
+    onCommitPlaylistEdits: (playlistName: String, removedEntryIds: List<String>, orderedEntryIds: List<String>) -> Unit = { _, _, _ -> },
+    onEditingPlaylistChanged: (Boolean) -> Unit = {},
     onRemovePlaylistTrack: (entryId: String, trackTitle: String?, playlistName: String?) -> Unit,
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit,
     onAddTrackToPlaylist: (String, TrackEntity, ((Boolean, String) -> Unit)?) -> Unit,
@@ -1210,7 +1290,14 @@ fun PlaylistDetailOverlay(
         playlistSearchQuery = ""
         showPlaylistSearch = false
     }
-    BackHandler(enabled = !showRenameDialog && !showAddToPlaylistSheet && playlistPendingDelete == null && !showPlaylistSearch, onBack = onClose)
+    BackHandler(enabled = !showRenameDialog && !showAddToPlaylistSheet && playlistPendingDelete == null && !showPlaylistSearch && !isEditingPlaylist, onBack = onClose)
+
+    LaunchedEffect(isEditingPlaylist) {
+        onEditingPlaylistChanged(isEditingPlaylist)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onEditingPlaylistChanged(false) }
+    }
 
     val activePlaylist = playlists.firstOrNull { it.id == playlistId }
     val playlistName = activePlaylist?.name ?: "Playlist"
@@ -1249,7 +1336,7 @@ fun PlaylistDetailOverlay(
     val isDark = colors.background.luminance() < 0.5f
     val heroTopColor = when {
         isMixedMode -> Color(0xFF4A1016) // Rich dark crimson tint reminiscent of Spotify Mix hero
-        isDark -> Color(0xFF282C34)
+        isDark -> Color(0xFF3E3E3E)
         else -> Color(0xFFDFE4EC)
     }
     val onHeroPrimary = if (isMixedMode || isDark) Color.White else colors.textPrimary
@@ -1299,9 +1386,9 @@ fun PlaylistDetailOverlay(
                             modifier = Modifier
                                 .height(38.dp)
                                 .clip(CircleShape)
-                                .background(if (isEditingPlaylist) colors.accentPrimary else heroPillBg)
+                                .background(heroPillBg)
                                 .tactileClickable(reduceMotion = reduceMotion) {
-                                    isEditingPlaylist = !isEditingPlaylist
+                                    isEditingPlaylist = true
                                 }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
@@ -1311,15 +1398,15 @@ fun PlaylistDetailOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isEditingPlaylist) Icons.Rounded.Check else Icons.Rounded.Edit,
+                                    imageVector = Icons.Rounded.Edit,
                                     contentDescription = null,
-                                    tint = if (isEditingPlaylist) colors.onAccent else onHeroPrimary,
+                                    tint = onHeroPrimary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (isEditingPlaylist) "Selesai" else "Edit",
+                                    text = "Edit",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isEditingPlaylist) colors.onAccent else onHeroPrimary
+                                    color = onHeroPrimary
                                 )
                             }
                         }
@@ -1498,7 +1585,7 @@ fun PlaylistDetailOverlay(
                                         .size(52.dp)
                                         .clip(CircleShape)
                                         .background(colors.accentPrimary)
-                                        .clickable(enabled = tracksList.isNotEmpty()) {
+                                        .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty()) {
                                             onPlayTrack(tracksList.first(), tracksList, null, blendSec)
                                         },
                                     contentAlignment = Alignment.Center
@@ -1544,7 +1631,7 @@ fun PlaylistDetailOverlay(
                                         Modifier.background(colors.surfaceMuted)
                                     }
                                 )
-                                .clickable { onToggleMixMode(playlistId) }
+                                .tactileClickable(reduceMotion = reduceMotion) { onToggleMixMode(playlistId) }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1612,61 +1699,7 @@ fun PlaylistDetailOverlay(
                         placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         fadeOutSpec = tween(180)
                     )
-                    if (isEditingPlaylist) {
-                        Column(modifier = itemAnimModifier) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = row.track.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = row.track.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                val reorderAllowed = playlistSortMode == 0 && playlistSearchQuery.isBlank()
-                                IconButton(
-                                    onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx - 1) },
-                                    enabled = idx > 0 && reorderAllowed,
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.ArrowUpward, "Naik", tint = if (idx > 0 && reorderAllowed) colors.textSecondary else colors.textSecondary.copy(alpha = 0.35f))
-                                }
-                                IconButton(
-                                    onClick = { onMovePlaylistTrack(selectedPlaylistTracks, idx, idx + 1) },
-                                    enabled = idx < selectedPlaylistTracks.lastIndex && reorderAllowed,
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.ArrowDownward, "Turun", tint = if (idx < selectedPlaylistTracks.lastIndex && reorderAllowed) colors.textSecondary else colors.textSecondary.copy(alpha = 0.35f))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (PlaylistAddPolicy.canTriggerAction(lastRemoveTapMs, now)) {
-                                            lastRemoveTapMs = now
-                                            onRemovePlaylistTrack(row.entryId, row.track.title, playlistName)
-                                        }
-                                    },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Delete, "Hapus", tint = colors.errorPrimary)
-                                }
-                            }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        }
-                    } else if (isMixedMode) {
+                    if (isMixedMode) {
                         val (estBpmTenths, estKey) = remember(row.track.id, row.track.bpmTenths, row.track.camelotKey) {
                             DualDeckStudioEngine.estimateBpmAndCamelotKey(row.track)
                         }
@@ -1892,7 +1925,7 @@ fun PlaylistDetailOverlay(
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(colors.accentPrimary)
-                            .clickable(enabled = tracksList.isNotEmpty()) {
+                            .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty()) {
                                 onPlayTrack(tracksList.first(), tracksList, null, blendSec)
                             },
                         contentAlignment = Alignment.Center
@@ -1907,6 +1940,25 @@ fun PlaylistDetailOverlay(
                 }
             }
         }
+    }
+
+    // Spotify 1:1 full-screen Edit playlist overlay (media_1797742959600_f48da2e6.jpg)
+    AnimatedVisibility(
+        visible = isEditingPlaylist,
+        enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(tween(240)) { it / 5 } + fadeIn(tween(200)),
+        exit = if (reduceMotion) fadeOut(tween(1)) else slideOutVertically(tween(200)) { it / 5 } + fadeOut(tween(160)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        EditPlaylistOverlay(
+            initialRows = selectedPlaylistTracks,
+            reduceMotion = reduceMotion,
+            onPreviewTrack = { tr -> onPlayTrack(tr, selectedPlaylistTracks.map { it.track }, null, blendSec) },
+            onCancel = { isEditingPlaylist = false },
+            onSave = { removedIds, orderedIds ->
+                onCommitPlaylistEdits(playlistName, removedIds, orderedIds)
+                isEditingPlaylist = false
+            }
+        )
     }
 
     if (showRenameDialog) {
@@ -2302,6 +2354,342 @@ fun PlaylistDetailOverlay(
 }
 
 @Composable
+private fun EditPlaylistOverlay(
+    initialRows: List<PlaylistTrackRow>,
+    reduceMotion: Boolean,
+    onPreviewTrack: (TrackEntity) -> Unit,
+    onCancel: () -> Unit,
+    onSave: (removedEntryIds: List<String>, orderedEntryIds: List<String>) -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val density = LocalDensity.current
+    val draftRows = remember(initialRows) { initialRows.toMutableStateList() }
+    val initialOrder = remember(initialRows) { initialRows.map { it.entryId } }
+    val removedIds = remember(initialRows) { mutableStateListOf<String>() }
+    var isSelecting by remember { mutableStateOf(false) }
+    val selectedIds = remember { mutableStateListOf<String>() }
+
+    var draggedEntryId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
+
+    val hasChanges = remember(draftRows.size, removedIds.size, initialOrder) {
+        removedIds.isNotEmpty() || draftRows.map { it.entryId } != initialOrder
+    }
+
+    BackHandler(enabled = isSelecting) {
+        selectedIds.clear()
+        isSelecting = false
+    }
+    BackHandler(enabled = !isSelecting, onBack = onCancel)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+    ) {
+        // Spotify flat #1F1F1F top bar: back arrow, centered Edit playlist, right Simpan
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (colors.background.luminance() < 0.5f) Color(0xFF1F1F1F) else colors.surface)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .height(56.dp)
+                .padding(horizontal = 4.dp)
+        ) {
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Batal", tint = colors.textPrimary)
+            }
+            Text(
+                text = "Edit playlist",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            TextButton(
+                onClick = {
+                    if (hasChanges) {
+                        onSave(removedIds.toList(), draftRows.map { it.entryId })
+                    } else {
+                        onCancel()
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp)
+            ) {
+                Text(
+                    text = "Simpan",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = if (hasChanges) colors.accentPrimary else colors.textSecondary
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+        if (draftRows.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateCard(
+                    title = "Semua lagu dihapus",
+                    message = "Ketuk Simpan untuk menerapkan perubahan, atau kembali untuk membatalkan."
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                itemsIndexed(draftRows, key = { _, r -> r.entryId }) { idx, row ->
+                    val isDragging = draggedEntryId == row.entryId
+                    val isChecked = row.entryId in selectedIds
+                    val itemAnimModifier = if (reduceMotion || isDragging) Modifier else Modifier.animateItem(
+                        fadeInSpec = tween(160),
+                        placementSpec = spring(dampingRatio = 0.88f, stiffness = 500f),
+                        fadeOutSpec = tween(140)
+                    )
+                    Row(
+                        modifier = itemAnimModifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragOffsetPx
+                                    scaleX = 1.015f
+                                    scaleY = 1.015f
+                                }
+                            }
+                            .background(
+                                when {
+                                    isDragging -> if (colors.background.luminance() < 0.5f) Color(0xFF222428) else colors.surfaceMuted
+                                    isChecked -> colors.accentPrimary.copy(alpha = 0.10f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .let { mod ->
+                                if (isSelecting) {
+                                    mod.clickable {
+                                        if (isChecked) selectedIds.remove(row.entryId) else selectedIds.add(row.entryId)
+                                    }
+                                } else mod
+                            }
+                            .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isSelecting) {
+                            IconButton(
+                                onClick = {
+                                    if (isChecked) selectedIds.remove(row.entryId) else selectedIds.add(row.entryId)
+                                },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = if (isChecked) "Batal pilih" else "Pilih",
+                                    tint = if (isChecked) colors.accentPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    removedIds.add(row.entryId)
+                                    draftRows.remove(row)
+                                },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RemoveCircleOutline,
+                                    contentDescription = "Hapus ${row.track.title}",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.surfaceMuted)
+                                .clickable { onPreviewTrack(row.track) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SpofyArtworkImage(row.track.artworkUri, row.track.title, Modifier.fillMaxSize(), 48.dp, crossfade = false)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.28f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Pratinjau ${row.track.title}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = row.track.title,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = row.track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!isSelecting) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .pointerInput(row.entryId, draftRows.size) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                draggedEntryId = row.entryId
+                                                dragOffsetPx = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggedEntryId = null
+                                                dragOffsetPx = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggedEntryId = null
+                                                dragOffsetPx = 0f
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetPx += dragAmount
+                                                val currentIndex = draftRows.indexOfFirst { it.entryId == row.entryId }
+                                                if (currentIndex == -1) return@detectVerticalDragGestures
+                                                val threshold = rowHeightPx * 0.55f
+                                                if (dragOffsetPx > threshold && currentIndex < draftRows.lastIndex) {
+                                                    val moved = draftRows.removeAt(currentIndex)
+                                                    draftRows.add(currentIndex + 1, moved)
+                                                    dragOffsetPx -= rowHeightPx
+                                                } else if (dragOffsetPx < -threshold && currentIndex > 0) {
+                                                    val moved = draftRows.removeAt(currentIndex)
+                                                    draftRows.add(currentIndex - 1, moved)
+                                                    dragOffsetPx += rowHeightPx
+                                                }
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Reorder,
+                                    contentDescription = "Geser urutan ${row.track.title}",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Pilih / Hapus action bar matching Spotify Edit playlist (media_1797742959600_f48da2e6.jpg)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.background)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (isSelecting) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(if (colors.background.luminance() < 0.5f) Color(0xFF282828) else colors.surfaceMuted)
+                            .tactileClickable(reduceMotion = reduceMotion) {
+                                selectedIds.clear()
+                                isSelecting = false
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Batal", color = colors.textPrimary, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(if (selectedIds.isNotEmpty()) colors.errorPrimary else colors.surfaceMuted)
+                            .tactileClickable(reduceMotion = reduceMotion, enabled = selectedIds.isNotEmpty()) {
+                                val toRemove = selectedIds.toList()
+                                removedIds.addAll(toRemove)
+                                draftRows.removeAll { it.entryId in toRemove }
+                                selectedIds.clear()
+                                isSelecting = false
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (selectedIds.isEmpty()) "Hapus" else "Hapus (${selectedIds.size})",
+                            color = if (selectedIds.isNotEmpty()) colors.onErrorPrimary else colors.textSecondary,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(CircleShape)
+                        .background(if (colors.background.luminance() < 0.5f) Color(0xFF282828) else colors.surfaceMuted)
+                        .tactileClickable(reduceMotion = reduceMotion, enabled = draftRows.isNotEmpty()) {
+                            selectedIds.clear()
+                            isSelecting = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Pilih",
+                        color = if (draftRows.isNotEmpty()) colors.textPrimary else colors.textSecondary,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlaylistPillChip(
     icon: ImageVector,
     label: String,
@@ -2310,11 +2698,21 @@ private fun PlaylistPillChip(
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val bgColor by animateColorAsState(
+        targetValue = if (active) colors.accentPrimary.copy(alpha = 0.22f) else colors.surfaceMuted,
+        animationSpec = if (reduceMotion) tween(1) else tween(160),
+        label = "PlaylistChipBg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (active) colors.accentPrimary else colors.textPrimary,
+        animationSpec = if (reduceMotion) tween(1) else tween(140),
+        label = "PlaylistChipFg"
+    )
     Row(
         modifier = Modifier
             .height(36.dp)
             .clip(CircleShape)
-            .background(if (active) colors.accentPrimary.copy(alpha = 0.22f) else colors.surfaceMuted)
+            .background(bgColor)
             .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2323,13 +2721,13 @@ private fun PlaylistPillChip(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (active) colors.accentPrimary else colors.textPrimary,
+            tint = fgColor,
             modifier = Modifier.size(16.dp)
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (active) colors.accentPrimary else colors.textPrimary
+            color = fgColor
         )
     }
 }

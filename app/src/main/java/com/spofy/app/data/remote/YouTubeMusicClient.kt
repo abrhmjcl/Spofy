@@ -389,7 +389,13 @@ class YouTubeMusicClient(
             if (tabHandler != null) {
                 ChannelTabInfo.getInfo(ServiceList.YouTube, tabHandler).relatedItems
                     .filterIsInstance<StreamInfoItem>()
-                    .map { it.toTrackEntity() }
+                    .map { item ->
+                        item.toTrackEntity().let { t ->
+                            if (artistName.isNotBlank() && (t.artist.isBlank() || t.artist == "Unknown Artist")) {
+                                t.copy(artist = artistName)
+                            } else t
+                        }
+                    }
             } else {
                 emptyList()
             }
@@ -517,7 +523,15 @@ class YouTubeMusicClient(
             }
         }
 
-        val uniqueTracks = tracks.distinctBy { it.externalId }.take(20)
+        val fallbackArtistName = resolvedName.ifBlank { artistName }
+        val uniqueTracks = tracks
+            .distinctBy { it.externalId }
+            .map { t ->
+                if (fallbackArtistName.isNotBlank() && (t.artist.isBlank() || t.artist == "Unknown Artist")) {
+                    t.copy(artist = fallbackArtistName)
+                } else t
+            }
+            .take(20)
         val uniqueReleases = releases.distinctBy { it.id }.take(12)
         val uniqueFeatured = featured.distinctBy { it.id }.take(10)
         if (artworkUri.isNullOrBlank()) {

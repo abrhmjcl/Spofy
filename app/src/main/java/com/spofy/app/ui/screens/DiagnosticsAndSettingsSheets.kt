@@ -270,7 +270,6 @@ fun DiagnosticsAndEqSheetContent(
 fun SettingsSheetContent(
     prefs: UserPreferences,
     onDarkThemeToggle: (Boolean) -> Unit,
-    onScreenSecurityToggle: (Boolean) -> Unit = {},
     onCacheQuotaSelect: (Long) -> Unit,
     onResetBluetoothOffsets: () -> Unit,
     onClose: () -> Unit
@@ -314,25 +313,13 @@ fun SettingsSheetContent(
             Switch(checked = prefs.darkTheme, onCheckedChange = onDarkThemeToggle)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Proteksi Layar Anti-Screenshot", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                Text("Aktifkan FLAG_SECURE & cegah perekaman layar aplikasi", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-            Switch(checked = prefs.screenSecurityEnabled, onCheckedChange = onScreenSecurityToggle)
-        }
-
         Surface(
             color = colors.surfaceMuted,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "Keamanan Aktif: TLS HTTPS-Only · Filter Host SSRF · AllowBackup Off · Sandbox Penyimpanan",
+                text = "Keamanan Backend Aktif: TLS HTTPS-Only · Filter Host SSRF · Validasi Path & SQL · AllowBackup Off (screenshot layar diizinkan)",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.accentPrimary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)

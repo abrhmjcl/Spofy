@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -126,6 +127,7 @@ object SpofyBrandAccents {
 
 val LocalSpofyColors = staticCompositionLocalOf { LightSpofyPalette }
 val LocalReduceMotion = staticCompositionLocalOf { false }
+val LocalIsPlaybackPlaying = compositionLocalOf { false }
 
 val SpofyTypography = Typography(
     displayLarge = TextStyle(

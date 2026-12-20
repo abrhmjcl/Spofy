@@ -17,6 +17,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -98,6 +100,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.spofy.app.ui.lyrics.LrcParser
+import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.core.design.SpofyBrandAccents
@@ -224,20 +227,71 @@ fun SoftLiquidDroplet(
 }
 
 /**
- * Zero-overhead clickable modifiers replacing deprecated Modifier.composed (no per-row
- * InteractionSource or idle animation slot allocations during 120Hz scrolling).
+ * Smooth tactile spring press-scale modifier for pills, FABs, and action buttons.
+ * TrackRowItem uses plain clickable so 120Hz LazyColumn scrolling stays allocation-free.
  */
 fun Modifier.tactileClickable(
     reduceMotion: Boolean,
     enabled: Boolean = true,
     onClick: () -> Unit
-): Modifier = this.clickable(enabled = enabled, onClick = onClick)
+): Modifier = composed {
+    if (reduceMotion) {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    } else {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed && enabled) 0.96f else 1f,
+            animationSpec = spring(
+                dampingRatio = 0.82f,
+                stiffness = 850f
+            ),
+            label = "TactilePressScale"
+        )
+        Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick
+            )
+    }
+}
 
 fun Modifier.liquidIconMotion(
     reduceMotion: Boolean,
     pressedScale: Float = 0.88f,
     onClick: () -> Unit
-): Modifier = this.clickable(onClick = onClick)
+): Modifier = composed {
+    if (reduceMotion) {
+        Modifier.clickable(onClick = onClick)
+    } else {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed) pressedScale else 1f,
+            animationSpec = spring(
+                dampingRatio = 0.82f,
+                stiffness = 850f
+            ),
+            label = "LiquidIconScale"
+        )
+        Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick
+            )
+    }
+}
 
 fun Modifier.liquidTabSelectionMotion(
     selected: Boolean,
@@ -265,30 +319,28 @@ fun LiquidAnimatedPillButton(
     val fillFraction by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = if (reduceMotion) tween(1) else spring(
-            dampingRatio = 0.80f,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = 0.90f,
+            stiffness = 680f
         ),
         label = "LiquidPillSlideFill"
     )
     val textColor by animateColorAsState(
         targetValue = when {
             selected && useMutedSelectedStyle -> colors.onSuccess
-            selected -> colors.onAccentTint
+            selected -> colors.onAccent
             else -> colors.textPrimary
         },
-        animationSpec = if (reduceMotion) tween(1) else tween(180),
+        animationSpec = if (reduceMotion) tween(1) else tween(140),
         label = "LiquidPillLabelColor"
     )
-    val accentStart = colors.accentTint
-    val accentEnd = colors.accentPrimary
-    val mutedBg = colors.successContainer
+    val activeFillColor = if (useMutedSelectedStyle) colors.successContainer else colors.accentPrimary
 
     Box(
         modifier = modifier
             .height(38.dp)
             .clip(CircleShape)
-            .background(colors.surfaceMuted.copy(alpha = 0.72f))
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
+            .background(colors.surfaceMuted)
+            .clickable(onClick = onClick)
             .semantics { role = Role.Tab },
         contentAlignment = Alignment.Center
     ) {
@@ -298,19 +350,12 @@ fun LiquidAnimatedPillButton(
                 .graphicsLayer {
                     val safe = fillFraction.coerceIn(0f, 1f)
                     alpha = safe
-                    val s = if (reduceMotion) 1f else (0.86f + 0.14f * safe)
+                    val s = if (reduceMotion) 1f else (0.90f + 0.10f * safe)
                     scaleX = s
                     scaleY = s
                     transformOrigin = TransformOrigin.Center
                 }
-                .background(
-                    brush = if (useMutedSelectedStyle) {
-                        Brush.horizontalGradient(listOf(mutedBg, mutedBg))
-                    } else {
-                        Brush.horizontalGradient(listOf(accentStart, accentEnd))
-                    },
-                    shape = CircleShape
-                )
+                .background(color = activeFillColor, shape = CircleShape)
         )
         Text(
             text = label,
@@ -348,65 +393,47 @@ fun LiquidGlidingPillRow(
     val animW = remember { Animatable(0f) }
     var placedOnce by remember { mutableStateOf(false) }
 
-    LaunchedEffect(targetBounds, reduceMotion) {
+    LaunchedEffect(selectedIndex, targetBounds, reduceMotion) {
         val (tx, tw) = targetBounds ?: return@LaunchedEffect
         if (!placedOnce || reduceMotion) {
             animX.snapTo(tx)
             animW.snapTo(tw)
             placedOnce = true
         } else {
+            val glideSpec = spring<Float>(dampingRatio = 0.90f, stiffness = 680f)
             coroutineScope {
-                launch {
-                    animX.animateTo(
-                        targetValue = tx,
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
-                    )
-                }
-                launch {
-                    animW.animateTo(
-                        targetValue = tw,
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
-                    )
-                }
+                launch { animX.animateTo(targetValue = tx, animationSpec = glideSpec) }
+                launch { animW.animateTo(targetValue = tw, animationSpec = glideSpec) }
             }
         }
     }
 
-    val accentStart = colors.accentTint
-    val accentEnd = colors.accentPrimary
-    val mutedBg = colors.successContainer
-    val idlePillColor = colors.surfaceMuted.copy(alpha = 0.72f)
+    val activeFillColor = if (useMutedSelectedStyle) colors.successContainer else colors.accentPrimary
+    val idlePillColor = colors.surfaceMuted
 
     Box(
-        modifier = modifier.drawWithCache {
-            val fillBrush = if (useMutedSelectedStyle) {
-                SolidColor(mutedBg)
-            } else {
-                Brush.horizontalGradient(listOf(accentStart, accentEnd))
-            }
-            onDrawBehind {
-                val r = size.height / 2f
-                val corner = CornerRadius(r, r)
-                pillBounds.values.forEach { (px, pw) ->
-                    if (pw > 1f) {
-                        drawRoundRect(
-                            color = idlePillColor,
-                            topLeft = Offset(px, 0f),
-                            size = Size(pw, size.height),
-                            cornerRadius = corner
-                        )
-                    }
-                }
-                val w = animW.value
-                if (placedOnce && selectedIndex in labels.indices && w > 2f) {
-                    val x = animX.value
+        modifier = modifier.drawBehind {
+            val r = size.height / 2f
+            val corner = CornerRadius(r, r)
+            pillBounds.values.forEach { (px, pw) ->
+                if (pw > 1f) {
                     drawRoundRect(
-                        brush = fillBrush,
-                        topLeft = Offset(x, 0f),
-                        size = Size(w, size.height),
+                        color = idlePillColor,
+                        topLeft = Offset(px, 0f),
+                        size = Size(pw, size.height),
                         cornerRadius = corner
                     )
                 }
+            }
+            val w = animW.value
+            if (placedOnce && selectedIndex in labels.indices && w > 2f) {
+                val x = animX.value
+                drawRoundRect(
+                    color = activeFillColor,
+                    topLeft = Offset(x, 0f),
+                    size = Size(w, size.height),
+                    cornerRadius = corner
+                )
             }
         }
     ) {
@@ -416,10 +443,10 @@ fun LiquidGlidingPillRow(
                 val textColor by animateColorAsState(
                     targetValue = when {
                         isSelected && useMutedSelectedStyle -> colors.onSuccess
-                        isSelected -> colors.onAccentTint
+                        isSelected -> colors.onAccent
                         else -> colors.textPrimary
                     },
-                    animationSpec = if (reduceMotion) tween(1) else tween(140),
+                    animationSpec = if (reduceMotion) tween(1) else tween(130),
                     label = "GlidePillTextColor"
                 )
                 Box(
@@ -432,7 +459,10 @@ fun LiquidGlidingPillRow(
                             }
                         }
                         .clip(CircleShape)
-                        .tactileClickable(reduceMotion = reduceMotion) { onSelect(idx) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(idx) }
                         .semantics { role = Role.Tab },
                     contentAlignment = Alignment.Center
                 ) {
@@ -869,7 +899,7 @@ fun ProfileAvatarButton(
 @Composable
 fun MiniEqualizerBars(
     color: Color,
-    isAnimating: Boolean = true,
+    isAnimating: Boolean = LocalIsPlaybackPlaying.current,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -898,9 +928,9 @@ fun MiniEqualizerBars(
         val barW = 2.8.dp.toPx()
         val gap = (size.width - barW * 3f) / 2f
         val r = CornerRadius(barW / 2f, barW / 2f)
-        val f1 = (b1State?.value ?: 0.55f).coerceIn(0.2f, 1f)
-        val f2 = (b2State?.value ?: 0.90f).coerceIn(0.2f, 1f)
-        val f3 = (b3State?.value ?: 0.45f).coerceIn(0.2f, 1f)
+        val f1 = (b1State?.value ?: 0.38f).coerceIn(0.2f, 1f)
+        val f2 = (b2State?.value ?: 0.78f).coerceIn(0.2f, 1f)
+        val f3 = (b3State?.value ?: 0.50f).coerceIn(0.2f, 1f)
 
         val h1 = size.height * f1
         val h2 = size.height * f2
@@ -919,7 +949,9 @@ fun TrackRowItem(
     onPlay: () -> Unit,
     onMore: () -> Unit,
     rankLabel: String? = null,
-    onArtistClick: ((String) -> Unit)? = null
+    onArtistClick: ((String) -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
+    trailingActionAfterMore: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalSpofyColors.current
     val titleColor = if (isActive) colors.accentPrimary else colors.textPrimary
@@ -1011,6 +1043,10 @@ fun TrackRowItem(
                 }
             }
 
+            if (trailingAction != null) {
+                trailingAction()
+            }
+
             IconButton(
                 onClick = onMore,
                 modifier = Modifier.size(48.dp)
@@ -1020,6 +1056,10 @@ fun TrackRowItem(
                     contentDescription = "Track options for ${track.title}",
                     tint = colors.textSecondary
                 )
+            }
+
+            if (trailingActionAfterMore != null) {
+                trailingActionAfterMore()
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)

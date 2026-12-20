@@ -1481,10 +1481,6 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setCacheQuotaBytes(bytes) }
     }
 
-    fun setScreenSecurity(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setScreenSecurityEnabled(enabled) }
-    }
-
     // Local MediaStore & SAF scanning
     fun scanDeviceMediaStore() {
         if (_localScanRunning.value) return
@@ -1847,6 +1843,30 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun commitPlaylistEdits(
+        playlistName: String,
+        removedEntryIds: List<String>,
+        orderedEntryIds: List<String>
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                removedEntryIds.forEach { entryId -> dao.deletePlaylistTrack(entryId) }
+                if (orderedEntryIds.isNotEmpty()) {
+                    dao.reorderPlaylistAtomic(orderedEntryIds)
+                }
+            }.onSuccess {
+                val msg = if (removedEntryIds.isNotEmpty()) {
+                    "Perubahan pada \"$playlistName\" disimpan (${removedEntryIds.size} dihapus)."
+                } else {
+                    "Urutan lagu pada \"$playlistName\" disimpan."
+                }
+                showBanner(msg)
+            }.onFailure {
+                showBanner("Gagal menyimpan perubahan playlist.")
+            }
+        }
+    }
+
     fun removePlaylistEntry(
         entryId: String,
         trackTitle: String? = null,
@@ -2027,6 +2047,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("\"${track.title}\" ditambahkan ke Lagu yang Disukai")
         } else {
             showBanner("\"${track.title}\" dihapus dari Lagu yang Disukai")
+        }
+    }
+
+    fun toggleFavoriteRecentEntry(entry: RecentSearchEntry) {
+        if (entry.isArtist) return
+        val tid = entry.trackId ?: return
+        viewModelScope.launch {
+            val track = withContext(Dispatchers.IO) { dao.getTrackById(tid) }
+                ?: (homeState.value.tracks + searchState.value.onlineTracks + searchState.value.localResults + localTracks.value)
+                    .firstOrNull { it.id == tid }
+            if (track != null) {
+                toggleFavorite(track)
+            } else {
+                showBanner("Buka lagu ini dulu untuk menyimpan ke Lagu yang Disukai.")
+            }
         }
     }
 

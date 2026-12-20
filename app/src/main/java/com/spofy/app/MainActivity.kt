@@ -28,6 +28,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,10 +89,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +117,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -127,6 +133,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.core.design.SpofyBrandAccents
@@ -177,17 +184,10 @@ class MainActivity : ComponentActivity() {
         }
         enableHighRefreshRate()
         enableEdgeToEdge()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val spofyViewModel: SpofyViewModel = viewModel()
             val prefs by spofyViewModel.userPrefs.collectAsStateWithLifecycle()
-
-            LaunchedEffect(prefs.screenSecurityEnabled) {
-                if (prefs.screenSecurityEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
-            }
 
             SpofyTheme(darkTheme = prefs.darkTheme) {
                 SpofyAppShell(viewModel = spofyViewModel)
@@ -287,17 +287,22 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var showFullSettingsOverlay by rememberSaveable { mutableStateOf(false) }
     var lastOverlayIsPlaylist by remember { mutableStateOf(false) }
     var lastOverlayPlaylistId by remember { mutableStateOf<String?>(null) }
+    var isEditingPlaylistOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(showFavoritesView, selectedPlaylistId) {
         if (selectedPlaylistId != null) {
             lastOverlayIsPlaylist = true
             lastOverlayPlaylistId = selectedPlaylistId
-        } else if (showFavoritesView) {
-            lastOverlayIsPlaylist = false
+        } else {
+            isEditingPlaylistOverlay = false
+            if (showFavoritesView) {
+                lastOverlayIsPlaylist = false
+            }
         }
     }
     LaunchedEffect(selectedTabIndex) {
         if (selectedTab != SpofyTab.LIBRARY) {
             showFavoritesView = false
+            isEditingPlaylistOverlay = false
             libraryCreateTrigger = 0
             viewModel.selectPlaylist(null)
         }
@@ -328,7 +333,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         (queue + localTracks + mixExports + homeState.tracks).distinctBy { it.id }
     }
 
-    ModalNavigationDrawer(
+    CompositionLocalProvider(
+        LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING)
+    ) {
+        ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
@@ -391,10 +399,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             val isTabletRail = screenWidthDp >= 600.dp && screenWidthDp < 840.dp
             val isDesktopTwoPane = screenWidthDp >= 840.dp
             val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane
+            val navBarInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val density = LocalDensity.current
+            val fallbackBottomReserve = when {
+                isDesktopTwoPane -> 24.dp
+                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 108.dp else 24.dp)
+                else -> navBarInsetDp + (if (hasMiniPlayer) 190.dp else 108.dp)
+            }
+            var measuredBottomDockDp by remember { mutableStateOf(0.dp) }
             val bottomReserve = when {
                 isDesktopTwoPane -> 24.dp
-                isTabletRail -> if (hasMiniPlayer) 104.dp else 24.dp
-                else -> if (hasMiniPlayer) 178.dp else 100.dp
+                measuredBottomDockDp > 0.dp -> measuredBottomDockDp + 4.dp
+                else -> fallbackBottomReserve
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
@@ -475,12 +491,19 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             libraryInitialSubTab = 1
                                             selectedTabIndex = SpofyTab.LIBRARY.ordinal
                                         },
+                                        onOpenFavorites = {
+                                            libraryInitialSubTab = 0
+                                            selectedTabIndex = SpofyTab.LIBRARY.ordinal
+                                            viewModel.selectPlaylist(null)
+                                            showFavoritesView = true
+                                        },
                                         onOpenArtist = viewModel::openArtistByName
                                     )
 
                                     SpofyTab.SEARCH -> SearchScreen(
                                         state = searchState,
                                         recentSearches = recentSearches,
+                                        favoriteTrackIds = favoriteTrackIds,
                                         activeTrackId = activeTrack?.id,
                                         reduceMotion = reduceMotion,
                                         bottomReserve = bottomReserve,
@@ -505,6 +528,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             actionPlaylistContext = null
                                             actionTargetTrack = it
                                         },
+                                        onToggleFavoriteTrack = viewModel::toggleFavorite,
+                                        onToggleFavoriteRecent = viewModel::toggleFavoriteRecentEntry,
                                         hostDetailSheetExternally = true
                                     )
 
@@ -662,6 +687,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
                                 onMovePlaylistTrack = viewModel::movePlaylistEntry,
+                                onCommitPlaylistEdits = viewModel::commitPlaylistEdits,
+                                onEditingPlaylistChanged = { isEditingPlaylistOverlay = it },
                                 onRemovePlaylistTrack = { entryId, title, plName ->
                                     viewModel.removePlaylistEntry(entryId, title, plName)
                                 },
@@ -700,11 +727,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         }
                     }
 
-                    if (!isDesktopTwoPane) {
+                    if (!isDesktopTwoPane && !isEditingPlaylistOverlay) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
+                                .onSizeChanged { size ->
+                                    measuredBottomDockDp = with(density) { size.height.toDp() }
+                                }
                                 .background(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
@@ -884,7 +914,6 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             SettingsSheetContent(
                 prefs = prefs,
                 onDarkThemeToggle = viewModel::setDarkTheme,
-                onScreenSecurityToggle = viewModel::setScreenSecurity,
                 onCacheQuotaSelect = viewModel::setCacheQuota,
                 onResetBluetoothOffsets = viewModel::resetBluetoothOffsets,
                 onClose = { showSettingsSheet = false }
@@ -984,6 +1013,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             stats = listeningStats,
             topTracks = homeState.personalTop,
             topArtists = topArtists,
+            reduceMotion = reduceMotion,
             onBack = { showStatsOverlay = false },
             onSelectRangeDays = viewModel::setStatsRangeDays,
             onPlayTopTrack = { row ->
@@ -1015,13 +1045,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         FullSettingsOverlayScreen(
             prefs = prefs,
             totalCacheBytes = totalCache,
+            reduceMotion = reduceMotion,
             onBack = { showFullSettingsOverlay = false },
             onOpenProfile = { showFullSettingsOverlay = false; showProfileOverlay = true },
             onOpenEqualizer = { showFullSettingsOverlay = false; showDiagnosticsSheet = true },
             onToggleDarkTheme = viewModel::setDarkTheme,
             onToggleLoudnessNorm = viewModel::setLoudnessNorm,
             onToggleDspBypass = viewModel::setDspBypass,
-            onToggleScreenSecurity = viewModel::setScreenSecurity,
             onSetCacheQuota = viewModel::setCacheQuota,
             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
             onResetBtOffsets = viewModel::resetBluetoothOffsets,
@@ -1042,7 +1072,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 studioState = studioState,
                 availableTracks = availableStudioTracks,
                 reduceMotion = reduceMotion,
-                bottomReserve = 32.dp,
+                bottomReserve = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp,
                 mixRenderStatus = null,
                 mixRenderError = null,
                 onLoadDeck = viewModel::loadStudioDeck,
@@ -1098,6 +1128,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         SearchDetailModalSheet(
             state = displayState,
             activeTrackId = activeTrack?.id,
+            favoriteTrackIds = favoriteTrackIds,
             reduceMotion = reduceMotion,
             onCloseDetail = viewModel::closeSearchDetail,
             onPlayTrack = viewModel::playTrack,
@@ -1105,6 +1136,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 actionPlaylistContext = null
                 actionTargetTrack = it
             },
+            onToggleFavoriteTrack = viewModel::toggleFavorite,
             onOpenAlbum = viewModel::openAlbumDetail
         )
     }
@@ -1135,6 +1167,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 )
             }
         }
+    }
     }
 }
 
@@ -1215,6 +1248,28 @@ private fun SpofyDrawerContent(
             onToggleTheme
         )
         DrawerActionRow(Icons.Rounded.Settings, "Pengaturan dan Privasi", onOpenSettings)
+
+        Spacer(modifier = Modifier.weight(1f))
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.spofy_logo),
+                contentDescription = "Logo Spofy",
+                modifier = Modifier.size(26.dp)
+            )
+            Text(
+                text = "Spofy",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary
+            )
+        }
     }
 }
 
