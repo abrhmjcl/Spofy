@@ -6,6 +6,7 @@ import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -18,6 +19,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.spofy.app.MediaNavCommand
 import com.spofy.app.SpofyApplication
 import com.spofy.app.data.remote.StreamForbiddenException
 import com.spofy.app.data.remote.YouTubeChunkedDataSourceFactory
@@ -78,7 +80,7 @@ class SpofyMediaSessionService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val player = ExoPlayer.Builder(this, renderersFactory)
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -86,7 +88,45 @@ class SpofyMediaSessionService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        mediaSession = MediaSession.Builder(this, player).build()
+        // Expose Next/Previous controls in the Media3 notification & lockscreen because queue management lives in SpofyViewModel.
+        val navForwardingPlayer = object : ForwardingPlayer(exoPlayer) {
+            override fun getAvailableCommands(): Player.Commands =
+                super.getAvailableCommands().buildUpon()
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .build()
+
+            override fun isCommandAvailable(command: Int): Boolean = when (command) {
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
+                else -> super.isCommandAvailable(command)
+            }
+
+            override fun hasNextMediaItem(): Boolean = true
+            override fun hasPreviousMediaItem(): Boolean = true
+
+            override fun seekToNext() {
+                container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
+            }
+
+            override fun seekToNextMediaItem() {
+                container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
+            }
+
+            override fun seekToPrevious() {
+                container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
+            }
+
+            override fun seekToPreviousMediaItem() {
+                container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
+            }
+        }
+
+        mediaSession = MediaSession.Builder(this, navForwardingPlayer).build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {

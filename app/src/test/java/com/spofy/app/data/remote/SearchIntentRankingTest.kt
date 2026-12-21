@@ -1,0 +1,110 @@
+package com.spofy.app.data.remote
+
+import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.TrackEntity
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SearchIntentRankingTest {
+
+    private val client = YouTubeMusicClient(OkHttpClient())
+
+    private fun sampleTrack(id: String, title: String, artist: String) = TrackEntity(
+        id = "ytm:$id",
+        sourceType = SourceType.YT_MUSIC,
+        externalId = id,
+        title = title,
+        artist = artist,
+        album = "",
+        durationMs = 200_000L,
+        codec = "OPUS",
+        sampleRateHz = 48_000,
+        bitDepth = 16,
+        bitrateKbps = 160,
+        isLossless = false,
+        streamOrUri = "https://music.youtube.com/watch?v=$id",
+        artworkUri = null,
+        updatedAtMs = 0L
+    )
+
+    @Test
+    fun artistQueryPrioritizesMatchingArtistAndFiltersNoise() {
+        val bundle = SearchBundle(
+            tracks = listOf(
+                sampleTrack("1", "Random Cover", "Someone Else"),
+                sampleTrack("2", "Serana", "for Revenge"),
+                sampleTrack("3", "Untuk Siapa?", "for Revenge")
+            ),
+            artists = listOf(
+                ArtistSummary("u1", "Jack Kraton", "https://example.com/1", null, 500),
+                ArtistSummary("u2", "for Revenge", "https://example.com/2", null, 2_000_000)
+            )
+        )
+
+        val ranked = client.rankSearchBundle("for revenge", bundle, SearchFilterMode.SONGS)
+
+        assertTrue(client.isArtistIntentQuery("for revenge", ranked.artists, ranked.tracks))
+        assertEquals(listOf("for Revenge"), ranked.artists.map { it.name })
+        assertEquals("for Revenge", ranked.tracks.first().artist)
+    }
+
+    @Test
+    fun songTitleQueryPrioritizesMatchingTrackOverIncidentalArtist() {
+        val bundle = SearchBundle(
+            tracks = listOf(
+                sampleTrack("1", "Lunch", "Billie Eilish"),
+                sampleTrack("2", "BIRDS OF A FEATHER", "Billie Eilish")
+            ),
+            artists = listOf(
+                ArtistSummary("u1", "Billie Eilish", "https://example.com/1", null, 50_000_000),
+                ArtistSummary("u2", "Birds Club", "https://example.com/2", null, 1_000)
+            )
+        )
+
+        val ranked = client.rankSearchBundle("birds of a feather", bundle, SearchFilterMode.SONGS)
+
+        assertFalse(client.isArtistIntentQuery("birds of a feather", ranked.artists, ranked.tracks))
+        assertEquals("BIRDS OF A FEATHER", ranked.tracks.first().title)
+        assertTrue(ranked.artists.isEmpty())
+    }
+
+    @Test
+    fun filtersOutUserProfileChannelsAndAcceptsRealArtists() {
+        assertFalse(client.isLikelyArtistChannel("MUSIC_PAGE_TYPE_USER_CHANNEL", "UC123", "Profile • @vareshhh"))
+        assertFalse(client.isLikelyArtistChannel("", "UC123", "Profile • @Jorgy-12"))
+        assertFalse(client.isLikelyArtistChannel("", "UC123", "Profil • @kejujuuu"))
+        assertFalse(client.isLikelyArtistChannel("", "UC123", "1.2K subscribers"))
+        assertTrue(client.isLikelyArtistChannel("MUSIC_PAGE_TYPE_ARTIST", "UC123", "Artist • 1.2M monthly audience"))
+        assertTrue(client.isLikelyArtistChannel("", "UC123", "Artist • 200K subscribers"))
+        assertTrue(client.isLikelyArtistChannel("", "UC123", "Artis • 50 rb pendengar"))
+    }
+
+    @Test
+    fun extractsBrowseIdsFromAlbumAndPlaylistUrls() {
+        assertEquals(
+            "MPREb_abc123",
+            client.extractInnerTubeBrowseIdFromUrl("https://music.youtube.com/browse/MPREb_abc123")
+        )
+        assertEquals(
+            "VLRDCLAK5uy_test",
+            client.extractInnerTubeBrowseIdFromUrl("https://music.youtube.com/playlist?list=RDCLAK5uy_test")
+        )
+        assertEquals(
+            "VLPL999",
+            client.extractInnerTubeBrowseIdFromUrl("https://www.youtube.com/playlist?list=VLPL999")
+        )
+        assertEquals(null, client.extractInnerTubeBrowseIdFromUrl("https://music.youtube.com/watch?v=abc"))
+    }
+
+    @Test
+    fun myMemoryTranslationUrlPassesSecurityGuard() {
+        assertTrue(
+            com.spofy.app.core.security.SecurityGuard.isSafeRemoteHttpsUrl(
+                "https://api.mymemory.translated.net/get?q=hello+world&langpair=Autodetect%7Cid"
+            )
+        )
+    }
+}

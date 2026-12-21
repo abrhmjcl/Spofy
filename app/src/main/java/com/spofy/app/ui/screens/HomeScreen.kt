@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,7 +56,10 @@ import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.ui.HomeFilterMode
+import com.spofy.app.ui.HomeRecommendationItem
+import com.spofy.app.ui.HomeTasteRotation
 import com.spofy.app.ui.HomeUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
@@ -82,6 +87,7 @@ fun HomeScreen(
     playlistTracksMap: Map<String, List<PlaylistTrackRow>> = emptyMap(),
     recentHistory: List<RecentHistoryRow> = emptyList(),
     favoriteTracks: List<TrackEntity> = emptyList(),
+    favoriteTrackIds: Set<String> = emptySet(),
     offlineAssets: List<OfflineAssetRow> = emptyList(),
     localTracks: List<TrackEntity> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
@@ -93,6 +99,8 @@ fun HomeScreen(
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onPlayTopTrack: (PersonalTopRow) -> Unit = {},
     onOpenTrackActions: (TrackEntity) -> Unit,
+    onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
+    onOpenAlbum: (AlbumSummary) -> Unit = {},
     onOpenPlaylist: (String) -> Unit = {},
     onOpenRecents: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
@@ -119,7 +127,11 @@ fun HomeScreen(
             .distinctBy { it.artist.lowercase() }
             .take(12)
     }
-    val uniqueRecents = remember(recentHistory) { recentHistory.distinctBy { it.track.id }.take(10) }
+    val uniqueRecents = remember(recentHistory) {
+        recentHistory
+            .distinctBy { it.track.id }
+            .take(12)
+    }
     val savedTracks = remember(favoriteTracks, localTracks, offlineAssets, uniqueTracks) {
         val offlineIds = offlineAssets
             .filter { it.asset.status == com.spofy.app.data.db.OfflineStatus.CACHED_VERIFIED }
@@ -205,8 +217,8 @@ fun HomeScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 14.dp,
-                    end = 14.dp,
+                    start = 16.dp,
+                    end = 16.dp,
                     top = 6.dp,
                     bottom = bottomReserve
                 ),
@@ -350,6 +362,7 @@ fun HomeScreen(
                                     track = track,
                                     isActive = track.id == activeTrackId,
                                     reduceMotion = reduceMotion,
+                                    horizontalPadding = 0.dp,
                                     onPlay = { onPlayTrack(track, savedTracks) },
                                     onMore = { onOpenTrackActions(track) },
                                     onArtistClick = onOpenArtist
@@ -359,7 +372,7 @@ fun HomeScreen(
                     }
 
                     HomeFilterMode.SONGS_ONLY -> {
-                        if (showError && homeState.errorMessage != null) {
+                        if (showError) {
                             item(key = "home-error-region", contentType = "pills") {
                                 HomeRegionSelectorRow(
                                     regionCodes = regionCodes,
@@ -397,10 +410,10 @@ fun HomeScreen(
                         } else {
                             // 1. Spotify 2x4 Quick-Pick Grid (Liked Songs + user playlists + top tracks)
                             item(key = "home-quick-grid", contentType = "quick_grid") {
-                                val quickItems = remember(playlists, playlistTracksMap, uniqueTracks) {
+                                val quickItems = remember(playlists, playlistTracksMap, uniqueRecents, uniqueTracks) {
                                     buildList<QuickPickEntry> {
                                         add(QuickPickEntry.Liked)
-                                        playlists.take(3).forEach { pl ->
+                                        playlists.take(2).forEach { pl ->
                                             val plTracks = playlistTracksMap[pl.id].orEmpty()
                                             add(
                                                 QuickPickEntry.Playlist(
@@ -411,9 +424,20 @@ fun HomeScreen(
                                                 )
                                             )
                                         }
-                                        val needed = (8 - size).coerceAtLeast(0)
-                                        uniqueTracks.take(needed).forEach { tr ->
-                                            add(QuickPickEntry.Track(tr))
+                                        val addedTrackIds = mutableSetOf<String>()
+                                        // Prioritize tracks the user actually clicked/played most recently
+                                        for (row in uniqueRecents) {
+                                            if (size >= 8) break
+                                            if (addedTrackIds.add(row.track.id)) {
+                                                add(QuickPickEntry.Track(row.track))
+                                            }
+                                        }
+                                        // Backfill remaining slots from charts only when history has fewer items
+                                        for (tr in uniqueTracks) {
+                                            if (size >= 8) break
+                                            if (addedTrackIds.add(tr.id)) {
+                                                add(QuickPickEntry.Track(tr))
+                                            }
                                         }
                                     }
                                 }
@@ -456,6 +480,93 @@ fun HomeScreen(
                                             }
                                             if (pair.size == 1) {
                                                 Box(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 1.5. Spotify-parity "Sering kamu putar baru-baru ini" (3 compact vertical rows from real history)
+                            item(key = "home-frequent-recents") {
+                                val frequentTracks = remember(homeState.personalTop, uniqueRecents, favoriteTracks, localTracks, uniqueTracks) {
+                                    val byId = (uniqueTracks + favoriteTracks + localTracks).associateBy { it.id }
+                                    HomeTasteRotation.buildFrequentRecents(
+                                        personalTop = homeState.personalTop,
+                                        recentHistory = uniqueRecents,
+                                        tracksById = byId,
+                                        fallbackTracks = uniqueTracks,
+                                        limit = 3
+                                    )
+                                }
+                                if (frequentTracks.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Sering kamu putar baru-baru ini",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary
+                                        )
+                                        frequentTracks.forEach { tr ->
+                                            val isCurrent = tr.id == activeTrackId
+                                            val isLiked = tr.id in favoriteTrackIds
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onPlayTrack(tr, frequentTracks) }
+                                                    .padding(vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(50.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(colors.surfaceMuted),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 50.dp)
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = tr.title,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = tr.artist,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (isLiked) {
+                                                    IconButton(
+                                                        onClick = { onToggleFavoriteTrack(tr) },
+                                                        modifier = Modifier.size(40.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.CheckCircle,
+                                                            contentDescription = "Tersimpan di playlist atau disukai",
+                                                            tint = colors.accentPrimary,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { onOpenTrackActions(tr) },
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MoreVert,
+                                                        contentDescription = "Opsi lagu",
+                                                        tint = colors.textSecondary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -520,6 +631,114 @@ fun HomeScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2.5. Taste-based rotating "Direkomendasikan untuk hari ini"
+                            if (homeState.recommendedForToday.isNotEmpty()) {
+                                item(key = "home-daily-recs-hdr", contentType = "header") {
+                                    Text(
+                                        text = "Direkomendasikan untuk hari ini",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                item(key = "home-daily-recs-carousel", contentType = "carousel") {
+                                    val recTracks = remember(homeState.recommendedForToday) {
+                                        homeState.recommendedForToday.mapNotNull { it.track }
+                                    }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        items(
+                                            items = homeState.recommendedForToday,
+                                            key = { "hrec_today_${it.id}" },
+                                            contentType = { "rec_card" }
+                                        ) { item ->
+                                            HomeRecommendationSquareCard(
+                                                item = item,
+                                                isActive = activeTrackId != null && item.track?.id == activeTrackId,
+                                                onClick = {
+                                                    val alb = item.album
+                                                    val tr = item.track
+                                                    if (alb != null) {
+                                                        onOpenAlbum(alb)
+                                                    } else if (tr != null) {
+                                                        onPlayTrack(tr, recTracks)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2.6. Taste-based rotating "Lainnya seperti <Artis>"
+                            if (homeState.moreLikeArtistName.isNotBlank() && homeState.moreLikeItems.isNotEmpty()) {
+                                item(key = "home-more-like-hdr", contentType = "header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onOpenArtist(homeState.moreLikeArtistName) }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.surfaceMuted),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                            SpofyArtworkImage(
+                                                homeState.moreLikeArtistArtwork,
+                                                homeState.moreLikeArtistName,
+                                                Modifier.fillMaxSize(),
+                                                44.dp
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = "Lainnya seperti",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.textSecondary
+                                            )
+                                            Text(
+                                                text = homeState.moreLikeArtistName,
+                                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                item(key = "home-more-like-carousel", contentType = "carousel") {
+                                    val moreTracks = remember(homeState.moreLikeItems) {
+                                        homeState.moreLikeItems.mapNotNull { it.track }
+                                    }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        items(
+                                            items = homeState.moreLikeItems,
+                                            key = { "hrec_ml_${it.id}" },
+                                            contentType = { "rec_card" }
+                                        ) { item ->
+                                            HomeRecommendationSquareCard(
+                                                item = item,
+                                                isActive = activeTrackId != null && item.track?.id == activeTrackId,
+                                                onClick = {
+                                                    val alb = item.album
+                                                    val tr = item.track
+                                                    if (alb != null) {
+                                                        onOpenAlbum(alb)
+                                                    } else if (tr != null) {
+                                                        onPlayTrack(tr, moreTracks)
+                                                    }
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -717,6 +936,7 @@ fun HomeScreen(
                                     isActive = track.id == activeTrackId,
                                     reduceMotion = reduceMotion,
                                     rankLabel = "%02d".format(idx + 1),
+                                    horizontalPadding = 0.dp,
                                     onPlay = { onPlayTrack(track, emptyList()) },
                                     onMore = { onOpenTrackActions(track) },
                                     onArtistClick = onOpenArtist
@@ -787,12 +1007,12 @@ private fun QuickShortcutCard(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(horizontal = 9.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 9.dp, end = if (isActive) 8.dp else 9.dp)
             ) {
-                if (isActive) {
-                    MiniEqualizerBars(color = colors.accentPrimary)
-                } else if (isMixed) {
+                if (isMixed && !isActive) {
                     Box(
                         modifier = Modifier
                             .size(6.dp)
@@ -805,10 +1025,60 @@ private fun QuickShortcutCard(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = if (isActive) colors.accentPrimary else colors.textPrimary,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (isActive) {
+                    MiniEqualizerBars(color = colors.accentPrimary)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeRecommendationSquareCard(
+    item: HomeRecommendationItem,
+    isActive: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Column(
+        modifier = Modifier
+            .width(152.dp)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(152.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surfaceMuted),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
+            SpofyArtworkImage(item.artworkUri, item.title, Modifier.fillMaxSize(), 152.dp)
+        }
+        Text(
+            text = item.typeLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1
+        )
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+            color = if (isActive) colors.accentPrimary else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = item.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

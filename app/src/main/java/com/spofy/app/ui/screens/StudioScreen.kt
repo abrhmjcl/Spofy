@@ -41,7 +41,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +54,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -120,6 +123,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -154,7 +158,9 @@ import com.spofy.app.audio.studio.VolumeTransitionStyle
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.components.EmptyStateCard
+import com.spofy.app.ui.components.LiquidGlidingPillRow
 import com.spofy.app.ui.components.SpofyArtworkImage
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.spofy.app.ui.components.SpofyConfirmDialog
 import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
@@ -292,7 +298,7 @@ fun StudioScreen(
     if (showDiscardDialog) {
         Dialog(onDismissRequest = { showDiscardDialog = false }) {
             Surface(
-                color = Color.White,
+                color = colors.surface,
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -305,21 +311,21 @@ fun StudioScreen(
                 ) {
                     Text(
                         text = "Buang perubahan?",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF121212)
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
                     )
                     Text(
                         text = "Jika kamu kembali sekarang, perubahanmu akan hilang.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF525252)
+                        color = colors.textSecondary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Button(
                         onClick = { showDiscardDialog = false },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF1ED760),
-                            contentColor = Color.Black
+                            containerColor = colors.accentPrimary,
+                            contentColor = colors.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -340,7 +346,7 @@ fun StudioScreen(
                         Text(
                             text = "Buang",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF121212)
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -348,28 +354,7 @@ fun StudioScreen(
         }
     }
 
-    val pagerState = rememberPagerState(
-        initialPage = focusedParamTab?.ordinal ?: 0,
-        pageCount = { TransitionParamTab.entries.size }
-    )
-
-    LaunchedEffect(focusedParamTab) {
-        val target = focusedParamTab ?: return@LaunchedEffect
-        if (pagerState.currentPage != target.ordinal) {
-            if (reduceMotion) pagerState.scrollToPage(target.ordinal)
-            else pagerState.animateScrollToPage(target.ordinal)
-        }
-    }
-
-    LaunchedEffect(pagerState.currentPage, focusedParamTab != null) {
-        if (focusedParamTab != null) {
-            val active = TransitionParamTab.entries.getOrNull(pagerState.currentPage)
-            if (active != null && active != focusedParamTab) {
-                focusedParamTab = active
-            }
-        }
-    }
-
+    // Inline expandable accordion replaces the bottom floating sheet so Deck A/B stays visible.
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -649,13 +634,12 @@ fun StudioScreen(
                 }
             }
 
-            if (focusedParamTab == null) {
-                item(key = "presets-label") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+            item(key = "presets-label") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
@@ -677,6 +661,10 @@ fun StudioScreen(
                     val animW = remember { Animatable(0f) }
                     var placedOnce by remember { mutableStateOf(false) }
 
+                    val presetScrollState = rememberScrollState()
+                    val presetLabels = remember { presets.map { it.label } }
+                    val densityPreset = androidx.compose.ui.platform.LocalDensity.current
+
                     LaunchedEffect(targetBounds, reduceMotion) {
                         val (tx, tw) = targetBounds ?: return@LaunchedEffect
                         if (!placedOnce || reduceMotion) {
@@ -688,15 +676,29 @@ fun StudioScreen(
                                 launch {
                                     animX.animateTo(
                                         tx,
-                                        spring(dampingRatio = 0.90f, stiffness = 680f)
+                                        spring(dampingRatio = 0.85f, stiffness = 560f)
                                     )
                                 }
                                 launch {
                                     animW.animateTo(
                                         tw,
-                                        spring(dampingRatio = 0.90f, stiffness = 680f)
+                                        spring(dampingRatio = 0.85f, stiffness = 560f)
                                     )
                                 }
+                            }
+                        }
+                        val padPx = with(densityPreset) { 24.dp.toPx() }
+                        val maxScroll = presetScrollState.maxValue
+                        if (maxScroll > 0) {
+                            val vpEnd = presetScrollState.value + presetScrollState.viewportSize
+                            val dest = when {
+                                tx < presetScrollState.value + padPx * 0.5f -> (tx - padPx).coerceAtLeast(0f).toInt()
+                                tx + tw > vpEnd - padPx * 0.5f -> (tx + tw + padPx - presetScrollState.viewportSize).toInt().coerceIn(0, maxScroll)
+                                else -> null
+                            }
+                            if (dest != null) {
+                                if (reduceMotion) presetScrollState.scrollTo(dest)
+                                else presetScrollState.animateScrollTo(dest, tween(220))
                             }
                         }
                     }
@@ -704,11 +706,11 @@ fun StudioScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
+                            .horizontalScroll(presetScrollState)
                             .padding(horizontal = 2.dp)
                             .drawBehind {
                                 val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
-                                val idleColor = Color(0xFF212226)
+                                val idleColor = colors.surfaceMuted
                                 presetBounds.values.forEach { (px, pw) ->
                                     if (pw > 1f) {
                                         drawRoundRect(
@@ -722,7 +724,7 @@ fun StudioScreen(
                                 val w = animW.value
                                 if (placedOnce && w > 2f) {
                                     drawRoundRect(
-                                        color = Color.White,
+                                        color = colors.textPrimary,
                                         topLeft = Offset(animX.value, 0f),
                                         size = Size(w, size.height),
                                         cornerRadius = corner
@@ -734,7 +736,7 @@ fun StudioScreen(
                             presets.forEachIndexed { idx, preset ->
                                 val isSelected = idx == selectedPresetIdx
                                 val cardTextColor by animateColorAsState(
-                                    targetValue = if (isSelected) Color.Black else Color.White,
+                                    targetValue = if (isSelected) colors.background else colors.textPrimary,
                                     animationSpec = if (reduceMotion) tween(1) else tween(140),
                                     label = "presetCardFg"
                                 )
@@ -777,75 +779,52 @@ fun StudioScreen(
                     }
                 }
 
-                // Stacked 6 Color-Coded Rows (Volume, Bass, EQ, Filter, Effects, Looping) + Beatmatching
+                // Stacked 6 Color-Coded Rows with inline expandable option accordions (keeps Deck A/B unobstructed)
                 item(key = "param-rows-stack") {
                     val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
+                    val eqOverridesBass = !isNoTransition &&
+                        studioState.bassStyle != BassSwapStyle.NONE &&
+                        studioState.eqStyle != EqTransitionStyle.NONE &&
+                        studioState.eqStyle != EqTransitionStyle.THREE_BAND_FADE &&
+                        studioState.eqStyle != EqTransitionStyle.VOCAL_MID_DUCK
+                    val loopRepeats = TransitionCurveMath.loopRepeatCount(
+                        studioState.loopingStyle,
+                        studioState.transitionBars
+                    )
+                    val loopOverviewLabel = when {
+                        isNoTransition -> "None"
+                        studioState.loopingStyle != LoopingTransitionStyle.NONE && loopRepeats > 0 ->
+                            "${studioState.loopingStyle.label} · ×$loopRepeats"
+                        else -> studioState.loopingStyle.label
+                    }
+
+                    val paramEntries = listOf(
+                        Triple(TransitionParamTab.VOLUME, if (isNoTransition) "None" else studioState.volumeStyle.label, VolumeBlue),
+                        Triple(TransitionParamTab.BASS, if (isNoTransition) "None" else studioState.bassStyle.label, BassCoral),
+                        Triple(TransitionParamTab.EQ, if (isNoTransition) "None" else studioState.eqStyle.label, EqAmber),
+                        Triple(TransitionParamTab.FILTER, if (isNoTransition) "None" else studioState.filterStyle.label, FilterViolet),
+                        Triple(TransitionParamTab.EFFECTS, if (isNoTransition) "None" else studioState.effectStyle.label, EffectWhite),
+                        Triple(TransitionParamTab.LOOPING, loopOverviewLabel, LoopGold)
+                    )
+
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TransitionParameterRow(
-                            title = "Volume",
-                            valueLabel = if (isNoTransition) "None" else studioState.volumeStyle.label,
-                            barColor = VolumeBlue,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            onClick = { focusedParamTab = TransitionParamTab.VOLUME }
-                        )
-                        TransitionParameterRow(
-                            title = "Bass",
-                            valueLabel = if (isNoTransition) "None" else studioState.bassStyle.label,
-                            barColor = BassCoral,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            onClick = { focusedParamTab = TransitionParamTab.BASS }
-                        )
-                        val eqOverridesBass = !isNoTransition &&
-                            studioState.bassStyle != BassSwapStyle.NONE &&
-                            studioState.eqStyle != EqTransitionStyle.NONE &&
-                            studioState.eqStyle != EqTransitionStyle.THREE_BAND_FADE &&
-                            studioState.eqStyle != EqTransitionStyle.VOCAL_MID_DUCK
-                        TransitionParameterRow(
-                            title = "EQ",
-                            valueLabel = if (isNoTransition) "None" else studioState.eqStyle.label,
-                            barColor = EqAmber,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            badgeText = if (eqOverridesBass) "Override Bass" else null,
-                            badgeColor = BassCoral,
-                            onClick = { focusedParamTab = TransitionParamTab.EQ }
-                        )
-                        TransitionParameterRow(
-                            title = "Filter",
-                            valueLabel = if (isNoTransition) "None" else studioState.filterStyle.label,
-                            barColor = FilterViolet,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            onClick = { focusedParamTab = TransitionParamTab.FILTER }
-                        )
-                        TransitionParameterRow(
-                            title = "Effects",
-                            valueLabel = if (isNoTransition) "None" else studioState.effectStyle.label,
-                            barColor = EffectWhite,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            onClick = { focusedParamTab = TransitionParamTab.EFFECTS }
-                        )
-                        val loopRepeats = TransitionCurveMath.loopRepeatCount(
-                            studioState.loopingStyle,
-                            studioState.transitionBars
-                        )
-                        val loopOverviewLabel = when {
-                            isNoTransition -> "None"
-                            studioState.loopingStyle != LoopingTransitionStyle.NONE && loopRepeats > 0 ->
-                                "${studioState.loopingStyle.label} · ×$loopRepeats"
-                            else -> studioState.loopingStyle.label
+                        paramEntries.forEach { (tab, valueLabel, barColor) ->
+                            val isSelectedTab = focusedParamTab == tab
+                            val badge = if (tab == TransitionParamTab.EQ && eqOverridesBass) "Override Bass" else null
+                            TransitionParameterRow(
+                                title = tab.title,
+                                valueLabel = valueLabel,
+                                barColor = barColor,
+                                reduceMotion = reduceMotion,
+                                dimmed = isNoTransition,
+                                expanded = isSelectedTab,
+                                badgeText = badge,
+                                badgeColor = BassCoral,
+                                onClick = {
+                                    focusedParamTab = tab
+                                }
+                            )
                         }
-                        TransitionParameterRow(
-                            title = "Looping",
-                            valueLabel = loopOverviewLabel,
-                            barColor = LoopGold,
-                            reduceMotion = reduceMotion,
-                            dimmed = isNoTransition,
-                            onClick = { focusedParamTab = TransitionParamTab.LOOPING }
-                        )
 
                         Row(
                             modifier = Modifier
@@ -924,38 +903,66 @@ fun StudioScreen(
             }
         }
 
-        // Swipeable 6-Page Parameter Card Carousel overlapping lower portion
-        AnimatedVisibility(
-            visible = focusedParamTab != null,
-            enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(
-                initialOffsetY = { it / 2 },
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-            ) + fadeIn(tween(180)),
-            exit = if (reduceMotion) fadeOut(tween(1)) else slideOutVertically(
-                targetOffsetY = { it / 2 },
-                animationSpec = tween(180)
-            ) + fadeOut(tween(160)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(bottom = bottomReserve + 8.dp)
+    // Elevated opaque modal bottom sheet for transition options (clean scrim, zero bleed-through over Deck A/B)
+    val activeModalTab = focusedParamTab
+    if (activeModalTab != null) {
+        val paramSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val modalPagerState = rememberPagerState(
+            initialPage = activeModalTab.ordinal,
+            pageCount = { TransitionParamTab.entries.size }
+        )
+        LaunchedEffect(modalPagerState.currentPage) {
+            val active = TransitionParamTab.entries.getOrNull(modalPagerState.currentPage)
+            if (active != null && active != focusedParamTab) {
+                focusedParamTab = active
+            }
+        }
+        val isDarkSheet = colors.background.luminance() < 0.5f
+        val sheetBg = if (isDarkSheet) Color(0xFF18191C) else colors.surface
+
+        ModalBottomSheet(
+            onDismissRequest = { focusedParamTab = null },
+            sheetState = paramSheetState,
+            containerColor = sheetBg,
+            scrimColor = Color.Black.copy(alpha = 0.68f),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colors.textSecondary.copy(alpha = 0.45f))
+                    )
+                }
+            }
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 HorizontalPager(
-                    state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 24.dp),
+                    state = modalPagerState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     pageSpacing = 12.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) { pageIdx ->
                     val tab = TransitionParamTab.entries[pageIdx]
-                    ParameterOptionCarouselCard(
+                    InlineParameterOptionPanel(
                         tab = tab,
                         studioState = studioState,
                         reduceMotion = reduceMotion,
+                        inModalSheet = true,
                         onSelectVolume = onSelectVolumeStyle,
                         onSelectBass = onSelectBassStyle,
                         onSelectEq = onSelectEqStyle,
@@ -978,26 +985,26 @@ fun StudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.background.copy(alpha = 0.85f))
+                        .background(if (isDarkSheet) Color(0xFF26272B) else colors.surfaceMuted)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     TransitionParamTab.entries.forEachIndexed { idx, tab ->
-                        val active = pagerState.currentPage == idx
+                        val active = modalPagerState.currentPage == idx
                         val dotSize by animateDpAsState(
                             targetValue = if (active) 9.dp else 6.dp,
                             animationSpec = spring(dampingRatio = 0.72f),
-                            label = "pagerDot"
+                            label = "modalPagerDot"
                         )
                         Box(
                             modifier = Modifier
                                 .size(dotSize)
                                 .clip(CircleShape)
                                 .background(
-                                    if (active) Color.White else colors.textSecondary.copy(alpha = 0.45f)
+                                    if (active) colors.textPrimary else colors.textSecondary.copy(alpha = 0.40f)
                                 )
                                 .clickable {
                                     focusedParamTab = tab
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                    scope.launch { modalPagerState.animateScrollToPage(idx) }
                                 }
                         )
                     }
@@ -3191,19 +3198,26 @@ private fun TransitionParameterRow(
     barColor: Color,
     reduceMotion: Boolean,
     dimmed: Boolean = false,
+    expanded: Boolean = false,
     badgeText: String? = null,
     badgeColor: Color = BassCoral,
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduceMotion) tween(1) else tween(180),
+        label = "ParamChevronRot"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
             .alpha(if (dimmed) 0.45f else 1f)
             .clip(RoundedCornerShape(10.dp))
+            .background(if (expanded) colors.surfaceMuted.copy(alpha = 0.55f) else Color.Transparent)
             .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -3220,7 +3234,7 @@ private fun TransitionParameterRow(
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = if (expanded) FontWeight.Bold else FontWeight.Medium),
                 color = colors.textPrimary
             )
             if (!badgeText.isNullOrBlank()) {
@@ -3248,26 +3262,29 @@ private fun TransitionParameterRow(
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
+                color = if (expanded) Color(0xFF1ED760) else colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = if (!badgeText.isNullOrBlank()) 164.dp else 200.dp)
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Ubah $title",
-                tint = colors.textSecondary,
-                modifier = Modifier.size(18.dp)
+                contentDescription = if (expanded) "Tutup $title" else "Ubah $title",
+                tint = if (expanded) colors.textPrimary else colors.textSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = chevronRot }
             )
         }
     }
 }
 
 @Composable
-private fun ParameterOptionCarouselCard(
+private fun InlineParameterOptionPanel(
     tab: TransitionParamTab,
     studioState: StudioUiState,
     reduceMotion: Boolean,
+    inModalSheet: Boolean = false,
     onSelectVolume: (VolumeTransitionStyle) -> Unit,
     onSelectBass: (BassSwapStyle) -> Unit,
     onSelectEq: (EqTransitionStyle) -> Unit,
@@ -3283,7 +3300,7 @@ private fun ParameterOptionCarouselCard(
     onClose: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
-    var showCustomise by remember { mutableStateOf(false) }
+    var showCustomise by remember(tab) { mutableStateOf(false) }
 
     val accentColor = when (tab) {
         TransitionParamTab.VOLUME -> VolumeBlue
@@ -3294,41 +3311,32 @@ private fun ParameterOptionCarouselCard(
         TransitionParamTab.LOOPING -> LoopGold
     }
 
-    val cardHeight = if (showCustomise && tab == TransitionParamTab.VOLUME) 326.dp else 296.dp
+    val isDarkCard = colors.background.luminance() < 0.5f
+    val panelBg = if (inModalSheet) {
+        if (isDarkCard) Color(0xFF202125) else colors.surfaceMuted.copy(alpha = 0.65f)
+    } else {
+        if (isDarkCard) Color(0xFF1A1B1E) else colors.surface
+    }
 
-    Box(
+    Surface(
+        color = panelBg,
+        shape = RoundedCornerShape(if (inModalSheet) 18.dp else 14.dp),
+        border = BorderStroke(0.6.dp, colors.divider),
         modifier = Modifier
             .fillMaxWidth()
-            .height(cardHeight)
-            .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(18.dp))
+            .then(if (inModalSheet) Modifier.heightIn(min = 260.dp, max = 390.dp) else Modifier.padding(top = 4.dp, bottom = 8.dp))
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Top handle bar (tap to collapse back to Presets/Overview)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onClose)
-                    .padding(bottom = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(colors.textSecondary.copy(alpha = 0.45f))
-                )
-            }
-
-            // Card Header: | Title (• Beta) ........ Customise
+            // Compact panel header: Accent bar + Beta / Customise toggle / Collapse
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -3338,30 +3346,30 @@ private fun ParameterOptionCarouselCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
-                            .height(20.dp)
+                            .width(3.5.dp)
+                            .height(18.dp)
                             .clip(CircleShape)
                             .background(accentColor)
                     )
                     Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary
+                        text = if (inModalSheet) tab.title else if (showCustomise) "Kustomisasi ${tab.title}" else "Pilih gaya ${tab.title}",
+                        style = if (inModalSheet) {
+                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        } else {
+                            MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        },
+                        color = if (inModalSheet) colors.textPrimary else colors.textSecondary
                     )
                     if (tab.isBeta) {
-                        Text(
-                            text = "•",
-                            color = colors.textSecondary
-                        )
                         Surface(
                             color = Color(0xFF3E3F42),
-                            shape = RoundedCornerShape(5.dp)
+                            shape = RoundedCornerShape(4.dp)
                         ) {
                             Text(
                                 text = "Beta",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -3369,27 +3377,28 @@ private fun ParameterOptionCarouselCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (tab.hasCustomise) {
                         Text(
                             text = if (showCustomise) "Presets" else "Customise",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color(0xFF1ED760),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .tactileClickable(reduceMotion = reduceMotion) { showCustomise = !showCustomise }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    IconButton(
+                    TextButton(
                         onClick = onClose,
-                        modifier = Modifier.size(36.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Tutup parameter",
-                            tint = colors.textPrimary
+                        Text(
+                            text = "Selesai",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary
                         )
                     }
                 }
@@ -3406,7 +3415,7 @@ private fun ParameterOptionCarouselCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 8.dp)
+                                .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(BassCoral.copy(alpha = 0.14f))
                                 .border(0.6.dp, BassCoral.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
@@ -3441,7 +3450,7 @@ private fun ParameterOptionCarouselCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 8.dp)
+                                .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(WarningAmber.copy(alpha = 0.14f))
                                 .border(0.6.dp, WarningAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
@@ -3458,7 +3467,7 @@ private fun ParameterOptionCarouselCard(
                             Text(
                                 text = warning,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFFDE68A),
+                                color = if (isDarkCard) Color(0xFFFDE68A) else Color(0xFF92400E),
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -3477,38 +3486,28 @@ private fun ParameterOptionCarouselCard(
                             text = "FX tail berlanjut $tailBars bar melewati ujung Deck A (garis putus-putus).",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                         )
                     }
                 }
                 TransitionParamTab.LOOPING -> {
-                    Row(
+                    val loopEntries = LoopTarget.entries
+                    val loopLabels = remember { loopEntries.map { it.label } }
+                    val selectedLoopIdx = loopEntries.indexOf(studioState.loopTarget).coerceAtLeast(0)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(top = 6.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        LoopTarget.entries.forEach { target ->
-                            val selected = studioState.loopTarget == target
-                            Surface(
-                                color = if (selected) LoopGold else colors.surfaceMuted,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .tactileClickable(reduceMotion = reduceMotion) { onSelectLoopTarget(target) }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = target.label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (selected) Color.Black else colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
+                        LiquidGlidingPillRow(
+                            labels = loopLabels,
+                            selectedIndex = selectedLoopIdx,
+                            reduceMotion = reduceMotion,
+                            pillHeight = 34.dp,
+                            horizontalSpacing = 8.dp,
+                            onSelect = { idx -> onSelectLoopTarget(loopEntries[idx]) }
+                        )
                     }
                 }
                 TransitionParamTab.VOLUME, TransitionParamTab.EQ -> Unit
@@ -3522,7 +3521,7 @@ private fun ParameterOptionCarouselCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     when (tab) {
@@ -3630,16 +3629,15 @@ private fun ParameterOptionCarouselCard(
                 }
             }
 
-            // Scrollable Option Items List across all 6 transition modules
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 4.dp)
+            // Option list (scrollable when hosted inside elevated modal sheet)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (inModalSheet) Modifier.verticalScroll(rememberScrollState()) else Modifier)
             ) {
                 when (tab) {
                     TransitionParamTab.VOLUME -> {
-                        val opts = VolumeTransitionStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        VolumeTransitionStyle.entries.forEach { item ->
                             ParameterCheckRow(
                                 label = item.label,
                                 selected = studioState.volumeStyle == item,
@@ -3649,9 +3647,7 @@ private fun ParameterOptionCarouselCard(
                         }
                     }
                     TransitionParamTab.BASS -> {
-                        val opts = BassSwapStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        BassSwapStyle.entries.forEach { item ->
                             ParameterCheckRow(
                                 label = item.label,
                                 selected = studioState.bassStyle == item,
@@ -3661,9 +3657,7 @@ private fun ParameterOptionCarouselCard(
                         }
                     }
                     TransitionParamTab.EQ -> {
-                        val opts = EqTransitionStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        EqTransitionStyle.entries.forEach { item ->
                             ParameterCheckRow(
                                 label = item.label,
                                 selected = studioState.eqStyle == item,
@@ -3673,9 +3667,7 @@ private fun ParameterOptionCarouselCard(
                         }
                     }
                     TransitionParamTab.FILTER -> {
-                        val opts = FilterTransitionStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        FilterTransitionStyle.entries.forEach { item ->
                             ParameterCheckRow(
                                 label = item.label,
                                 selected = studioState.filterStyle == item,
@@ -3685,9 +3677,7 @@ private fun ParameterOptionCarouselCard(
                         }
                     }
                     TransitionParamTab.EFFECTS -> {
-                        val opts = EffectTransitionStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        EffectTransitionStyle.entries.forEach { item ->
                             ParameterCheckRow(
                                 label = item.label,
                                 selected = studioState.effectStyle == item,
@@ -3706,9 +3696,7 @@ private fun ParameterOptionCarouselCard(
                         val beatgridAvailable = !noBpmAtAll &&
                             targetBpm != null &&
                             targetBpm in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
-                        val opts = LoopingTransitionStyle.entries
-                        items(opts.size, key = { opts[it].name }) { idx ->
-                            val item = opts[idx]
+                        LoopingTransitionStyle.entries.forEach { item ->
                             val repeats = TransitionCurveMath.loopRepeatCount(item, studioState.transitionBars)
                             val itemLabel = if (item != LoopingTransitionStyle.NONE && repeats > 0) {
                                 "${item.label} · ×$repeats"

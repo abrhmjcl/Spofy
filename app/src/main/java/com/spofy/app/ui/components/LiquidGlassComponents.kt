@@ -31,12 +31,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.widthIn
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import coil.Coil
+import coil.request.SuccessResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
@@ -82,6 +89,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -144,71 +153,61 @@ fun formatBytesHuman(bytes: Long): String {
 }
 
 /**
- * Calm frosted Liquid Glass capsule container: subtle translucent tint with hairline
- * edge whisper and zero heavy shadow/glare overhead for smooth 120Hz rendering.
+ * Borderless frosted Liquid Glass style powered by Haze (API 31+ real cropped GPU blur).
+ * High blurRadius + sheer tint lets artwork colors melt into lush abstract hues behind the dock.
+ */
+@Composable
+fun rememberLiquidGlassHazeStyle(colors: SpofyPalette): HazeStyle {
+    val isDark = colors.background.luminance() < 0.5f
+    return remember(isDark, colors.background) {
+        if (isDark) {
+            HazeStyle(
+                backgroundColor = colors.background,
+                tints = listOf(HazeTint(Color(0x4A0B0D10))),
+                blurRadius = 26.dp,
+                noiseFactor = 0.025f,
+                fallbackTint = HazeTint(Color(0xCC121418))
+            )
+        } else {
+            HazeStyle(
+                backgroundColor = colors.background,
+                tints = listOf(HazeTint(Color(0x6AF5F7FB))),
+                blurRadius = 26.dp,
+                noiseFactor = 0.02f,
+                fallbackTint = HazeTint(Color(0xE0F2F5FA))
+            )
+        }
+    }
+}
+
+/**
+ * Clean borderless frosted glass container fallback (zero outline stroke, lightweight draw path).
  */
 fun Modifier.liquidGlassContainer(
     colors: SpofyPalette,
     shape: Shape,
     elevation: Dp = 0.dp
 ): Modifier {
-    val baseFill = if (supportsNativeGlassBlur()) {
-        colors.glassContainerTint
-    } else {
-        colors.glassContainerFallback
-    }
-    val topSheen = colors.glassTopSheen.copy(alpha = (colors.glassTopSheen.alpha * 0.65f).coerceIn(0.03f, 0.22f))
-    val bottomTint = colors.glassBottomTint
-    val specStart = colors.glassSpecularStart
-    val specEnd = colors.glassSpecularEnd
-
+    val isDark = colors.background.luminance() < 0.5f
+    val fill = if (isDark) Color(0xCC121418) else Color(0xE0F2F5FA)
     val base = if (elevation > 0.dp) {
         this.shadow(
             elevation = elevation,
             shape = shape,
             clip = false,
-            ambientColor = Color.Black.copy(alpha = 0.14f),
-            spotColor = Color.Black.copy(alpha = 0.14f)
+            ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.12f),
+            spotColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.15f)
         )
     } else {
         this
     }
-
     return base
         .clip(shape)
-        .drawWithCache {
-            val fillBrush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to topSheen,
-                    0.28f to baseFill,
-                    1.0f to bottomTint
-                )
-            )
-            val borderBrush = Brush.verticalGradient(listOf(specStart, specEnd))
-            val strokePx = 0.5.dp.toPx()
-            val outline = shape.createOutline(size, layoutDirection, this)
-            onDrawWithContent {
-                drawRect(brush = fillBrush)
-                drawContent()
-                when (outline) {
-                    is androidx.compose.ui.graphics.Outline.Rounded -> {
-                        val rr = outline.roundRect
-                        drawRoundRect(
-                            brush = borderBrush,
-                            topLeft = Offset(rr.left, rr.top),
-                            size = Size(rr.width, rr.height),
-                            cornerRadius = rr.topLeftCornerRadius,
-                            style = Stroke(width = strokePx)
-                        )
-                    }
-                    else -> Unit
-                }
-            }
-        }
+        .background(fill, shape)
 }
 
 /**
- * Calm translucent soft droplet highlight used inside glass navigation & segmented bars.
+ * Solid filled active selection capsule (zero transparency, zero outline, GPU-cheap for 120fps glides).
  */
 @Composable
 fun SoftLiquidDroplet(
@@ -218,23 +217,7 @@ fun SoftLiquidDroplet(
 ) {
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .drawWithCache {
-                val r = (maxOf(size.width, size.height) * 0.72f).coerceAtLeast(1f)
-                val glowBrush = Brush.radialGradient(
-                    colors = listOf(
-                        accentStart.copy(alpha = 0.30f),
-                        accentEnd.copy(alpha = 0.16f),
-                        accentEnd.copy(alpha = 0.06f)
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    radius = r
-                )
-                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                onDrawBehind {
-                    drawRoundRect(brush = glowBrush, cornerRadius = radius)
-                }
-            }
+            .background(color = accentEnd, shape = CircleShape)
     )
 }
 
@@ -253,10 +236,10 @@ fun Modifier.tactileClickable(
         val interactionSource = remember { MutableInteractionSource() }
         val isPressed by interactionSource.collectIsPressedAsState()
         val scale by animateFloatAsState(
-            targetValue = if (isPressed && enabled) 0.96f else 1f,
+            targetValue = if (isPressed && enabled) 0.94f else 1f,
             animationSpec = spring(
-                dampingRatio = 0.82f,
-                stiffness = 850f
+                dampingRatio = 0.78f,
+                stiffness = 700f
             ),
             label = "TactilePressScale"
         )
@@ -395,59 +378,93 @@ fun LiquidGlidingPillRow(
     modifier: Modifier = Modifier,
     useMutedSelectedStyle: Boolean = false,
     pillHeight: Dp = 38.dp,
-    horizontalSpacing: Dp = 8.dp
+    horizontalSpacing: Dp = 8.dp,
+    horizontalPadding: Dp = 16.dp,
+    enabled: Boolean = true,
+    autoScrollState: ScrollState? = null
 ) {
     if (labels.isEmpty()) return
     val colors = LocalSpofyColors.current
+    val density = LocalDensity.current
     val pillBounds = remember(labels.size) { mutableStateMapOf<Int, Pair<Float, Float>>() }
-    val targetBounds = if (selectedIndex in labels.indices) pillBounds[selectedIndex] else null
+    val hasValidSelection = selectedIndex in labels.indices
+    val targetBounds = if (hasValidSelection) pillBounds[selectedIndex] else null
     val animX = remember(labels.size) { Animatable(0f) }
     val animW = remember(labels.size) { Animatable(0f) }
+    val animAlpha = remember(labels.size) { Animatable(if (hasValidSelection) 1f else 0f) }
     var placedOnce by remember(labels.size) { mutableStateOf(false) }
 
-    LaunchedEffect(selectedIndex, targetBounds, reduceMotion) {
+    LaunchedEffect(selectedIndex, targetBounds, reduceMotion, enabled) {
+        if (!hasValidSelection) {
+            if (reduceMotion) animAlpha.snapTo(0f) else animAlpha.animateTo(0f, tween(140))
+            return@LaunchedEffect
+        }
         val (tx, tw) = targetBounds ?: return@LaunchedEffect
+        val targetScroll = if (autoScrollState != null && autoScrollState.maxValue > 0) {
+            val maxScroll = autoScrollState.maxValue
+            val padPx = with(density) { 24.dp.toPx() }
+            val viewportEnd = autoScrollState.value + autoScrollState.viewportSize
+            when {
+                selectedIndex == 0 -> 0
+                selectedIndex == labels.lastIndex -> maxScroll
+                tx < autoScrollState.value + padPx * 0.5f -> (tx - padPx).coerceAtLeast(0f).toInt()
+                tx + tw > viewportEnd - padPx * 0.5f -> (tx + tw + padPx - autoScrollState.viewportSize).toInt().coerceIn(0, maxScroll)
+                else -> null
+            }
+        } else {
+            null
+        }
         if (!placedOnce || reduceMotion) {
             animX.snapTo(tx)
             animW.snapTo(tw)
+            animAlpha.snapTo(1f)
+            if (targetScroll != null) autoScrollState?.scrollTo(targetScroll)
             placedOnce = true
         } else {
-            val glideSpec = spring<Float>(dampingRatio = 0.90f, stiffness = 680f)
+            val glideSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 560f)
             coroutineScope {
                 launch { animX.animateTo(targetValue = tx, animationSpec = glideSpec) }
                 launch { animW.animateTo(targetValue = tw, animationSpec = glideSpec) }
+                if (animAlpha.value < 1f) launch { animAlpha.animateTo(1f, tween(120)) }
+                if (targetScroll != null && autoScrollState != null) {
+                    launch { autoScrollState.animateScrollTo(targetScroll, tween(200)) }
+                }
             }
         }
     }
 
     val activeFillColor = if (useMutedSelectedStyle) colors.successContainer else colors.accentPrimary
     val idlePillColor = colors.surfaceMuted
+    val pillAlpha = if (enabled) 1f else 0.45f
 
     Box(
-        modifier = modifier.drawBehind {
-            val r = size.height / 2f
-            val corner = CornerRadius(r, r)
-            pillBounds.values.forEach { (px, pw) ->
-                if (pw > 1f) {
+        modifier = modifier
+            .graphicsLayer { alpha = pillAlpha }
+            .drawBehind {
+                val r = size.height / 2f
+                val corner = CornerRadius(r, r)
+                pillBounds.values.forEach { (px, pw) ->
+                    if (pw > 1f) {
+                        drawRoundRect(
+                            color = idlePillColor,
+                            topLeft = Offset(px, 0f),
+                            size = Size(pw, size.height),
+                            cornerRadius = corner
+                        )
+                    }
+                }
+                val w = animW.value
+                val a = animAlpha.value
+                if (placedOnce && w > 2f && a > 0.01f) {
+                    val x = animX.value
                     drawRoundRect(
-                        color = idlePillColor,
-                        topLeft = Offset(px, 0f),
-                        size = Size(pw, size.height),
+                        color = activeFillColor.copy(alpha = activeFillColor.alpha * a),
+                        topLeft = Offset(x, 0f),
+                        size = Size(w, size.height),
                         cornerRadius = corner
                     )
                 }
             }
-            val w = animW.value
-            if (placedOnce && selectedIndex in labels.indices && w > 2f) {
-                val x = animX.value
-                drawRoundRect(
-                    color = activeFillColor,
-                    topLeft = Offset(x, 0f),
-                    size = Size(w, size.height),
-                    cornerRadius = corner
-                )
-            }
-        }
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)) {
             labels.forEachIndexed { idx, label ->
@@ -458,7 +475,7 @@ fun LiquidGlidingPillRow(
                         isSelected -> colors.onAccent
                         else -> colors.textPrimary
                     },
-                    animationSpec = if (reduceMotion) tween(1) else tween(130),
+                    animationSpec = if (reduceMotion) tween(1) else tween(140),
                     label = "GlidePillTextColor"
                 )
                 Box(
@@ -472,6 +489,7 @@ fun LiquidGlidingPillRow(
                         }
                         .clip(CircleShape)
                         .clickable(
+                            enabled = enabled,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { onSelect(idx) }
@@ -481,17 +499,86 @@ fun LiquidGlidingPillRow(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                         ),
                         color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                        modifier = Modifier.padding(horizontal = horizontalPadding)
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+fun rememberArtworkDominantColor(
+    artworkUri: String?,
+    fallbackColor: Color
+): Color {
+    val context = LocalContext.current
+    var extracted by remember(artworkUri) { mutableStateOf<Color?>(null) }
+
+    LaunchedEffect(artworkUri) {
+        if (artworkUri.isNullOrBlank()) {
+            extracted = null
+            return@LaunchedEffect
+        }
+        val color = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(artworkUri)
+                    .size(24, 24)
+                    .allowHardware(false)
+                    .build()
+                val res = Coil.imageLoader(context).execute(request)
+                val drawable = (res as? SuccessResult)?.drawable ?: return@runCatching null
+                val bmp = (drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                val scaled = if (bmp.width > 24 || bmp.height > 24) {
+                    Bitmap.createScaledBitmap(bmp, 24, 24, true)
+                } else bmp
+                var rSum = 0.0
+                var gSum = 0.0
+                var bSum = 0.0
+                var wSum = 0.0
+                val pixels = IntArray(scaled.width * scaled.height)
+                scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+                val hsv = FloatArray(3)
+                for (px in pixels) {
+                    val alpha = (px ushr 24) and 0xFF
+                    if (alpha < 180) continue
+                    val r = (px ushr 16) and 0xFF
+                    val g = (px ushr 8) and 0xFF
+                    val b = px and 0xFF
+                    android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                    val sat = hsv[1]
+                    val value = hsv[2]
+                    if (value < 0.08f || value > 0.96f) continue
+                    val weight = 0.35 + sat * 1.8
+                    rSum += r * weight
+                    gSum += g * weight
+                    bSum += b * weight
+                    wSum += weight
+                }
+                if (wSum <= 0.0) return@runCatching null
+                val avgR = (rSum / wSum).toFloat() / 255f
+                val avgG = (gSum / wSum).toFloat() / 255f
+                val avgB = (bSum / wSum).toFloat() / 255f
+                android.graphics.Color.RGBToHSV(
+                    (avgR * 255f).toInt().coerceIn(0, 255),
+                    (avgG * 255f).toInt().coerceIn(0, 255),
+                    (avgB * 255f).toInt().coerceIn(0, 255),
+                    hsv
+                )
+                hsv[1] = hsv[1].coerceAtMost(0.68f)
+                hsv[2] = hsv[2].coerceIn(0.24f, 0.44f)
+                Color(android.graphics.Color.HSVToColor(hsv))
+            }.getOrNull()
+        }
+        extracted = color
+    }
+    return extracted ?: fallbackColor
 }
 
 /**
@@ -564,7 +651,7 @@ fun LiquidSlidingPillBar(
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        color = if (isSelected) colors.onAccent else colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 6.dp)
@@ -969,6 +1056,7 @@ fun TrackRowItem(
     onPlay: () -> Unit,
     onMore: () -> Unit,
     rankLabel: String? = null,
+    horizontalPadding: Dp = 12.dp,
     onArtistClick: ((String) -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     trailingActionAfterMore: (@Composable () -> Unit)? = null
@@ -980,7 +1068,7 @@ fun TrackRowItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onPlay)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = horizontalPadding, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1027,8 +1115,8 @@ fun TrackRowItem(
                     }
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = titleColor,
                         maxLines = 1,
@@ -1069,12 +1157,13 @@ fun TrackRowItem(
 
             IconButton(
                 onClick = onMore,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(40.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track options for ${track.title}",
-                    tint = colors.textSecondary
+                    contentDescription = "Opsi lagu ${track.title}",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 

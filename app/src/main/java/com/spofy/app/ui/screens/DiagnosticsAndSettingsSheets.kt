@@ -1,20 +1,31 @@
 package com.spofy.app.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,8 +36,10 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,19 +48,34 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.spofy.app.audio.service.OutputRouteInfo
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
@@ -60,6 +88,15 @@ import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.tactileClickable
 import kotlin.math.roundToInt
 
+private val EQ_PRESETS = listOf(
+    "Flat" to listOf(0, 0, 0, 0, 0),
+    "Bass Boost" to listOf(60, 40, 0, -10, 0),
+    "Vokal" to listOf(-20, 10, 45, 35, 0),
+    "Rock" to listOf(45, 20, -15, 25, 45),
+    "Pop" to listOf(-10, 20, 40, 25, -10),
+    "Akustik" to listOf(30, 15, 10, 25, 20)
+)
+
 @Composable
 fun DiagnosticsAndEqSheetContent(
     prefs: UserPreferences,
@@ -67,6 +104,9 @@ fun DiagnosticsAndEqSheetContent(
     outputRoute: OutputRouteInfo,
     bluetoothOffsetMs: Int,
     onBandChange: (Int, Int) -> Unit,
+    onApplyPreset: (List<Int>) -> Unit = { bands ->
+        bands.forEachIndexed { idx, value -> onBandChange(idx, value) }
+    },
     onResetEq: () -> Unit,
     onLoudnessToggle: (Boolean) -> Unit,
     onBypassToggle: (Boolean) -> Unit,
@@ -75,192 +115,505 @@ fun DiagnosticsAndEqSheetContent(
     onClose: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
-    val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    val bandLabels = remember { listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz") }
+    val currentBands = remember(prefs.eqBandsTenthsDb) {
+        List(5) { idx -> prefs.eqBandsTenthsDb.getOrElse(idx) { 0 }.coerceIn(-120, 120) }
+    }
+    val eqEnabled = !prefs.dspBypass
+    val isHeadset = outputRoute.displayName.contains("bluetooth", ignoreCase = true) ||
+        outputRoute.displayName.contains("head", ignoreCase = true) ||
+        outputRoute.displayName.contains("ear", ignoreCase = true)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Header: clean title + Indonesian action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Equalizer",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isHeadset) Icons.Rounded.Headphones else Icons.Rounded.Speaker,
+                        contentDescription = null,
+                        tint = if (eqEnabled) colors.accentPrimary else colors.textSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = outputRoute.displayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Selesai",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accentPrimary
+                )
+            }
+        }
+
+        // Preset strip with smooth gliding pill animation + auto-scroll
+        val eqPresetScroll = rememberScrollState()
+        val reduceMotionEq = LocalReduceMotion.current
+        val selectedPresetIdx = remember(currentBands, eqEnabled) {
+            if (!eqEnabled) -1 else EQ_PRESETS.indexOfFirst { it.second == currentBands }
+        }
+        val presetLabels = remember { EQ_PRESETS.map { it.first } }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(eqPresetScroll)
+        ) {
+            LiquidGlidingPillRow(
+                labels = presetLabels,
+                selectedIndex = selectedPresetIdx,
+                reduceMotion = reduceMotionEq,
+                enabled = eqEnabled,
+                autoScrollState = eqPresetScroll,
+                pillHeight = 36.dp,
+                horizontalSpacing = 8.dp,
+                onSelect = { idx ->
+                    onApplyPreset(EQ_PRESETS[idx].second)
+                }
+            )
+        }
+
+        // Spotify-inspired 5-band vertical EQ curve & interactive faders
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (eqEnabled) 1f else 0.42f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Kurva 5-Band",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = eqEnabled && currentBands.any { it != 0 }, onClick = onResetEq)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (eqEnabled && currentBands.any { it != 0 }) colors.accentPrimary else colors.textSecondary
+                    )
+                }
+            }
+
+            VerticalEqFaderPanel(
+                bandsTenthsDb = currentBands,
+                labels = bandLabels,
+                enabled = eqEnabled,
+                accentColor = colors.accentPrimary,
+                trackColor = colors.divider,
+                labelColor = colors.textSecondary,
+                valueColor = colors.textPrimary,
+                onBandChange = onBandChange
+            )
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+        // Clean flat audio controls (no slop cards, no technical jargon)
+        val switchColors = SwitchDefaults.colors(
+            checkedThumbColor = colors.onAccent,
+            checkedTrackColor = colors.accentPrimary,
+            uncheckedThumbColor = colors.textSecondary,
+            uncheckedTrackColor = colors.surfaceMuted,
+            uncheckedBorderColor = Color.Transparent
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Normalisasi Volume",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Menyeimbangkan keras lembut antar lagu",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Switch(
+                checked = prefs.loudnessNormEnabled,
+                enabled = eqEnabled,
+                onCheckedChange = onLoudnessToggle,
+                colors = switchColors
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Lewati Equalizer",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Putar suara asli tanpa pengaturan EQ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Switch(
+                checked = prefs.dspBypass,
+                onCheckedChange = onBypassToggle,
+                colors = switchColors
+            )
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+        SleekAudioSliderRow(
+            title = "Kurangi Vokal",
+            subtitle = null,
+            valueText = "${prefs.vocalReductionLevel}%",
+            value = prefs.vocalReductionLevel.toFloat(),
+            valueRange = 0f..100f,
+            enabled = eqEnabled,
+            accentColor = colors.accentPrimary,
+            inactiveColor = colors.surfaceMuted,
+            onValueChange = { onVocalReductionChange(it.roundToInt()) }
+        )
+
+        SleekAudioSliderRow(
+            title = "Sinkronisasi Delay Audio",
+            subtitle = outputRoute.displayName,
+            valueText = "$bluetoothOffsetMs ms",
+            value = bluetoothOffsetMs.toFloat(),
+            valueRange = 0f..600f,
+            enabled = true,
+            accentColor = colors.accentPrimary,
+            inactiveColor = colors.surfaceMuted,
+            onValueChange = { onBluetoothOffsetChange(it.roundToInt()) }
+        )
+    }
+}
+
+@Composable
+private fun VerticalEqFaderPanel(
+    bandsTenthsDb: List<Int>,
+    labels: List<String>,
+    enabled: Boolean,
+    accentColor: Color,
+    trackColor: Color,
+    labelColor: Color,
+    valueColor: Color,
+    onBandChange: (Int, Int) -> Unit
+) {
+    val latestOnBandChange by rememberUpdatedState(onBandChange)
+    val panelHeight = 168.dp
+    val thumbRadiusDp = 9.dp
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(panelHeight),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(28.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text("+12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = labelColor)
+                Text("0", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = labelColor)
+                Text("-12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = labelColor)
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                // Curve & zero reference line drawn cleanly behind the 5 interactive faders
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val vPad = 12.dp.toPx()
+                    val usableH = (size.height - vPad * 2f).coerceAtLeast(1f)
+                    val zeroY = vPad + usableH / 2f
+                    val colW = size.width / 5f
+
+                    drawLine(
+                        color = trackColor,
+                        start = Offset(0f, zeroY),
+                        end = Offset(size.width, zeroY),
+                        strokeWidth = 1.dp.toPx()
+                    )
+
+                    val pts = bandsTenthsDb.mapIndexed { idx, tenths ->
+                        val frac = ((tenths / 120f).coerceIn(-1f, 1f))
+                        val cx = colW * idx + colW / 2f
+                        val cy = zeroY - frac * (usableH / 2f)
+                        Offset(cx, cy)
+                    }
+
+                    val curvePath = Path().apply {
+                        if (pts.isNotEmpty()) {
+                            moveTo(pts.first().x, pts.first().y)
+                            for (i in 0 until pts.lastIndex) {
+                                val p0 = pts[i]
+                                val p1 = pts[i + 1]
+                                val midX = (p0.x + p1.x) / 2f
+                                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                            }
+                        }
+                    }
+
+                    val fillPath = Path().apply {
+                        if (pts.isNotEmpty()) {
+                            addPath(curvePath)
+                            lineTo(pts.last().x, zeroY)
+                            lineTo(pts.first().x, zeroY)
+                            close()
+                        }
+                    }
+
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(accentColor.copy(alpha = 0.20f), accentColor.copy(alpha = 0.02f)),
+                            startY = vPad,
+                            endY = vPad + usableH
+                        )
+                    )
+                    drawPath(
+                        path = curvePath,
+                        color = accentColor.copy(alpha = 0.85f),
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    val railW = 3.dp.toPx()
+                    val rRadius = CornerRadius(railW / 2f, railW / 2f)
+                    val thumbR = thumbRadiusDp.toPx()
+
+                    pts.forEach { pt ->
+                        drawRoundRect(
+                            color = Color(0xFF333338),
+                            topLeft = Offset(pt.x - railW / 2f, vPad),
+                            size = Size(railW, usableH),
+                            cornerRadius = rRadius
+                        )
+                        val barTop = minOf(pt.y, zeroY)
+                        val barH = kotlin.math.abs(pt.y - zeroY)
+                        if (barH > 0.5f) {
+                            drawRoundRect(
+                                color = accentColor,
+                                topLeft = Offset(pt.x - railW / 2f, barTop),
+                                size = Size(railW, barH),
+                                cornerRadius = rRadius
+                            )
+                        }
+                        drawCircle(color = Color.White, radius = thumbR, center = pt)
+                        drawCircle(color = accentColor, radius = thumbR * 0.42f, center = pt)
+                    }
+                }
+
+                // Touch-friendly 5-column hit overlays (each column >= 56dp wide)
+                Row(modifier = Modifier.fillMaxSize()) {
+                    bandsTenthsDb.indices.forEach { idx ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .pointerInput(idx, enabled) {
+                                    if (!enabled) return@pointerInput
+                                    fun updateFromY(y: Float) {
+                                        val vPad = 12.dp.toPx()
+                                        val usableH = (size.height - vPad * 2f).coerceAtLeast(1f)
+                                        val frac = (1f - ((y - vPad) / usableH)).coerceIn(0f, 1f)
+                                        val tenths = (((frac * 2f) - 1f) * 120f).roundToInt()
+                                            .coerceIn(-120, 120)
+                                        val snapped = if (kotlin.math.abs(tenths) <= 4) 0 else tenths
+                                        latestOnBandChange(idx, snapped)
+                                    }
+                                    detectVerticalDragGestures(
+                                        onDragStart = { offset -> updateFromY(offset.y) },
+                                        onVerticalDrag = { change, _ ->
+                                            change.consume()
+                                            updateFromY(change.position.y)
+                                        }
+                                    )
+                                }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp)
+        ) {
+            labels.forEachIndexed { idx, freq ->
+                val tenths = bandsTenthsDb.getOrElse(idx) { 0 }
+                val dbText = when {
+                    tenths == 0 -> "0 dB"
+                    tenths > 0 -> "+${"%.1f".format(tenths / 10f)}"
+                    else -> "%.1f".format(tenths / 10f)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = dbText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        ),
+                        color = if (tenths != 0) accentColor else valueColor,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = freq,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = labelColor,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SleekAudioSliderRow(
+    title: String,
+    subtitle: String?,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    enabled: Boolean,
+    accentColor: Color,
+    inactiveColor: Color,
+    onValueChange: (Float) -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "EQ, Signal Path & Sync",
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.textPrimary
-            )
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.accentPrimary
-                )
-            }
-        }
-
-        Surface(
-            color = colors.surfaceMuted,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Truthful Signal Path",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.textPrimary
                 )
-                val sourceStr = if (signalPath.sourceSampleRateHz > 0) {
-                    "${signalPath.sourceCodec} ${signalPath.sourceBitrateKbps} kbps (${signalPath.sourceSampleRateHz} Hz)"
-                } else {
-                    "Idle"
-                }
-                Text(
-                    text = "1. Source: $sourceStr\n2. DSP: ${signalPath.dspStage}\n3. Output: ${signalPath.outputHardware}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("DSP Bypass", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                Text("Lewati EQ, ReplayGain & Vocal Reducer", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-            Switch(checked = prefs.dspBypass, onCheckedChange = onBypassToggle)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("ReplayGain (-14.0 LUFS)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                Text("Clamped ke headroom -1.0 dBTP", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-            Switch(
-                checked = prefs.loudnessNormEnabled,
-                enabled = !prefs.dspBypass,
-                onCheckedChange = onLoudnessToggle
-            )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Delay Audio (${outputRoute.displayName})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "$bluetoothOffsetMs ms",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.accentPrimary
-                )
-            }
-            Slider(
-                value = bluetoothOffsetMs.toFloat(),
-                onValueChange = { onBluetoothOffsetChange(it.roundToInt()) },
-                valueRange = 0f..600f,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.accentPrimary,
-                    activeTrackColor = colors.accentPrimary
-                )
-            )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("Vocal Reducer (Mid-Side 250-4000 Hz)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-            Text("${prefs.vocalReductionLevel}%", style = MaterialTheme.typography.bodySmall, color = colors.accentPrimary)
-        }
-        Slider(
-            value = prefs.vocalReductionLevel.toFloat(),
-            enabled = !prefs.dspBypass,
-            onValueChange = { onVocalReductionChange(it.roundToInt()) },
-            valueRange = 0f..100f,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accentPrimary,
-                activeTrackColor = colors.accentPrimary
-            )
-        )
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("5-Band Equalizer", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-            TextButton(onClick = onResetEq) {
-                Text("Reset 0 dB", color = colors.accentPrimary)
-            }
-        }
-
-        bandLabels.forEachIndexed { idx, freq ->
-            val tenths = prefs.eqBandsTenthsDb.getOrElse(idx) { 0 }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = freq,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                    modifier = Modifier.width(56.dp)
-                )
-                Slider(
-                    value = tenths / 10f,
-                    enabled = !prefs.dspBypass,
-                    onValueChange = { onBandChange(idx, (it * 10f).roundToInt()) },
-                    valueRange = -12f..12f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.accentPrimary,
-                        activeTrackColor = colors.accentPrimary
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
                     )
-                )
-                Text(
-                    text = "%.1f dB".format(tenths / 10f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textPrimary,
-                    modifier = Modifier.width(54.dp)
-                )
+                }
             }
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = accentColor
+            )
         }
+        val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+        Slider(
+            value = value,
+            enabled = enabled,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(colors.textPrimary)
+                )
+            },
+            track = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(inactiveColor)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -284,6 +637,7 @@ fun SettingsSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -293,9 +647,9 @@ fun SettingsSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Settings", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text("Pengaturan", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
             TextButton(onClick = onClose, modifier = Modifier.height(48.dp)) {
-                Text("Done", color = colors.accentPrimary)
+                Text("Selesai", color = colors.accentPrimary)
             }
         }
 
@@ -305,23 +659,10 @@ fun SettingsSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("OLED Obsidian Dark Mode", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                Text("Nonaktifkan untuk tema Cool Quartz Light", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Text("Mode Gelap", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                Text("Nonaktifkan untuk beralih ke tema terang", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             }
             Switch(checked = prefs.darkTheme, onCheckedChange = onDarkThemeToggle)
-        }
-
-        Surface(
-            color = colors.surfaceMuted,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Keamanan Backend Aktif: TLS HTTPS-Only · Filter Host SSRF · Validasi Path & SQL · AllowBackup Off (screenshot layar diizinkan)",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.accentPrimary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-            )
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
@@ -351,7 +692,7 @@ fun SettingsSheetContent(
         }
 
         Text(
-            text = "Spofy v2.0 Personal APK · Katalog Musik + Lokal + Lirik Sinkron",
+            text = "Spofy · Versi ${com.spofy.app.BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )
@@ -381,6 +722,7 @@ fun TrackActionsSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)

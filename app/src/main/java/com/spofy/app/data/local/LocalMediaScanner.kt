@@ -93,14 +93,14 @@ class LocalMediaScanner(
                     )
                     total++
                     if (batch.size >= 50) {
-                        dao.upsertTracks(batch.toList())
+                        dao.upsertTracksPreservingMeta(batch.toList())
                         batch.clear()
                     }
                 }
             }
         }
         if (batch.isNotEmpty()) {
-            dao.upsertTracks(batch.toList())
+            dao.upsertTracksPreservingMeta(batch.toList())
         }
         total
     }
@@ -132,7 +132,7 @@ class LocalMediaScanner(
                         batch.add(meta)
                         total++
                         if (batch.size >= 50) {
-                            dao.upsertTracks(batch.toList())
+                            dao.upsertTracksPreservingMeta(batch.toList())
                             batch.clear()
                         }
                     }
@@ -141,7 +141,7 @@ class LocalMediaScanner(
         }
 
         if (batch.isNotEmpty()) {
-            dao.upsertTracks(batch.toList())
+            dao.upsertTracksPreservingMeta(batch.toList())
         }
         total
     }

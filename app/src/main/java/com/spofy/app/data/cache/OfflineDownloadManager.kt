@@ -231,9 +231,10 @@ class OfflineDownloadManager(
                 markedTerminal = true
                 return DownloadResult.Failure("File hasil unduhan kosong.")
             }
-            dao.upsertTracks(
+            dao.upsertTracksPreservingMeta(
                 listOf(
                     track.copy(
+                        streamOrUri = resolved.streamUrl,
                         codec = resolved.codec,
                         bitrateKbps = resolved.bitrateKbps,
                         sampleRateHz = resolved.sampleRateHz,

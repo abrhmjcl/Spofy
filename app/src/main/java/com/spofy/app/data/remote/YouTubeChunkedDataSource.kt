@@ -581,14 +581,20 @@ private object RollingStreamManager {
         if (!completed || existing.cancelled || existing.failure != null || !existing.file.exists()) {
             return false
         }
-        val actualLen = existing.file.length()
-        if (actualLen <= 0L || (totalLen != null && actualLen < totalLen)) {
-            return false
+        if (!existing.retainReader()) return false
+        return try {
+            val actualLen = existing.file.length()
+            if (actualLen <= 0L || (totalLen != null && actualLen < totalLen)) {
+                false
+            } else {
+                runCatching {
+                    existing.file.copyTo(destFile, overwrite = true)
+                    destFile.length() == actualLen
+                }.getOrDefault(false)
+            }
+        } finally {
+            existing.releaseReader()
         }
-        return runCatching {
-            existing.file.copyTo(destFile, overwrite = true)
-            destFile.length() == actualLen
-        }.getOrDefault(false)
     }
 
     fun acquire(

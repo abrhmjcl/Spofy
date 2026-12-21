@@ -22,7 +22,8 @@ object SecurityGuard {
         "ggpht.com",
         "googleusercontent.com",
         "googleapis.com",
-        "lrclib.net"
+        "lrclib.net",
+        "api.mymemory.translated.net"
     )
 
     private val ALLOWED_CONTENT_AUTHORITIES = setOf(

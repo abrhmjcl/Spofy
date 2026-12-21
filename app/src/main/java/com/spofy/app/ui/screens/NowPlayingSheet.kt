@@ -75,8 +75,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadForOffline
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -94,6 +92,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -120,6 +119,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
@@ -137,10 +137,12 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
@@ -212,12 +214,16 @@ fun NowPlayingPane(
     onPinOffline: (TrackEntity) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onAdjustLyricOffset: (Int) -> Unit,
+    onToggleTranslateLyrics: () -> Unit = {},
     onPlayQueueTrack: (TrackEntity) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
+    onMoveQueueItemById: ((String, String?) -> Unit)? = null,
     onRemoveQueueItem: (String) -> Unit,
     playlists: List<PlaylistEntity> = emptyList(),
     isFavorite: Boolean = false,
+    isSaved: Boolean = isFavorite,
     onToggleFavorite: (TrackEntity) -> Unit = {},
+    onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavorite,
     onAddToPlaylist: (String, TrackEntity) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, TrackEntity) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
@@ -227,16 +233,14 @@ fun NowPlayingPane(
 ) {
     val colors = LocalSpofyColors.current
     val upcomingCount = remember(queue, track?.id) {
+        val unique = queue.distinctBy { it.id }
         val activeId = track?.id
-        queue.asSequence()
-            .map { it.id }
-            .distinct()
-            .count { it != activeId }
+        val curIdx = if (activeId != null) unique.indexOfFirst { it.id == activeId } else -1
+        if (curIdx >= 0) (unique.size - curIdx - 1).coerceAtLeast(0)
+        else unique.count { it.id != activeId }
     }
     var innerTab by remember { mutableIntStateOf(0) } // 0 = Spotify Liquid Player, 1 = Full Lyrics, 2 = Queue
     var menuExpanded by remember { mutableStateOf(false) }
-    var showPlaylistSheet by remember { mutableStateOf(false) }
-    var newPlaylistName by remember { mutableStateOf("") }
 
     BackHandler(enabled = showDismissHandle && innerTab != 0) {
         innerTab = 0
@@ -498,7 +502,7 @@ fun NowPlayingPane(
                                     SpofyArtworkImage(
                                         uri = track.artworkUri,
                                         contentDescription = track.title,
-                                        sizeDp = 48.dp,
+                                        sizeDp = 56.dp,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -535,17 +539,9 @@ fun NowPlayingPane(
                             onOpenDiagnostics()
                         }
                         if (track != null) {
-                            PlayerMenuSheetRow(
-                                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                label = if (isFavorite) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
-                                iconTint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f)
-                            ) {
-                                menuExpanded = false
-                                onToggleFavorite(track)
-                            }
                             PlayerMenuSheetRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Tambahkan ke playlist") {
                                 menuExpanded = false
-                                showPlaylistSheet = true
+                                onOpenSaveToPlaylist(track)
                             }
                             PlayerMenuSheetRow(Icons.Rounded.DownloadForOffline, "Simpan offline") {
                                 menuExpanded = false
@@ -610,6 +606,7 @@ fun NowPlayingPane(
                                     onSkipPrev = onSkipPrev,
                                     onSkipNext = onSkipNext,
                                     onAdjustLyricOffset = onAdjustLyricOffset,
+                                    onToggleTranslateLyrics = onToggleTranslateLyrics,
                                     onOpenBluetoothCalibration = onOpenDiagnostics
                                 )
                             }
@@ -631,9 +628,9 @@ fun NowPlayingPane(
                                 onOpenDiagnostics = onOpenDiagnostics,
                                 onOpenLyrics = { innerTab = 1 },
                                 onOpenQueue = { innerTab = 2 },
-                                isFavorite = isFavorite,
-                                onToggleFavorite = { onToggleFavorite(track) },
-                                onOpenPlaylistPicker = { showPlaylistSheet = true },
+                                isFavorite = isSaved,
+                                onToggleFavorite = { onOpenSaveToPlaylist(track) },
+                                onOpenPlaylistPicker = { onOpenSaveToPlaylist(track) },
                                 ambientTopColor = ambientTopTarget,
                                 onOpenArtist = onOpenArtist
                             )
@@ -687,109 +684,10 @@ fun NowPlayingPane(
                         innerTab = 0
                     },
                     onMove = onMoveQueueItem,
+                    onMoveById = onMoveQueueItemById,
                     onRemove = onRemoveQueueItem,
                     onOpenArtist = onOpenArtist
                 )
-            }
-        }
-    }
-
-    if (showPlaylistSheet && track != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = {
-                showPlaylistSheet = false
-                newPlaylistName = ""
-            },
-            sheetState = sheetState,
-            containerColor = Color(0xFF1A1C20)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Tambahkan ke Playlist / Offline",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
-                )
-                Text(
-                    text = "${track.title} · ${track.artist}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB3B7BE),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .tactileClickable(reduceMotion = reduceMotion) {
-                            onPinOffline(track)
-                            showPlaylistSheet = false
-                        }
-                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Rounded.DownloadForOffline, null, tint = Color(0xFF1ED760))
-                    Text("Simpan Offline (Cache)", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SpofyInputField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it.take(60) },
-                        placeholder = "Nama playlist baru...",
-                        containerColor = Color(0xFF282B31),
-                        textColor = Color.White,
-                        placeholderColor = Color(0xFFB3B7BE),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        enabled = newPlaylistName.trim().isNotEmpty(),
-                        onClick = {
-                            onCreatePlaylistAndAdd(newPlaylistName.trim(), track)
-                            newPlaylistName = ""
-                            showPlaylistSheet = false
-                        }
-                    ) {
-                        Text(
-                            text = "Buat",
-                            color = if (newPlaylistName.trim().isNotEmpty()) Color(0xFF1ED760) else Color(0xFF6B7078)
-                        )
-                    }
-                }
-                if (playlists.isNotEmpty()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
-                    playlists.forEach { pl ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .tactileClickable(reduceMotion = reduceMotion) {
-                                    onAddToPlaylist(pl.id, track)
-                                    showPlaylistSheet = false
-                                }
-                                .padding(vertical = 12.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = Color.White.copy(alpha = 0.85f))
-                            Text(pl.name, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
             }
         }
     }
@@ -864,9 +762,9 @@ private fun SpotifyLiquidPlayerContent(
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val effectivePosMs by if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
     } else {
-        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 33L)
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }
     val rawPosMs = if (positionMsFlow != null) {
         (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
@@ -955,19 +853,15 @@ private fun SpotifyLiquidPlayerContent(
             ) {
                 Text(
                     text = track.title,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
+                    style = MaterialTheme.typography.headlineSmall,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.basicMarquee()
                 )
-                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = track.artist,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
                     color = Color(0xFFB8B8C2),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -978,48 +872,16 @@ private fun SpotifyLiquidPlayerContent(
                 )
             }
 
-            val heartTint by animateColorAsState(
-                targetValue = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.85f),
-                animationSpec = tween(180),
-                label = "FavHeartTint"
-            )
             IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.size(42.dp)
+                onClick = onOpenPlaylistPicker,
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isFavorite) "Hapus dari Favorit" else "Tambahkan ke Favorit",
-                    tint = heartTint,
-                    modifier = Modifier.size(25.dp)
+                    imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                    contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
+                    tint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(28.dp)
                 )
-            }
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .tactileClickable(reduceMotion = reduceMotion) {
-                        onOpenPlaylistPicker()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = 1.6.dp,
-                            color = Color.White.copy(alpha = 0.8f),
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Tambahkan ke Playlist atau Simpan Offline",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
             }
         }
 
@@ -1241,7 +1103,7 @@ private fun SpotifyLiquidPlayerContent(
                                             lineHeight = 26.sp,
                                             fontWeight = FontWeight.ExtraBold
                                         ),
-                                        color = if (isSynced) Color(0xFF2DF0A0) else Color.White,
+                                        color = if (isSynced) colors.accentTint else Color.White,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.drawWithContent {
@@ -1321,7 +1183,7 @@ private fun SpotifyLiquidPlayerContent(
                                 SpofyArtworkImage(
                                     uri = track.artworkUri,
                                     contentDescription = track.artist,
-                                    sizeDp = 48.dp,
+                                    sizeDp = 56.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1400,12 +1262,12 @@ private fun SpotifyLiquidPlayerContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onToggleFavorite, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onOpenPlaylistPicker, modifier = Modifier.size(44.dp)) {
                         Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.Check else Icons.Rounded.AddCircleOutline,
-                            contentDescription = if (isFavorite) "Hapus dari Lagu yang Disukai" else "Simpan ke Lagu yang Disukai",
+                            imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
                             tint = if (isFavorite) Color(0xFF1ED760) else Color.White,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(23.dp)
                         )
                     }
                     IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
@@ -1448,6 +1310,7 @@ private fun KaraokeLyricsTab(
     onSkipPrev: () -> Unit,
     onSkipNext: () -> Unit,
     onAdjustLyricOffset: (Int) -> Unit,
+    onToggleTranslateLyrics: () -> Unit = {},
     onOpenBluetoothCalibration: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
@@ -1463,9 +1326,9 @@ private fun KaraokeLyricsTab(
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val effectivePosMs by if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 33L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
     } else {
-        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 33L)
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }
     val lines = lyricsState.parsed.lines
     val rawActiveIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
@@ -1514,7 +1377,11 @@ private fun KaraokeLyricsTab(
                     contentPadding = PaddingValues(top = 56.dp, bottom = 140.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    itemsIndexed(lines, key = { idx, line -> "lyr_${idx}_${line.startMs}" }) { idx, line ->
+                    itemsIndexed(
+                        items = lines,
+                        key = { idx, line -> "lyr_${idx}_${line.startMs}" },
+                        contentType = { _, _ -> "lyric_line" }
+                    ) { idx, line ->
                         val isActive = idx == rawActiveIdx
                         val isIntroFocus = rawActiveIdx < 0 && idx == 0
                         val dist = if (visualFocusIdx >= 0) kotlin.math.abs(idx - visualFocusIdx) else 3
@@ -1586,33 +1453,54 @@ private fun KaraokeLyricsTab(
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = (-0.3).sp
                             )
-                            if (isActive && isSynced) {
-                                val words = remember(line.text) { line.text.split(" ") }
-                                val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
-                                val partialWordFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
-                                val annotated = buildAnnotatedString {
-                                    words.forEachIndexed { wIdx, word ->
-                                        val wordAlpha = when {
-                                            wIdx < litWordCount -> 1.0f
-                                            wIdx == litWordCount -> 0.36f + 0.64f * partialWordFrac
-                                            else -> 0.36f
-                                        }
-                                        withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
-                                            append(word)
-                                            if (wIdx < words.lastIndex) append(' ')
+                            val translatedLine = if (lyricsState.showTranslation) {
+                                lyricsState.translatedLines.getOrNull(idx)?.takeIf { it.isNotBlank() && !it.equals(line.text.trim(), ignoreCase = true) }
+                            } else {
+                                null
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (isActive && isSynced) {
+                                    val words = remember(line.text) { line.text.split(" ") }
+                                    val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
+                                    val partialStep = (((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f) * 24f).toInt()
+                                    val annotated = remember(line.text, litWordCount, partialStep) {
+                                        val partialWordFrac = partialStep / 24f
+                                        buildAnnotatedString {
+                                            words.forEachIndexed { wIdx, word ->
+                                                val wordAlpha = when {
+                                                    wIdx < litWordCount -> 1.0f
+                                                    wIdx == litWordCount -> 0.36f + 0.64f * partialWordFrac
+                                                    else -> 0.36f
+                                                }
+                                                withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
+                                                    append(word)
+                                                    if (wIdx < words.lastIndex) append(' ')
+                                                }
+                                            }
                                         }
                                     }
+                                    Text(
+                                        text = annotated,
+                                        style = lyricStyle
+                                    )
+                                } else {
+                                    Text(
+                                        text = line.text,
+                                        style = lyricStyle,
+                                        color = Color.White
+                                    )
                                 }
-                                Text(
-                                    text = annotated,
-                                    style = lyricStyle
-                                )
-                            } else {
-                                Text(
-                                    text = line.text,
-                                    style = lyricStyle,
-                                    color = Color.White
-                                )
+                                if (translatedLine != null) {
+                                    Text(
+                                        text = translatedLine,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = if (isActive || isIntroFocus) 16.sp else 14.sp,
+                                            lineHeight = if (isActive || isIntroFocus) 22.sp else 19.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = Color.White.copy(alpha = if (isActive || isIntroFocus) 0.78f else 0.50f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1636,6 +1524,43 @@ private fun KaraokeLyricsTab(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                         )
                     }
+                }
+            }
+        }
+
+        // Subtle inline retry pill positioned cleanly above the progress bar (never blocks lyrics at top)
+        AnimatedVisibility(
+            visible = lines.isNotEmpty() && lyricsState.showTranslation && !lyricsState.translationError.isNullOrBlank(),
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(120))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .clickable(onClick = onToggleTranslateLyrics)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Gagal memuat terjemahan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.80f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Coba lagi",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accentPrimary
+                    )
                 }
             }
         }
@@ -1704,26 +1629,30 @@ private fun KaraokeLyricsTab(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = if (showSyncControls) 0.22f else 0.10f))
-                        .tactileClickable(reduceMotion = reduceMotion) { showSyncControls = !showSyncControls }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Text(
-                        text = if (lyricsState.trackOffsetMs == 0) "Sync" else "Sync ${lyricsState.trackOffsetMs}ms",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.88f)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (showSyncControls) 0.22f else 0.10f))
+                            .tactileClickable(reduceMotion = reduceMotion) { showSyncControls = !showSyncControls }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (lyricsState.trackOffsetMs == 0) "Sync" else "Sync ${lyricsState.trackOffsetMs}ms",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     IconButton(onClick = onSkipPrev, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Rounded.SkipPrevious, contentDescription = "Sebelumnya", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -1748,7 +1677,53 @@ private fun KaraokeLyricsTab(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(56.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    val isTranslatedActive = lyricsState.showTranslation && lyricsState.translationError == null
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .tactileClickable(reduceMotion = reduceMotion, enabled = lines.isNotEmpty()) {
+                                onToggleTranslateLyrics()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (lyricsState.isTranslating) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = if (isTranslatedActive) "Tampilkan lirik asli" else "Terjemahkan lirik",
+                                    tint = when {
+                                        isTranslatedActive -> Color(0xFF1ED760)
+                                        lyricsState.showTranslation -> Color(0xFFFF7B7B)
+                                        else -> Color.White.copy(alpha = 0.72f)
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (isTranslatedActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1ED760))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1772,14 +1747,19 @@ private fun QueueTabContent(
     onCancelSleepTimer: () -> Unit,
     onPlay: (TrackEntity) -> Unit,
     onMove: (Int, Int) -> Unit,
+    onMoveById: ((String, String?) -> Unit)? = null,
     onRemove: (String) -> Unit,
     onOpenArtist: (String) -> Unit
 ) {
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val uniqueQueue = remember(queue) { queue.distinctBy { it.id } }
     val upcomingQueue = remember(uniqueQueue, activeTrack.id) {
-        uniqueQueue.filterNot { it.id == activeTrack.id }
+        val curIdx = uniqueQueue.indexOfFirst { it.id == activeTrack.id }
+        if (curIdx >= 0) uniqueQueue.drop(curIdx + 1)
+        else uniqueQueue.filterNot { it.id == activeTrack.id }
     }
+    val latestUpcomingQueue by rememberUpdatedState(upcomingQueue)
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val isShuffle = playbackState.playbackMode == PlaybackMode.SHUFFLE
     val isTimerActive = sleepTimerRemainingMs != null || sleepTimerEndOfTrack
@@ -1788,6 +1768,7 @@ private fun QueueTabContent(
     var draggedTrackId by remember { mutableStateOf<String?>(null) }
     var dragInitialTopPx by remember { mutableFloatStateOf(0f) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var dragItemHeightPx by remember { mutableFloatStateOf(with(density) { 64.dp.toPx() }) }
     var dragStartUpIdx by remember { mutableIntStateOf(-1) }
     var localUpcoming by remember { mutableStateOf(upcomingQueue) }
     var pendingDropIds by remember { mutableStateOf<List<String>?>(null) }
@@ -1799,7 +1780,7 @@ private fun QueueTabContent(
                 localUpcoming = upcomingQueue
             } else {
                 // Fallback sync in case parent rejected or altered the move
-                delay(220L)
+                delay(240L)
                 if (draggedTrackId == null) {
                     pendingDropIds = null
                     localUpcoming = upcomingQueue
@@ -1809,35 +1790,48 @@ private fun QueueTabContent(
     }
     val latestQueue by rememberUpdatedState(queue)
     val latestOnMove by rememberUpdatedState(onMove)
+    val latestOnMoveById by rememberUpdatedState(onMoveById)
     val listState = rememberLazyListState()
     val sheetScope = rememberCoroutineScope()
     val expandFraction = remember { Animatable(0f) } // 0f = half-screen, 1f = full-screen
     var handleDragOffsetPx by remember { mutableFloatStateOf(0f) }
-    val autoScrollEdgePx = remember(density) { with(density) { 48.dp.toPx() } }
-    val autoScrollStepPx = remember(density) { with(density) { 8.dp.toPx() } }
+    var lastSwapWallMs by remember { mutableStateOf(0L) }
+    val autoScrollEdgePx = remember(density) { with(density) { 26.dp.toPx() } }
+    val autoScrollMinSpeedPxPerSec = remember(density) { with(density) { 24.dp.toPx() } }
+    val autoScrollMaxSpeedPxPerSec = remember(density) { with(density) { 96.dp.toPx() } }
+    val autoScrollArmPx = remember(density) { with(density) { 10.dp.toPx() } }
 
     LaunchedEffect(draggedTrackId) {
         val activeDragId = draggedTrackId ?: return@LaunchedEffect
         val key = "q_$activeDragId"
+        var lastNanos = 0L
         while (draggedTrackId == activeDragId) {
+            val frameNanos = withFrameNanos { it }
+            val dtSec = if (lastNanos == 0L) 0.016f else ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+            lastNanos = frameNanos
+            if (kotlin.math.abs(dragDeltaY) < autoScrollArmPx) continue
             val layout = listState.layoutInfo
             val info = layout.visibleItemsInfo.firstOrNull { it.key == key }
-            if (info != null) {
-                val maxTop = (layout.viewportEndOffset - info.size).coerceAtLeast(layout.viewportStartOffset)
-                val desiredTop = (dragInitialTopPx + dragDeltaY)
-                    .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
-                val delta = when {
-                    desiredTop <= layout.viewportStartOffset + autoScrollEdgePx &&
-                        listState.canScrollBackward -> -autoScrollStepPx
-                    desiredTop + info.size >= layout.viewportEndOffset - autoScrollEdgePx &&
-                        listState.canScrollForward -> autoScrollStepPx
-                    else -> 0f
+            val itemH = info?.size?.toFloat() ?: dragItemHeightPx
+            if (info != null) dragItemHeightPx = itemH
+            val maxTop = (layout.viewportEndOffset - itemH).coerceAtLeast(layout.viewportStartOffset.toFloat())
+            val desiredTop = (dragInitialTopPx + dragDeltaY).coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
+            val topDist = (desiredTop - layout.viewportStartOffset).coerceAtLeast(0f)
+            val bottomDist = (layout.viewportEndOffset - (desiredTop + itemH)).coerceAtLeast(0f)
+            val speedPxPerSec = when {
+                topDist < autoScrollEdgePx && listState.canScrollBackward -> {
+                    val t = (1f - topDist / autoScrollEdgePx).coerceIn(0f, 1f)
+                    -(autoScrollMinSpeedPxPerSec + (autoScrollMaxSpeedPxPerSec - autoScrollMinSpeedPxPerSec) * t * t)
                 }
-                if (delta != 0f) {
-                    listState.scrollBy(delta)
+                bottomDist < autoScrollEdgePx && listState.canScrollForward -> {
+                    val t = (1f - bottomDist / autoScrollEdgePx).coerceIn(0f, 1f)
+                    autoScrollMinSpeedPxPerSec + (autoScrollMaxSpeedPxPerSec - autoScrollMinSpeedPxPerSec) * t * t
                 }
+                else -> 0f
             }
-            delay(16L)
+            if (speedPxPerSec != 0f) {
+                listState.scrollBy(speedPxPerSec * dtSec)
+            }
         }
     }
 
@@ -2132,14 +2126,14 @@ private fun QueueTabContent(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Shuffling dari:",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                            text = "Acak dari:",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFFB3B3B3)
                         )
                     } else {
                         Text(
                             text = "Berikutnya:",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFFB3B3B3)
                         )
                     }
@@ -2176,7 +2170,11 @@ private fun QueueTabContent(
                             .clipToBounds(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
                     ) {
-                        itemsIndexed(localUpcoming, key = { _, t -> "q_${t.id}" }) { _, item ->
+                        itemsIndexed(
+                            items = localUpcoming,
+                            key = { _, t -> "q_${t.id}" },
+                            contentType = { _, _ -> "queue_row" }
+                        ) { _, item ->
                             val isDragged = draggedTrackId == item.id
                             val itemKey = "q_${item.id}"
                             val dismissState = rememberSwipeToDismissBoxState(
@@ -2284,7 +2282,7 @@ private fun QueueTabContent(
                                             SpofyArtworkImage(
                                                 uri = item.artworkUri,
                                                 contentDescription = null,
-                                                sizeDp = 48.dp,
+                                                sizeDp = 56.dp,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
@@ -2329,28 +2327,34 @@ private fun QueueTabContent(
                                                         draggedTrackId = item.id
                                                         dragStartUpIdx = localUpcoming.indexOfFirst { it.id == item.id }
                                                         dragInitialTopPx = startInfo?.offset?.toFloat() ?: 0f
+                                                        if (startInfo != null) dragItemHeightPx = startInfo.size.toFloat()
                                                         dragDeltaY = 0f
                                                     },
                                                     onDragEnd = {
                                                         val startIdx = dragStartUpIdx
                                                         val finalList = localUpcoming
                                                         val finalIdx = finalList.indexOfFirst { it.id == item.id }
-                                                        val qNow = latestQueue
                                                         if (startIdx >= 0 && finalIdx >= 0 && startIdx != finalIdx) {
-                                                            val fromQ = qNow.indexOfFirst { it.id == item.id }
-                                                            if (fromQ >= 0) {
-                                                                val withoutMoved = qNow.toMutableList().apply { removeAt(fromQ) }
-                                                                val toQ = if (finalIdx < finalList.lastIndex) {
-                                                                    val nextId = finalList[finalIdx + 1].id
-                                                                    withoutMoved.indexOfFirst { it.id == nextId }
-                                                                } else {
-                                                                    val prevId = finalList.getOrNull(finalIdx - 1)?.id
-                                                                    val prevPos = prevId?.let { id -> withoutMoved.indexOfFirst { it.id == id } } ?: -1
-                                                                    if (prevPos >= 0) prevPos + 1 else -1
-                                                                }
-                                                                if (toQ in qNow.indices && fromQ != toQ) {
-                                                                    pendingDropIds = finalList.map { it.id }
-                                                                    latestOnMove(fromQ, toQ)
+                                                            val insertBeforeId = finalList.getOrNull(finalIdx + 1)?.id
+                                                            pendingDropIds = finalList.map { it.id }
+                                                            val moveByIdFn = latestOnMoveById
+                                                            if (moveByIdFn != null) {
+                                                                moveByIdFn(item.id, insertBeforeId)
+                                                            } else {
+                                                                val qNow = latestQueue
+                                                                val fromQ = qNow.indexOfFirst { it.id == item.id }
+                                                                if (fromQ >= 0) {
+                                                                    val withoutMoved = qNow.toMutableList().apply { removeAt(fromQ) }
+                                                                    val toQ = if (insertBeforeId != null) {
+                                                                        withoutMoved.indexOfFirst { it.id == insertBeforeId }
+                                                                    } else {
+                                                                        val prevId = finalList.getOrNull(finalIdx - 1)?.id
+                                                                        val prevPos = prevId?.let { id -> withoutMoved.indexOfFirst { it.id == id } } ?: -1
+                                                                        if (prevPos >= 0) prevPos + 1 else -1
+                                                                    }
+                                                                    if (toQ in qNow.indices && fromQ != toQ) {
+                                                                        latestOnMove(fromQ, toQ)
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -2362,19 +2366,22 @@ private fun QueueTabContent(
                                                         draggedTrackId = null
                                                         dragStartUpIdx = -1
                                                         dragDeltaY = 0f
-                                                        localUpcoming = upcomingQueue
+                                                        localUpcoming = latestUpcomingQueue
                                                     },
                                                     onVerticalDrag = { change, dragAmount ->
                                                         change.consume()
-                                                        dragDeltaY += dragAmount
                                                         val layout = listState.layoutInfo
                                                         val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
-                                                            ?: return@detectVerticalDragGestures
-                                                        val maxTop = (layout.viewportEndOffset - info.size)
-                                                            .coerceAtLeast(layout.viewportStartOffset)
+                                                        val itemH = info?.size?.toFloat() ?: dragItemHeightPx
+                                                        if (info != null) dragItemHeightPx = itemH
+                                                        val maxTop = (layout.viewportEndOffset - itemH)
+                                                            .coerceAtLeast(layout.viewportStartOffset.toFloat())
+                                                        val minDelta = layout.viewportStartOffset.toFloat() - dragInitialTopPx
+                                                        val maxDelta = maxTop - dragInitialTopPx
+                                                        dragDeltaY = (dragDeltaY + dragAmount).coerceIn(minDelta, maxDelta)
                                                         val clampedTop = (dragInitialTopPx + dragDeltaY)
-                                                            .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
-                                                        val desiredCenterY = clampedTop + info.size / 2f
+                                                            .coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
+                                                        val desiredCenterY = clampedTop + itemH / 2f
                                                         val curList = localUpcoming
                                                         val curIdx = curList.indexOfFirst { it.id == item.id }
                                                         if (curIdx == -1) return@detectVerticalDragGestures
@@ -2388,19 +2395,28 @@ private fun QueueTabContent(
                                                             layout.visibleItemsInfo.firstOrNull { it.key == "q_${nt.id}" }
                                                         }
 
-                                                        when {
-                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size / 2f -> {
-                                                                val mutable = curList.toMutableList()
-                                                                val moved = mutable.removeAt(curIdx)
-                                                                mutable.add(curIdx - 1, moved)
-                                                                localUpcoming = mutable
+                                                        val nowMs = android.os.SystemClock.uptimeMillis()
+                                                        if (nowMs - lastSwapWallMs < 90L) return@detectVerticalDragGestures
+                                                        val swapTargetIdx = when {
+                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size * 0.50f -> curIdx - 1
+                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size * 0.50f -> curIdx + 1
+                                                            else -> -1
+                                                        }
+                                                        if (swapTargetIdx in curList.indices && swapTargetIdx != curIdx) {
+                                                            val anchorIdx = listState.firstVisibleItemIndex
+                                                            val anchorOff = listState.firstVisibleItemScrollOffset
+                                                            val needsAnchorLock = curIdx <= anchorIdx || swapTargetIdx <= anchorIdx
+                                                            val mutable = curList.toMutableList()
+                                                            val moved = mutable.removeAt(curIdx)
+                                                            mutable.add(swapTargetIdx, moved)
+                                                            localUpcoming = mutable
+                                                            if (needsAnchorLock) {
+                                                                sheetScope.launch {
+                                                                    listState.scrollToItem(anchorIdx, anchorOff)
+                                                                }
                                                             }
-                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size / 2f -> {
-                                                                val mutable = curList.toMutableList()
-                                                                val moved = mutable.removeAt(curIdx)
-                                                                mutable.add(curIdx + 1, moved)
-                                                                localUpcoming = mutable
-                                                            }
+                                                            lastSwapWallMs = nowMs
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         }
                                                     }
                                                 )
@@ -2451,11 +2467,8 @@ private fun QueueTabContent(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Shuffle",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
+                            text = "Acak",
+                            style = MaterialTheme.typography.labelLarge,
                             color = shuffleColor
                         )
                     }

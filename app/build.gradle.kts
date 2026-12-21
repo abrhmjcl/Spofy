@@ -96,6 +96,7 @@ dependencies {
     // YouTube Music / InnerTube Extraction + Artwork
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("dev.chrisbanes.haze:haze:1.3.1")
 
     // Room (SQLite)
     implementation("androidx.room:room-runtime:2.6.1")

@@ -19,6 +19,7 @@ import com.spofy.app.data.preferences.PreferencesRepository
 import com.spofy.app.data.remote.LrclibClient
 import com.spofy.app.data.remote.YouTubeMusicClient
 import com.spofy.app.core.security.SecurityGuard
+import kotlinx.coroutines.flow.MutableSharedFlow
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -29,8 +30,11 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
+enum class MediaNavCommand { NEXT, PREVIOUS }
+
 class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
+    val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(extraBufferCapacity = 4)
 
     private val safeDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {

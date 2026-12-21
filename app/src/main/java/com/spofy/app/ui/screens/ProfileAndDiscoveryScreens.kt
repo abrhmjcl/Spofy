@@ -891,8 +891,11 @@ private fun groupHistoryByDay(rows: List<RecentHistoryRow>): List<Pair<String, L
     val todayStart = todayCal.timeInMillis
     val yesterdayStart = todayStart - 86_400_000L
     val weekStart = todayStart - 6L * 86_400_000L
+    val dedupedRows = rows
+        .sortedByDescending { it.playedAtMs }
+        .distinctBy { it.track.id }
     val buckets = linkedMapOf<String, MutableList<RecentHistoryRow>>()
-    rows.forEach { r ->
+    dedupedRows.forEach { r ->
         val label = when {
             r.playedAtMs >= todayStart -> "Hari ini"
             r.playedAtMs >= yesterdayStart -> "Kemarin"
@@ -1075,7 +1078,7 @@ fun FullSettingsOverlayScreen(
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = "Spofy · Versi 1.0.0",
+                                    text = "Spofy · Versi ${com.spofy.app.BuildConfig.VERSION_NAME}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                     color = colors.textSecondary
                                 )

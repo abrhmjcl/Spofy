@@ -10,7 +10,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -52,11 +54,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -70,6 +75,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,6 +89,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -94,6 +101,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +112,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -153,13 +162,20 @@ import com.spofy.app.ui.HomeFilterMode
 import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.SpofyViewModel
+import com.spofy.app.ui.components.LikedGradientSquareBadge
+import com.spofy.app.ui.components.PlaylistCollageArtwork
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SoftLiquidDroplet
 import com.spofy.app.ui.components.SpofyArtworkImage
+import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.liquidTabSelectionMotion
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
+import com.spofy.app.ui.components.rememberLiquidGlassHazeStyle
 import com.spofy.app.ui.components.rememberSmoothPositionMs
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
 import com.spofy.app.ui.screens.DiagnosticsAndEqSheetContent
@@ -326,8 +342,19 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     }
     var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     var actionTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var saveToPlaylistTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistDraftName by remember { mutableStateOf("") }
     var actionPlaylistContext by remember { mutableStateOf<Triple<String, String, String>?>(null) } // entryId, trackTitle, playlistName
     var lastRemoveActionMs by remember { mutableStateOf(0L) }
+    val savedTrackIds = remember(favoriteTrackIds, allPlaylistTracksMap) {
+        buildSet {
+            addAll(favoriteTrackIds)
+            allPlaylistTracksMap.values.forEach { rows ->
+                rows.forEach { add(it.track.id) }
+            }
+        }
+    }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -392,22 +419,17 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane
             val navBarInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val density = LocalDensity.current
-            val fallbackBottomReserve = when {
-                isDesktopTwoPane -> 24.dp
-                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 108.dp else 24.dp)
-                else -> navBarInsetDp + (if (hasMiniPlayer) 190.dp else 108.dp)
-            }
-            var measuredBottomDockDp by remember { mutableStateOf(0.dp) }
-            val bottomReserve = when {
-                isDesktopTwoPane -> 24.dp
-                measuredBottomDockDp > 0.dp -> measuredBottomDockDp + 4.dp
-                else -> fallbackBottomReserve
-            }
-
             // Video-matched Liquid Glass dock morph state:
             // Expanded (1f) = full mini-player stacked above full-width nav bar.
             // Collapsed (0f) = compact circular artwork puck with progress ring beside narrower nav bar.
             var isDockExpanded by remember { mutableStateOf(true) }
+            val fallbackBottomReserve = when {
+                isDesktopTwoPane -> 24.dp
+                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 96.dp else 24.dp)
+                hasMiniPlayer -> navBarInsetDp + 150.dp
+                else -> navBarInsetDp + 84.dp
+            }
+            val bottomReserve = fallbackBottomReserve
             LaunchedEffect(selectedTabIndex, activeTrack?.id) {
                 isDockExpanded = true
             }
@@ -419,15 +441,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 } else {
                     dockExpandAnim.animateTo(
                         targetValue = target,
-                        animationSpec = spring(
-                            dampingRatio = 0.84f,
-                            stiffness = 380f
+                        animationSpec = tween(
+                            durationMillis = 220,
+                            easing = FastOutSlowInEasing
                         )
                     )
                 }
             }
-            val collapseThresholdPx = with(density) { 36.dp.toPx() }
-            val expandThresholdPx = with(density) { 20.dp.toPx() }
+            val collapseThresholdPx = with(density) { 56.dp.toPx() }
+            val expandThresholdPx = with(density) { 32.dp.toPx() }
             val dockScrollConnection = remember(collapseThresholdPx, expandThresholdPx) {
                 object : NestedScrollConnection {
                     private var downAccum = 0f
@@ -468,13 +490,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     )
                 }
 
+                val dockHazeState = remember { HazeState() }
                 Box(
                     modifier = Modifier
                         .weight(if (isDesktopTwoPane) 0.62f else 1f)
                         .fillMaxHeight()
                         .nestedScroll(dockScrollConnection)
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .hazeSource(state = dockHazeState)
+                    ) {
                         if (selectedTab == SpofyTab.STUDIO) {
                             SpofyTopHeader(
                                 selectedTab = selectedTab,
@@ -504,6 +531,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         playlistTracksMap = allPlaylistTracksMap,
                                         recentHistory = recentHistory,
                                         favoriteTracks = favoriteTracks,
+                                        favoriteTrackIds = savedTrackIds,
                                         offlineAssets = offlineAssets,
                                         localTracks = localTracks,
                                         listState = homeListState,
@@ -526,6 +554,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             actionPlaylistContext = null
                                             actionTargetTrack = it
                                         },
+                                        onToggleFavoriteTrack = { saveToPlaylistTargetTrack = it },
+                                        onOpenAlbum = viewModel::openAlbumDetail,
                                         onOpenPlaylist = { plId ->
                                             libraryInitialSubTab = 0
                                             selectedTabIndex = SpofyTab.LIBRARY.ordinal
@@ -560,8 +590,6 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onCloseCategoryHub = viewModel::closeSearchCategoryHub,
                                         onClearAllRecents = viewModel::clearAllRecentSearches,
                                         onQueryChange = viewModel::updateSearchQuery,
-                                        onSelectFilter = viewModel::updateSearchFilter,
-                                        onToggleLosslessLocal = viewModel::toggleLosslessLocalOnly,
                                         onOpenAlbum = viewModel::openAlbumDetail,
                                         onOpenArtist = viewModel::openArtistDetail,
                                         onOpenArtistByName = viewModel::openArtistByName,
@@ -574,6 +602,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             actionTargetTrack = it
                                         },
                                         onToggleFavoriteTrack = viewModel::toggleFavorite,
+                                        savedTrackIds = savedTrackIds,
+                                        onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+                                        onOpenSaveToPlaylistRecent = { entry ->
+                                            viewModel.resolveRecentTrack(entry) { saveToPlaylistTargetTrack = it }
+                                        },
                                         onToggleFavoriteRecent = viewModel::toggleFavoriteRecentEntry,
                                         hostDetailSheetExternally = true
                                     )
@@ -781,30 +814,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     }
 
                     if (!isDesktopTwoPane && !isEditingPlaylistOverlay) {
-                        val stableDockReserve = navBarInsetDp + when {
-                            isTabletRail && hasMiniPlayer -> 92.dp
-                            isTabletRail -> 20.dp
-                            hasMiniPlayer -> 166.dp
-                            else -> 102.dp
-                        }
-                        LaunchedEffect(stableDockReserve) {
-                            measuredBottomDockDp = stableDockReserve
-                        }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.00f to Color.Transparent,
-                                            0.22f to colors.background.copy(alpha = 0.88f),
-                                            1.00f to colors.background
-                                        )
-                                    )
-                                )
                                 .windowInsetsPadding(WindowInsets.navigationBars)
-                                .padding(start = 10.dp, end = 10.dp, top = 22.dp, bottom = 8.dp)
+                                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp)
                         ) {
                             val currentTrack = activeTrack
                             if (isTabletRail) {
@@ -817,6 +832,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         bluetoothOffsetMs = bluetoothOffsetMs,
                                         reduceMotion = reduceMotion,
                                         tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay,
+                                        hazeState = dockHazeState,
                                         onOpenNowPlaying = { showNowPlayingSheet = true },
                                         onTogglePlayPause = viewModel::togglePlayPause,
                                         onSkipPrev = viewModel::skipPrevious,
@@ -834,6 +850,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     reduceMotion = reduceMotion,
                                     tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay,
                                     expandProgressState = dockExpandAnim.asState(),
+                                    hazeState = dockHazeState,
                                     onSelectTab = {
                                         isDockExpanded = true
                                         selectedTabIndex = it.ordinal
@@ -880,12 +897,16 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onPinOffline = viewModel::pinTrackOffline,
                         onOpenDiagnostics = { showDiagnosticsSheet = true },
                         onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
+                        onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
                         onPlayQueueTrack = { viewModel.playTrack(it, queue) },
                         onMoveQueueItem = viewModel::moveQueueItem,
+                        onMoveQueueItemById = viewModel::moveQueueItemById,
                         onRemoveQueueItem = viewModel::removeFromQueue,
                         playlists = playlists,
                         isFavorite = activeTrack?.id in favoriteTrackIds,
+                        isSaved = activeTrack?.id in savedTrackIds,
                         onToggleFavorite = viewModel::toggleFavorite,
+                        onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
                         onAddToPlaylist = viewModel::addTrackToPlaylist,
                         onCreatePlaylistAndAdd = viewModel::createPlaylistAndAddTrack,
                         onOpenArtist = viewModel::openArtistByName,
@@ -955,12 +976,16 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 showDiagnosticsSheet = true
             },
             onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
+            onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
             onPlayQueueTrack = { viewModel.playTrack(it, queue) },
             onMoveQueueItem = viewModel::moveQueueItem,
+            onMoveQueueItemById = viewModel::moveQueueItemById,
             onRemoveQueueItem = viewModel::removeFromQueue,
             playlists = playlists,
             isFavorite = activeTrack?.id in favoriteTrackIds,
+            isSaved = activeTrack?.id in savedTrackIds,
             onToggleFavorite = viewModel::toggleFavorite,
+            onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
             onAddToPlaylist = viewModel::addTrackToPlaylist,
             onCreatePlaylistAndAdd = viewModel::createPlaylistAndAddTrack,
             onOpenArtist = { artist ->
@@ -984,6 +1009,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 outputRoute = outputRoute,
                 bluetoothOffsetMs = bluetoothOffsetMs,
                 onBandChange = viewModel::setEqBand,
+                onApplyPreset = viewModel::setEqPresetBands,
                 onResetEq = viewModel::resetEqBands,
                 onLoudnessToggle = viewModel::setLoudnessNorm,
                 onBypassToggle = viewModel::setDspBypass,
@@ -1039,6 +1065,186 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 }
             )
         }
+    }
+
+    // Spotify-exact "Tersimpan di" sheet triggered by (+) / green check on songs
+    saveToPlaylistTargetTrack?.let { target ->
+        val saveSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val isLiked = target.id in favoriteTrackIds
+        val isDarkSheet = colors.background.luminance() < 0.5f
+        ModalBottomSheet(
+            onDismissRequest = { saveToPlaylistTargetTrack = null },
+            sheetState = saveSheetState,
+            containerColor = if (isDarkSheet) Color(0xFF1F1F1F) else colors.surface,
+            scrimColor = Color.Black.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Tersimpan di",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Playlist baru",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accentPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                newPlaylistDraftName = ""
+                                showNewPlaylistDialog = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                // Lagu yang Disukai row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { viewModel.toggleFavorite(target) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    LikedGradientSquareBadge(size = 48.dp, cornerRadius = 6.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Lagu yang Disukai",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                        contentDescription = if (isLiked) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai",
+                        tint = if (isLiked) colors.accentPrimary else colors.textSecondary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                playlists.forEach { pl ->
+                    val plRows = allPlaylistTracksMap[pl.id].orEmpty()
+                    val existingRow = plRows.firstOrNull { it.track.id == target.id }
+                    val inPlaylist = existingRow != null
+                    val arts = remember(plRows) { plRows.mapNotNull { it.track.artworkUri } }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (existingRow != null) {
+                                    viewModel.removePlaylistEntry(existingRow.entryId, target.title, pl.name)
+                                } else {
+                                    viewModel.addTrackToPlaylist(pl.id, target)
+                                }
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        PlaylistCollageArtwork(artworkUris = arts, size = 48.dp, cornerRadius = 6.dp, isMixed = pl.automixEnabled)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${plRows.size} lagu",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = if (inPlaylist) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (inPlaylist) "Hapus dari ${pl.name}" else "Tambahkan ke ${pl.name}",
+                            tint = if (inPlaylist) colors.accentPrimary else colors.textSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            newPlaylistDraftName = ""
+                            showNewPlaylistDialog = true
+                        }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceMuted),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(26.dp))
+                    }
+                    Text(
+                        text = "Playlist baru",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
+    }
+
+    if (showNewPlaylistDialog) {
+        val targetForNewPl = saveToPlaylistTargetTrack
+        AlertDialog(
+            onDismissRequest = { showNewPlaylistDialog = false },
+            containerColor = colors.surface,
+            title = { Text("Playlist baru", color = colors.textPrimary) },
+            text = {
+                SpofyInputField(
+                    value = newPlaylistDraftName,
+                    onValueChange = { newPlaylistDraftName = it },
+                    placeholder = "Nama playlist baru..."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = newPlaylistDraftName.trim()
+                        if (trimmed.isNotEmpty() && targetForNewPl != null) {
+                            viewModel.createPlaylistAndAddTrack(trimmed, targetForNewPl)
+                        }
+                        showNewPlaylistDialog = false
+                    }
+                ) {
+                    Text("Buat", color = colors.accentPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewPlaylistDialog = false }) {
+                    Text("Batal", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     var lastDetailState by remember { mutableStateOf(searchState) }
@@ -1258,11 +1464,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         modifier = Modifier.fillMaxSize()
     ) {
         val displayState = if (searchState.detailTitle != null) searchState else lastDetailState
+        val detailBottomReserve = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 28.dp
         SearchDetailModalSheet(
             state = displayState,
             activeTrackId = activeTrack?.id,
             favoriteTrackIds = favoriteTrackIds,
+            savedTrackIds = savedTrackIds,
             reduceMotion = reduceMotion,
+            bottomReserve = detailBottomReserve,
             onCloseDetail = viewModel::closeSearchDetail,
             onPlayTrack = viewModel::playTrack,
             onOpenTrackActions = {
@@ -1270,7 +1479,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 actionTargetTrack = it
             },
             onToggleFavoriteTrack = viewModel::toggleFavorite,
-            onOpenAlbum = viewModel::openAlbumDetail
+            onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+            onOpenAlbum = viewModel::openAlbumDetail,
+            onOpenArtistByName = viewModel::openArtistByName,
+            onDownloadTracksOffline = viewModel::pinTracksOffline
         )
     }
 
@@ -1535,6 +1747,7 @@ private fun LiquidMorphingBottomDock(
     reduceMotion: Boolean,
     tickersActive: Boolean,
     expandProgressState: androidx.compose.runtime.State<Float>,
+    hazeState: HazeState? = null,
     onSelectTab: (SpofyTab) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -1581,6 +1794,7 @@ private fun LiquidMorphingBottomDock(
             FloatingGlassBottomNavBar(
                 selectedTab = selectedTab,
                 reduceMotion = reduceMotion,
+                hazeState = hazeState,
                 onSelectTab = onSelectTab
             )
         }
@@ -1608,28 +1822,61 @@ private fun LiquidMorphingBottomDock(
                         }
                     }
             ) {
-                val p = expandProgressState.value.coerceIn(0f, 1f)
-                val widthP = ((p - 0.18f) / 0.82f).coerceIn(0f, 1f)
-                val cornerDp = (32f - 10f * widthP).dp
-                val artCornerDp = (24f - 14f * widthP).dp
-                val contentAlpha = ((widthP - 0.22f) / 0.55f).coerceIn(0f, 1f)
-                val ringAlpha = (1f - widthP * 3.0f).coerceIn(0f, 1f)
-                val capsuleShape = RoundedCornerShape(cornerDp)
+                val capsuleCornerShape = remember { RoundedCornerShape(32.dp) }
+                val showExpandedRow by remember {
+                    derivedStateOf {
+                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        widthP > 0.22f
+                    }
+                }
+                val controlsEnabled by remember {
+                    derivedStateOf { expandProgressState.value > 0.72f }
+                }
+                val marqueeActive by remember(tickersActive) {
+                    derivedStateOf { tickersActive && expandProgressState.value > 0.92f }
+                }
+                val showProgressBar by remember(tickersActive) {
+                    derivedStateOf { tickersActive && expandProgressState.value > 0.45f }
+                }
+                val showRing by remember {
+                    derivedStateOf {
+                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        (1f - widthP * 3.0f) > 0.01f
+                    }
+                }
 
+                val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .liquidGlassContainer(colors = colors, shape = capsuleShape, elevation = 0.dp)
-                        .clip(capsuleShape)
+                        .clip(capsuleCornerShape)
+                        .then(
+                            if (hazeState != null) {
+                                Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                            } else {
+                                Modifier.liquidGlassContainer(colors = colors, shape = capsuleCornerShape)
+                            }
+                        )
                         .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
                 ) {
                     // Artwork sits centered at p=0 (8dp inset on 64dp puck) and stays at 8dp start inset at p=1!
+                    val artClipCache = remember { object { var lastCornerDp = -1f; var lastShape: RoundedCornerShape = RoundedCornerShape(24.dp) } }
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 8.dp)
                             .size(48.dp)
-                            .clip(RoundedCornerShape(artCornerDp))
+                            .graphicsLayer {
+                                val pNow = expandProgressState.value.coerceIn(0f, 1f)
+                                val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                val cornerDp = 24f - 14f * widthP
+                                if (kotlin.math.abs(cornerDp - artClipCache.lastCornerDp) >= 0.4f) {
+                                    artClipCache.lastCornerDp = cornerDp
+                                    artClipCache.lastShape = RoundedCornerShape(cornerDp.dp)
+                                }
+                                shape = artClipCache.lastShape
+                                clip = true
+                            }
                             .background(colors.surfaceMuted),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1660,12 +1907,15 @@ private fun LiquidMorphingBottomDock(
                     }
 
                     // Title / lyrics / transport fade + slide smoothly inside expanded capsule
-                    if (contentAlpha > 0.01f) {
+                    if (showExpandedRow) {
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(start = 66.dp, end = 6.dp)
                                 .graphicsLayer {
+                                    val pNow = expandProgressState.value.coerceIn(0f, 1f)
+                                    val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                    val contentAlpha = ((widthP - 0.22f) / 0.55f).coerceIn(0f, 1f)
                                     alpha = contentAlpha
                                     translationX = (1f - contentAlpha) * 14.dp.toPx()
                                 },
@@ -1679,7 +1929,7 @@ private fun LiquidMorphingBottomDock(
                                     color = colors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = if (tickersActive && p > 0.92f) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                                    modifier = if (marqueeActive) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                                 )
                                 if (tickersActive) {
                                     MiniPlayerLyricStrip(
@@ -1703,7 +1953,6 @@ private fun LiquidMorphingBottomDock(
                                 }
                             }
 
-                            val controlsEnabled = p > 0.72f
                             IconButton(
                                 onClick = onSkipPrev,
                                 enabled = controlsEnabled,
@@ -1756,12 +2005,14 @@ private fun LiquidMorphingBottomDock(
                         }
 
                         // Thin bottom progress hairline fades in as capsule finishes expanding
-                        if (tickersActive && p > 0.45f) {
+                        if (showProgressBar) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .graphicsLayer { alpha = ((p - 0.45f) / 0.50f).coerceIn(0f, 1f) }
+                                    .graphicsLayer {
+                                        alpha = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.50f).coerceIn(0f, 1f)
+                                    }
                             ) {
                                 MiniPlayerProgressBar(
                                     positionMsFlow = positionMsFlow,
@@ -1774,16 +2025,25 @@ private fun LiquidMorphingBottomDock(
                         }
                     }
 
-                    if (ringAlpha > 0.01f) {
-                        MorphingPuckProgressRing(
-                            positionMsFlow = positionMsFlow,
-                            durationMs = duration,
-                            isPlaying = isPlaying && hasTrack && tickersActive,
-                            ringAlpha = ringAlpha,
-                            color = colors.accentPrimary,
-                            isDark = colors.background.luminance() < 0.5f,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    if (showRing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                    alpha = (1f - widthP * 3.0f).coerceIn(0f, 1f)
+                                }
+                        ) {
+                            MorphingPuckProgressRing(
+                                positionMsFlow = positionMsFlow,
+                                durationMs = duration,
+                                isPlaying = isPlaying && hasTrack && tickersActive,
+                                ringAlpha = 1f,
+                                color = colors.accentPrimary,
+                                isDark = colors.background.luminance() < 0.5f,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
@@ -1795,15 +2055,17 @@ private fun LiquidMorphingBottomDock(
 private fun FloatingGlassBottomNavBar(
     selectedTab: SpofyTab,
     reduceMotion: Boolean,
+    hazeState: HazeState? = null,
     onSelectTab: (SpofyTab) -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
     val tabs = SpofyTab.entries
     val animatedIdxState = animateFloatAsState(
         targetValue = selectedTab.ordinal.toFloat(),
         animationSpec = if (reduceMotion) tween(1) else spring(
-            dampingRatio = 0.88f,
-            stiffness = 950f
+            dampingRatio = 0.90f,
+            stiffness = 780f
         ),
         label = "NavDropletIndex"
     )
@@ -1812,22 +2074,24 @@ private fun FloatingGlassBottomNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
-            .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
+            .clip(CircleShape)
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                } else {
+                    Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
+                }
+            )
             .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
         SoftLiquidDroplet(
-            accentStart = colors.accentTint,
+            accentStart = colors.accentPrimary,
             accentEnd = colors.accentPrimary,
             modifier = Modifier
                 .fillMaxWidth(1f / tabs.size.toFloat())
                 .fillMaxHeight()
                 .graphicsLayer {
-                    val idxVal = animatedIdxState.value
-                    val dist = kotlin.math.abs(idxVal - selectedTab.ordinal.toFloat()).coerceIn(0f, 1f)
-                    translationX = size.width * idxVal
-                    scaleX = if (reduceMotion) 1f else 1f + dist * 0.12f
-                    scaleY = if (reduceMotion) 1f else 1f - dist * 0.05f
-                    transformOrigin = TransformOrigin.Center
+                    translationX = size.width * animatedIdxState.value
                 }
         )
 
@@ -1837,7 +2101,7 @@ private fun FloatingGlassBottomNavBar(
         ) {
             tabs.forEach { tab ->
                 val isSelected = tab == selectedTab
-                val fgColor = if (isSelected) colors.textPrimary else colors.textSecondary
+                val fgColor = if (isSelected) colors.onAccent else colors.textPrimary.copy(alpha = 0.78f)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -1855,9 +2119,7 @@ private fun FloatingGlassBottomNavBar(
                         imageVector = tab.icon,
                         contentDescription = tab.navLabel,
                         tint = fgColor,
-                        modifier = Modifier
-                            .size(21.dp)
-                            .liquidTabSelectionMotion(selected = isSelected, reduceMotion = reduceMotion)
+                        modifier = Modifier.size(21.dp)
                     )
                     Text(
                         text = tab.navLabel,
@@ -1883,12 +2145,14 @@ private fun FloatingMiniPlayerDock(
     bluetoothOffsetMs: Int,
     reduceMotion: Boolean,
     tickersActive: Boolean = true,
+    hazeState: HazeState? = null,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
     onSkipNext: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
     val shape = RoundedCornerShape(22.dp)
     val duration = playbackState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
@@ -1898,7 +2162,14 @@ private fun FloatingMiniPlayerDock(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassContainer(colors = colors, shape = shape, elevation = 0.dp)
+            .clip(shape)
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                } else {
+                    Modifier.liquidGlassContainer(colors = colors, shape = shape)
+                }
+            )
             .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2074,15 +2345,15 @@ private fun MiniPlayerLyricStrip(
     reduceMotion: Boolean
 ) {
     val colors = LocalSpofyColors.current
-    val effectivePosMs by rememberSmoothPositionMs(
-        positionMsFlow = positionMsFlow,
-        isPlaying = isPlaying,
-        trackOffsetMs = lyricsState.trackOffsetMs,
-        bluetoothOffsetMs = bluetoothOffsetMs,
-        throttleMs = 50L
-    )
     val lines = lyricsState.parsed.lines
     val isSynced = lyricsState.parsed.tier != com.spofy.app.data.db.SyncTier.PLAIN && lines.isNotEmpty()
+    val effectivePosMs by rememberSmoothPositionMs(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying && isSynced && !isBuffering && !isError,
+        trackOffsetMs = lyricsState.trackOffsetMs,
+        bluetoothOffsetMs = bluetoothOffsetMs,
+        throttleMs = 75L
+    )
     val activeIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
         resolveActiveLyricIndex(lyricsState, effectivePosMs)
     }
@@ -2134,28 +2405,42 @@ private fun MiniPlayerLyricStrip(
                 val words = remember(rawLine) { rawLine.split(" ") }
                 val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
                 val partialFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
-                val scrollState = rememberScrollState()
-                LaunchedEffect(rawLine) {
-                    scrollState.scrollTo(0)
-                }
-                LaunchedEffect(lineProgress, rawLine) {
-                    val maxPx = scrollState.maxValue
-                    if (maxPx > 0) {
-                        val target = (maxPx * ((lineProgress - 0.12f) / 0.78f).coerceIn(0f, 1f)).toInt()
-                        scrollState.scrollTo(target)
+                val panAnim = remember(rawLine) { Animatable(0f) }
+                LaunchedEffect(rawLine, activeIdx, isPlaying, isSynced, activeLine?.startMs, activeLine?.endMs) {
+                    if (!isSynced || activeIdx < 0 || activeLine == null) {
+                        panAnim.snapTo(0f)
+                        return@LaunchedEffect
+                    }
+                    val dur = (activeLine.endMs - activeLine.startMs).coerceAtLeast(400L)
+                    val curEffective = (positionMsFlow.value + lyricsState.trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()).coerceAtLeast(0L)
+                    val curProg = ((curEffective - activeLine.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    panAnim.snapTo(curProg)
+                    if (isPlaying && !reduceMotion && curProg < 1f) {
+                        val remainingMs = ((1f - curProg) * dur).toInt().coerceAtLeast(120)
+                        panAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing)
+                        )
                     }
                 }
-                val annotated = buildAnnotatedString {
-                    words.forEachIndexed { wIdx, word ->
-                        val a = when {
-                            !isSynced || activeIdx < 0 -> 1.0f
-                            wIdx < litWordCount -> 1.0f
-                            wIdx == litWordCount -> 0.42f + 0.58f * partialFrac
-                            else -> 0.42f
-                        }
-                        withStyle(SpanStyle(color = colors.accentTint.copy(alpha = a))) {
-                            append(word)
-                            if (wIdx < words.lastIndex) append(' ')
+                val textWidthRef = remember(rawLine) { object { var px = 0f } }
+                val boxWidthRef = remember(rawLine) { object { var px = 0f } }
+                val partialStep = (partialFrac * 24f).toInt()
+                val baseAccent = colors.accentTint
+                val annotated = remember(rawLine, words, isSynced, activeIdx, litWordCount, partialStep, baseAccent) {
+                    val stepFrac = partialStep / 24f
+                    buildAnnotatedString {
+                        words.forEachIndexed { wIdx, word ->
+                            val a = when {
+                                !isSynced || activeIdx < 0 -> 1.0f
+                                wIdx < litWordCount -> 1.0f
+                                wIdx == litWordCount -> 0.42f + 0.58f * stepFrac
+                                else -> 0.42f
+                            }
+                            withStyle(SpanStyle(color = baseAccent.copy(alpha = a))) {
+                                append(word)
+                                if (wIdx < words.lastIndex) append(' ')
+                            }
                         }
                     }
                 }
@@ -2170,15 +2455,30 @@ private fun MiniPlayerLyricStrip(
                         tint = colors.accentTint,
                         modifier = Modifier.size(13.dp)
                     )
-                    Text(
-                        text = annotated,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        softWrap = false,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(scrollState, enabled = false)
-                    )
+                            .clipToBounds()
+                            .onSizeChanged { boxWidthRef.px = it.width.toFloat() }
+                    ) {
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                            onTextLayout = { layout ->
+                                textWidthRef.px = layout.size.width.toFloat()
+                            },
+                            modifier = Modifier
+                                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                                .graphicsLayer {
+                                    val overflow = (textWidthRef.px - boxWidthRef.px).coerceAtLeast(0f)
+                                    val p = ((panAnim.value - 0.12f) / 0.78f).coerceIn(0f, 1f)
+                                    translationX = -overflow * p
+                                }
+                        )
+                    }
                 }
             }
             else -> Text(
@@ -2203,16 +2503,17 @@ private fun MorphingPuckProgressRing(
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val effectivePosMs by rememberSmoothPositionMs(
+    val effectivePosMsState = rememberSmoothPositionMs(
         positionMsFlow = positionMsFlow,
         isPlaying = isPlaying,
         trackOffsetMs = 0,
         bluetoothOffsetMs = 0,
-        throttleMs = 120L
+        throttleMs = 200L
     )
-    val trackFraction = (effectivePosMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    val safeDur = durationMs.coerceAtLeast(1L).toFloat()
     Box(
         modifier = modifier.drawBehind {
+            val trackFraction = (effectivePosMsState.value.toFloat() / safeDur).coerceIn(0f, 1f)
             // Draw strictly as a circle hugging the 64dp artwork puck (never stretches to an oval!)
             val strokePx = 2.4.dp.toPx()
             val ringDia = size.height - strokePx - 3.dp.toPx()
@@ -2253,21 +2554,25 @@ private fun MiniPlayerProgressBar(
     color: Color,
     trackColor: Color
 ) {
-    val posMs by rememberSmoothPositionMs(
+    val posMsState = rememberSmoothPositionMs(
         positionMsFlow = positionMsFlow,
         isPlaying = isPlaying,
         trackOffsetMs = 0,
         bluetoothOffsetMs = 0,
-        throttleMs = 120L
+        throttleMs = 200L
     )
-    val progress = (posMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-    LinearProgressIndicator(
-        progress = { progress },
+    val safeDur = durationMs.coerceAtLeast(1L).toFloat()
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.5.dp),
-        color = color,
-        trackColor = trackColor
+            .height(2.5.dp)
+            .drawBehind {
+                val progress = (posMsState.value.toFloat() / safeDur).coerceIn(0f, 1f)
+                drawRect(color = trackColor, size = size)
+                if (progress > 0f) {
+                    drawRect(color = color, size = Size(size.width * progress, size.height))
+                }
+            }
     )
 }
 

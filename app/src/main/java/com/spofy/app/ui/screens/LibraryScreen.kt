@@ -453,51 +453,54 @@ fun LibraryScreen(
                             )
                         }
                     } else if (isGridView) {
-                        item(key = "pl-grid-block", contentType = "grid") {
-                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                displayedPlaylists.chunked(2).forEach { pair ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        val gridPairs = displayedPlaylists.chunked(2)
+                        itemsIndexed(
+                            items = gridPairs,
+                            key = { _, pair -> "plgrid_${pair.joinToString("_") { it.id }}" },
+                            contentType = { _, _ -> "playlist_grid_row" }
+                        ) { _, pair ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { pl ->
+                                    val plTracks = playlistTracksMap[pl.id].orEmpty()
+                                    val arts = remember(plTracks) { plTracks.mapNotNull { it.track.artworkUri } }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onSelectPlaylist(pl.id) },
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        pair.forEach { pl ->
-                                            val plTracks = playlistTracksMap[pl.id].orEmpty()
-                                            val arts = remember(plTracks) { plTracks.mapNotNull { it.track.artworkUri } }
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clickable { onSelectPlaylist(pl.id) },
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                PlaylistCollageArtwork(
-                                                    artworkUris = arts,
-                                                    size = 160.dp,
-                                                    cornerRadius = 8.dp,
-                                                    isMixed = pl.automixEnabled,
-                                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                                                )
-                                                Text(
-                                                    pl.name,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = colors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    if (pl.automixEnabled) {
-                                                        Icon(Icons.Rounded.Tune, null, tint = colors.accentPrimary, modifier = Modifier.size(13.dp))
-                                                    }
-                                                    Text(
-                                                        text = if (pl.automixEnabled) "Mixed • ${plTracks.size}" else "Playlist • ${plTracks.size}",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = if (pl.automixEnabled) colors.accentPrimary else colors.textSecondary
-                                                    )
-                                                }
+                                        PlaylistCollageArtwork(
+                                            artworkUris = arts,
+                                            size = 160.dp,
+                                            cornerRadius = 8.dp,
+                                            isMixed = pl.automixEnabled,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                        )
+                                        Text(
+                                            pl.name,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (pl.automixEnabled) {
+                                                Icon(Icons.Rounded.Tune, null, tint = colors.accentPrimary, modifier = Modifier.size(13.dp))
                                             }
+                                            Text(
+                                                text = if (pl.automixEnabled) "Mixed • ${plTracks.size}" else "Playlist • ${plTracks.size}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (pl.automixEnabled) colors.accentPrimary else colors.textSecondary
+                                            )
                                         }
-                                        if (pair.size == 1) Box(Modifier.weight(1f))
                                     }
                                 }
+                                if (pair.size == 1) Box(Modifier.weight(1f))
                             }
                         }
                     } else {
@@ -1043,7 +1046,7 @@ fun FavoritesDetailOverlay(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Lagu yang Disukai",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            style = MaterialTheme.typography.displayLarge,
                             color = Color.White
                         )
                         Text(
@@ -1107,7 +1110,7 @@ fun FavoritesDetailOverlay(
                         EmptyStateCard(
                             title = if (favoriteTracks.isEmpty()) "Belum ada lagu favorit" else "Tidak ditemukan",
                             message = if (favoriteTracks.isEmpty()) {
-                                "Ketuk ikon hati di pemutar atau menu lagu untuk menyimpan favoritmu di sini."
+                                "Ketuk ikon + di lagu atau pemutar untuk menyimpannya di sini."
                             } else {
                                 "Tidak ada lagu favorit yang cocok dengan \"$favSearchQuery\"."
                             },
@@ -1754,10 +1757,11 @@ fun PlaylistDetailOverlay(
 
                             // Between-track vertical timeline line + Auto / Custom Transition Connector Pill
                             if (playlistSearchQuery.isBlank() && nextRow != null && playlistSortMode == 0) {
-                                val isCustom = transition?.isCustom == true
-                                val connectorLabel = if (isCustom) {
-                                    val presetLabel = transition!!.presetName.lowercase().replaceFirstChar { it.uppercase() }
-                                    "Custom · $presetLabel · ${transition.transitionBars}b"
+                                val activeTransition = transition
+                                val isCustom = activeTransition?.isCustom == true
+                                val connectorLabel = if (activeTransition != null && isCustom) {
+                                    val presetLabel = activeTransition.presetName.lowercase().replaceFirstChar { it.uppercase() }
+                                    "Custom · $presetLabel · ${activeTransition.transitionBars}b"
                                 } else {
                                     "Auto"
                                 }

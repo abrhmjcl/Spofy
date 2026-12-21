@@ -103,6 +103,17 @@ class PreferencesRepository(private val context: Context) {
         context.spofyDataStore.edit { it[key] = clamped }
     }
 
+    suspend fun setEqBands(bandsTenthsDb: List<Int>) {
+        if (bandsTenthsDb.size < 5) return
+        context.spofyDataStore.edit { prefs ->
+            prefs[Keys.EQ_BAND_0] = bandsTenthsDb[0].coerceIn(-120, 120)
+            prefs[Keys.EQ_BAND_1] = bandsTenthsDb[1].coerceIn(-120, 120)
+            prefs[Keys.EQ_BAND_2] = bandsTenthsDb[2].coerceIn(-120, 120)
+            prefs[Keys.EQ_BAND_3] = bandsTenthsDb[3].coerceIn(-120, 120)
+            prefs[Keys.EQ_BAND_4] = bandsTenthsDb[4].coerceIn(-120, 120)
+        }
+    }
+
     suspend fun resetEqBands() {
         context.spofyDataStore.edit { prefs ->
             prefs[Keys.EQ_BAND_0] = 0

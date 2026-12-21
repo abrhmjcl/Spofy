@@ -31,6 +31,8 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 enum class SearchFilterMode {
     SONGS, ALBUMS, ARTISTS, VIDEOS_REMIX
@@ -42,7 +44,9 @@ data class AlbumSummary(
     val artist: String,
     val url: String,
     val artworkUri: String?,
-    val trackCount: Long
+    val trackCount: Long,
+    val category: String = "ALBUM", // ALBUM | SINGLE | COMPILATION | FEATURED
+    val year: Int = 0
 )
 
 data class ArtistSummary(
@@ -136,6 +140,9 @@ class YouTubeMusicClient(
     private val resolvedStreamCache = object : LinkedHashMap<String, CacheEntry<ResolvedAudioStream>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<ResolvedAudioStream>>?): Boolean = size > 24
     }
+    private val lyricsTranslationCache = object : LinkedHashMap<String, CacheEntry<List<String>>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<List<String>>>?): Boolean = size > 20
+    }
 
     private fun <T> getCached(map: LinkedHashMap<String, CacheEntry<T>>, key: String): T? = synchronized(cacheLock) {
         val entry = map[key] ?: return null
@@ -220,22 +227,150 @@ class YouTubeMusicClient(
         val cacheKey = "$country|${trimmed.lowercase()}"
         getCached(suggestionsCache, cacheKey)?.let { return@withContext it }
         if (isTemporarilyRateLimited()) return@withContext emptyList()
-        ensureInitialized(region)
-        val result = runCatching {
-            ServiceList.YouTube.suggestionExtractor
-                .suggestionList(trimmed)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .take(5)
+
+        // Prefer music-focused InnerTube suggestions (includes exact artist/song entities)
+        val innerSuggestions = runCatching {
+            fetchInnerTubeSuggestions(trimmed, country)
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
             if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+        }.getOrDefault(emptyList())
+
+        val result = if (innerSuggestions.isNotEmpty()) {
+            innerSuggestions
+        } else if (!isTemporarilyRateLimited()) {
+            ensureInitialized(region)
+            runCatching {
+                ServiceList.YouTube.suggestionExtractor
+                    .suggestionList(trimmed)
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase() }
+                    .take(6)
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
         }
-            .getOrDefault(emptyList())
+
         if (result.isNotEmpty()) {
             putCached(suggestionsCache, cacheKey, result, SEARCH_CACHE_TTL_MS)
         }
         result
+    }
+
+    private fun fetchInnerTubeSuggestions(query: String, countryCode: String): List<String> {
+        val payload = buildWebRemixContext(countryCode).apply {
+            put("input", query)
+        }
+        val json = postInnerTube("music/get_search_suggestions", payload) ?: return emptyList()
+        val sections = json.optJSONArray("contents") ?: return emptyList()
+        val out = LinkedHashMap<String, String>()
+        for (i in 0 until sections.length()) {
+            val items = sections.optJSONObject(i)
+                ?.optJSONObject("searchSuggestionsSectionRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (j in 0 until items.length()) {
+                val entry = items.optJSONObject(j) ?: continue
+                entry.optJSONObject("searchSuggestionRenderer")?.let { sr ->
+                    val text = extractRunsText(sr.optJSONObject("suggestion")).trim()
+                    if (text.isNotBlank()) out.putIfAbsent(text.lowercase(), text)
+                }
+                entry.optJSONObject("musicResponsiveListItemRenderer")?.let { mr ->
+                    val cols = mr.optJSONArray("flexColumns")
+                    val text = extractRunsText(
+                        cols?.optJSONObject(0)
+                            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                            ?.optJSONObject("text")
+                    ).trim()
+                    if (text.isNotBlank()) out.putIfAbsent(text.lowercase(), text)
+                }
+                if (out.size >= 6) break
+            }
+            if (out.size >= 6) break
+        }
+        return out.values.toList().take(6)
+    }
+
+    internal fun rankSearchBundle(query: String, bundle: SearchBundle, filter: SearchFilterMode): SearchBundle {
+        val qNorm = normalizeSearchToken(query)
+        if (qNorm.isBlank()) return bundle
+        val scoredArtists = bundle.artists.map { artist ->
+            artist to scoreQueryMatch(qNorm, artist.name)
+        }
+        val scoredTracks = bundle.tracks.map { track ->
+            val titleScore = scoreQueryMatch(qNorm, track.title)
+            val artistScore = scoreQueryMatch(qNorm, track.artist)
+            track to (titleScore to artistScore)
+        }
+        val bestArtistScore = scoredArtists.maxOfOrNull { it.second } ?: 0
+        val bestTitleScore = scoredTracks.maxOfOrNull { it.second.first } ?: 0
+        val artistIntent = filter == SearchFilterMode.ARTISTS ||
+            (bestArtistScore >= 65 && bestArtistScore >= bestTitleScore - 5)
+
+        val rankedArtists = if (filter == SearchFilterMode.SONGS) {
+            when {
+                artistIntent -> scoredArtists
+                    .filter { it.second >= 45 }
+                    .sortedWith(compareByDescending<Pair<ArtistSummary, Int>> { it.second }.thenByDescending { it.first.subscriberCount })
+                    .map { it.first }
+                else -> scoredArtists
+                    .filter { it.second >= 65 }
+                    .sortedWith(compareByDescending<Pair<ArtistSummary, Int>> { it.second }.thenByDescending { it.first.subscriberCount })
+                    .map { it.first }
+            }
+        } else {
+            scoredArtists
+                .sortedWith(compareByDescending<Pair<ArtistSummary, Int>> { it.second }.thenByDescending { it.first.subscriberCount })
+                .map { it.first }
+        }
+
+        val rankedTracks = if (filter == SearchFilterMode.SONGS) {
+            scoredTracks.sortedByDescending { (_, pair) ->
+                val (tScore, aScore) = pair
+                if (artistIntent) aScore * 2 + tScore else tScore * 2 + aScore
+            }.map { it.first }
+        } else {
+            bundle.tracks
+        }
+
+        return bundle.copy(tracks = rankedTracks, artists = rankedArtists)
+    }
+
+    internal fun isArtistIntentQuery(
+        query: String,
+        artists: List<ArtistSummary>,
+        tracks: List<TrackEntity>
+    ): Boolean {
+        val qNorm = normalizeSearchToken(query)
+        if (qNorm.isBlank() || artists.isEmpty()) return false
+        val bestArtist = artists.maxOfOrNull { scoreQueryMatch(qNorm, it.name) } ?: 0
+        val bestTitle = tracks.maxOfOrNull { scoreQueryMatch(qNorm, it.title) } ?: 0
+        return bestArtist >= 65 && bestArtist >= bestTitle - 5
+    }
+
+    private fun normalizeSearchToken(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun scoreQueryMatch(qNorm: String, candidateRaw: String): Int {
+        val cNorm = normalizeSearchToken(candidateRaw)
+        if (qNorm.isBlank() || cNorm.isBlank()) return 0
+        if (cNorm == qNorm) return 100
+        if (cNorm.startsWith("$qNorm ") || cNorm.startsWith(qNorm)) return 82
+        val qTokens = qNorm.split(" ").filter { it.isNotBlank() }
+        val cTokens = cNorm.split(" ").filter { it.isNotBlank() }.toSet()
+        if ((" $cNorm ").contains(" $qNorm ")) return 70
+        if (cNorm.contains(qNorm)) return 56
+        if (qTokens.isNotEmpty()) {
+            val matched = qTokens.count { qt -> cTokens.any { ct -> ct == qt || (qt.length >= 3 && ct.startsWith(qt)) } }
+            if (matched == qTokens.size) return 60
+            if (matched > 0) return (matched * 38) / qTokens.size
+        }
+        return 0
     }
 
     suspend fun search(
@@ -266,8 +401,9 @@ class YouTubeMusicClient(
                     (filter == SearchFilterMode.ARTISTS && innerResult.artists.isNotEmpty())
                 )
             ) {
-                putCached(searchCache, cacheKey, innerResult, SEARCH_CACHE_TTL_MS)
-                return@withContext innerResult
+                val rankedInner = rankSearchBundle(trimmed, innerResult, filter)
+                putCached(searchCache, cacheKey, rankedInner, SEARCH_CACHE_TTL_MS)
+                return@withContext rankedInner
             }
         }
 
@@ -349,6 +485,7 @@ class YouTubeMusicClient(
             val base = try {
                 primaryDef.await()
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 if (isRateLimitOrLoginError(t)) {
                     tripRateLimitCooldown()
                     throw rateLimitException()
@@ -365,15 +502,144 @@ class YouTubeMusicClient(
                 artists = mergedArtists
             )
         }
-        if (bundle.tracks.isNotEmpty() || bundle.albums.isNotEmpty() || bundle.artists.isNotEmpty()) {
-            putCached(searchCache, cacheKey, bundle, SEARCH_CACHE_TTL_MS)
+        val rankedFinal = rankSearchBundle(trimmed, bundle, filter)
+        if (rankedFinal.tracks.isNotEmpty() || rankedFinal.albums.isNotEmpty() || rankedFinal.artists.isNotEmpty()) {
+            putCached(searchCache, cacheKey, rankedFinal, SEARCH_CACHE_TTL_MS)
         }
-        bundle
+        rankedFinal
+    }
+
+    internal fun extractInnerTubeBrowseIdFromUrl(url: String): String? {
+        val browseMatch = Regex("""music\.youtube\.com/browse/([A-Za-z0-9_-]+)""").find(url)
+        if (browseMatch != null) return browseMatch.groupValues[1]
+        val listMatch = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(url)
+        if (listMatch != null) {
+            val listId = listMatch.groupValues[1]
+            return if (listId.startsWith("VL") || listId.startsWith("MPREb_")) listId else "VL$listId"
+        }
+        return null
+    }
+
+    internal fun isLikelyArtistChannel(pageType: String, browseId: String, subtitle: String): Boolean {
+        if (browseId.isBlank()) return false
+        if (pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") return false
+        val sub = subtitle.trim()
+        if (sub.startsWith("Profile", ignoreCase = true) || sub.startsWith("Profil", ignoreCase = true)) return false
+        if (sub.contains("@")) return false
+        if (pageType == "MUSIC_PAGE_TYPE_ARTIST") return true
+        return browseId.startsWith("UC") && (
+            sub.startsWith("Artist", ignoreCase = true) ||
+                sub.startsWith("Artis", ignoreCase = true)
+            )
+    }
+
+    internal fun collectSearchItemsForTest(
+        json: JSONObject,
+        filter: SearchFilterMode,
+        nowMs: Long = 0L
+    ): SearchBundle {
+        val tracks = mutableListOf<TrackEntity>()
+        val artists = mutableListOf<ArtistSummary>()
+        collectSearchItemsRecursively(json, filter, tracks, artists, nowMs)
+        return SearchBundle(
+            tracks = tracks.distinctBy { it.externalId },
+            artists = artists.distinctBy { it.name.lowercase() }
+        )
+    }
+
+    suspend fun translateLyricsToIndonesian(
+        trackId: String,
+        lines: List<String>
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (lines.isEmpty()) return@withContext Result.success(emptyList())
+        val cacheKey = "$trackId|${lines.size}|${lines.hashCode()}"
+        getCached(lyricsTranslationCache, cacheKey)?.let { return@withContext Result.success(it) }
+
+        val out = MutableList(lines.size) { "" }
+        val nonBlankIndices = lines.indices.filter { lines[it].isNotBlank() }
+        if (nonBlankIndices.isEmpty()) return@withContext Result.success(out)
+
+        // Chunk non-blank lines under 380 UTF-8 bytes to stay safely within MyMemory's 500-byte query limit
+        val chunks = mutableListOf<List<Int>>()
+        var current = mutableListOf<Int>()
+        var currentBytes = 0
+        for (idx in nonBlankIndices) {
+            val lineBytes = lines[idx].trim().toByteArray(StandardCharsets.UTF_8).size
+            val separatorBytes = if (current.isEmpty()) 0 else 1
+            if (current.isNotEmpty() && currentBytes + separatorBytes + lineBytes > 380) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentBytes = 0
+            }
+            current.add(idx)
+            currentBytes += (if (current.size == 1) 0 else 1) + lineBytes
+        }
+        if (current.isNotEmpty()) chunks.add(current)
+
+        for (chunk in chunks) {
+            val joined = chunk.joinToString("\n") { lines[it].trim() }
+            val translatedChunk = requestMyMemoryTranslation(joined)
+                .getOrElse { return@withContext Result.failure(it) }
+            val splitLines = translatedChunk.split("\n")
+            if (splitLines.size == chunk.size) {
+                chunk.forEachIndexed { pos, origIdx ->
+                    out[origIdx] = splitLines[pos].trim()
+                }
+            } else {
+                for (origIdx in chunk) {
+                    val single = requestMyMemoryTranslation(lines[origIdx].trim())
+                        .getOrElse { return@withContext Result.failure(it) }
+                    out[origIdx] = single.trim()
+                }
+            }
+        }
+        putCached(lyricsTranslationCache, cacheKey, out, LYRICS_TRANSLATION_CACHE_TTL_MS)
+        Result.success(out)
+    }
+
+    private fun requestMyMemoryTranslation(text: String): Result<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return Result.success("")
+        val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("https://api.mymemory.translated.net/get?q=$encoded&langpair=Autodetect%7Cid")
+            .header("User-Agent", "Spofy/1.0")
+            .get()
+            .build()
+        return runCatching {
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Terjemahan gagal (HTTP ${resp.code})")
+                }
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                val status = json.optInt("responseStatus", 200)
+                if (status != 200) {
+                    val details = json.optString("responseDetails", "Batas terjemahan tercapai")
+                    throw IllegalStateException(details.ifBlank { "Batas terjemahan tercapai" })
+                }
+                val translated = json.optJSONObject("responseData")
+                    ?.optString("translatedText")
+                    .orEmpty()
+                if (translated.isBlank()) {
+                    throw IllegalStateException("Hasil terjemahan kosong")
+                }
+                translated
+            }
+        }
     }
 
     suspend fun fetchAlbumOrPlaylistTracks(url: String, region: String = "ID"): List<TrackEntity> =
         withContext(Dispatchers.IO) {
             if (isTemporarilyRateLimited()) throw rateLimitException()
+            val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+            val browseId = extractInnerTubeBrowseIdFromUrl(url)
+            if (browseId != null) {
+                val browseTracks = runCatching {
+                    fetchInnerTubeAlbumTracks(browseId, country)
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+                if (browseTracks.isNotEmpty()) return@withContext browseTracks
+            }
             ensureInitialized(region)
             val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
             val albumTitle = info.name.orEmpty()
@@ -388,6 +654,77 @@ class YouTubeMusicClient(
                 }
             }
         }
+
+    private fun fetchInnerTubeAlbumTracks(browseId: String, countryCode: String): List<TrackEntity> {
+        val payload = buildWebRemixContext(countryCode).apply {
+            put("browseId", browseId)
+        }
+        val json = postInnerTube("browse", payload) ?: return emptyList()
+        val twoCol = json.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+        val twoColHeader = twoCol
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveHeaderRenderer")
+        val header = json.optJSONObject("header")
+        val headerObj = twoColHeader
+            ?: header?.optJSONObject("musicImmersiveHeaderRenderer")
+            ?: header?.optJSONObject("musicDetailHeaderRenderer")
+            ?: header?.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")
+                ?.optJSONObject("header")
+                ?.optJSONObject("musicDetailHeaderRenderer")
+        val albumTitle = extractRunsText(headerObj?.optJSONObject("title")).orEmpty()
+        val albumArtist = extractArtistFromTextObject(headerObj?.optJSONObject("straplineTextOne"))
+            .ifBlank { extractRunsText(headerObj?.optJSONObject("straplineTextOne")).trim() }
+            .ifBlank { extractArtistFromTextObject(headerObj?.optJSONObject("subtitle")) }
+        val albumArt = upgradeArtworkUrl(
+            extractLastThumbnail(
+                headerObj?.optJSONObject("thumbnail")
+                    ?.optJSONObject("croppedSquareThumbnailRenderer")
+                    ?.optJSONObject("thumbnail")
+                    ?: headerObj?.optJSONObject("thumbnail")
+                        ?.optJSONObject("musicThumbnailRenderer")
+                        ?.optJSONObject("thumbnail")
+            )
+        )
+        val collected = mutableListOf<TrackEntity>()
+        val now = System.currentTimeMillis()
+        val secondarySections = twoCol
+            ?.optJSONObject("secondaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+        if (secondarySections != null) {
+            for (i in 0 until secondarySections.length()) {
+                val secObj = secondarySections.optJSONObject(i)
+                val shelf = secObj?.optJSONObject("musicShelfRenderer")
+                    ?: secObj?.optJSONObject("musicPlaylistShelfRenderer")
+                    ?: continue
+                val items = shelf.optJSONArray("contents") ?: continue
+                for (j in 0 until items.length()) {
+                    val row = items.optJSONObject(j)
+                        ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    parseResponsiveItem(row, now, inheritedArtist = albumArtist)?.let { collected.add(it) }
+                }
+            }
+        }
+        if (collected.isEmpty()) {
+            collectTracksRecursively(json, collected, now)
+        }
+        return collected.distinctBy { it.externalId }.map { t ->
+            t.copy(
+                artist = if (albumArtist.isNotBlank() && (t.artist.isBlank() || t.artist == "Unknown Artist")) {
+                    albumArtist
+                } else t.artist,
+                album = t.album.ifBlank { albumTitle },
+                artworkUri = t.artworkUri ?: albumArt
+            )
+        }
+    }
 
     suspend fun fetchArtistTracks(
         channelUrl: String,
@@ -445,66 +782,98 @@ class YouTubeMusicClient(
         val releases = mutableListOf<AlbumSummary>()
         val featured = mutableListOf<AlbumSummary>()
 
-        if (normalizedUrl.contains("/channel/") && !isTemporarilyRateLimited()) {
+        val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+        val channelId = Regex("""/channel/(UC[A-Za-z0-9_-]+)""").find(normalizedUrl)?.groupValues?.get(1)
+        if (!channelId.isNullOrBlank() && !isTemporarilyRateLimited()) {
+            val ytMusicProfile = runCatching {
+                fetchInnerTubeArtistProfile(channelId, artistName, country)
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+            }.getOrNull()
+            if (ytMusicProfile != null) {
+                if (ytMusicProfile.name.isNotBlank()) resolvedName = ytMusicProfile.name
+                if (!ytMusicProfile.artworkUri.isNullOrBlank()) artworkUri = ytMusicProfile.artworkUri
+                if (ytMusicProfile.subscriberCount > 0L) subscriberCount = ytMusicProfile.subscriberCount
+                if (ytMusicProfile.description.isNotBlank()) description = ytMusicProfile.description
+                tracks.addAll(ytMusicProfile.popularTracks)
+                releases.addAll(ytMusicProfile.releases)
+                featured.addAll(ytMusicProfile.featuredPlaylists)
+            }
+        }
+
+        if ((tracks.size < 6 || description.isBlank()) && normalizedUrl.contains("/channel/") && !isTemporarilyRateLimited()) {
             runCatching {
                 val channel = ChannelInfo.getInfo(ServiceList.YouTube, normalizedUrl)
                 val rawChannelName = channel.name.orEmpty().trim()
-                if (rawChannelName.isNotBlank()) {
+                if (rawChannelName.isNotBlank() && resolvedName == artistName) {
                     resolvedName = rawChannelName
                         .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
                         .trim()
                         .ifBlank { artistName }
                 }
-                artworkUri = upgradeArtworkUrl(
-                    channel.avatars.lastOrNull()?.url ?: channel.banners.lastOrNull()?.url
-                )
-                subscriberCount = channel.subscriberCount.coerceAtLeast(0L)
-                description = channel.description.orEmpty()
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
-                    .take(260)
+                if (artworkUri.isNullOrBlank()) {
+                    artworkUri = upgradeArtworkUrl(
+                        channel.avatars.lastOrNull()?.url ?: channel.banners.lastOrNull()?.url
+                    )
+                }
+                if (subscriberCount <= 0L) {
+                    subscriberCount = channel.subscriberCount.coerceAtLeast(0L)
+                }
+                if (description.isBlank()) {
+                    description = stripBioSourceAttribution(
+                        channel.description.orEmpty()
+                            .replace(Regex("""[ \t]+"""), " ")
+                            .trim()
+                    ).take(2200)
+                }
 
-                for (tabHandler in channel.tabs) {
-                    if (isTemporarilyRateLimited()) break
-                    val tabName = tabHandler.contentFilters.firstOrNull().orEmpty().lowercase()
-                    if (tabName.contains("shorts") || tabName.contains("clip")) continue
-                    val items = runCatching {
-                        ChannelTabInfo.getInfo(ServiceList.YouTube, tabHandler).relatedItems
-                    }.getOrDefault(emptyList())
-                    for (item in items) {
-                        when (item) {
-                            is StreamInfoItem -> {
-                                if (tracks.size < 20 && item.duration in 45..900) {
-                                    val ent = item.toTrackEntity()
-                                    tracks.add(
-                                        if (ent.artist == "Unknown Artist") ent.copy(artist = resolvedName) else ent
-                                    )
+                if (tracks.size < 6 || releases.isEmpty()) {
+                    for (tabHandler in channel.tabs) {
+                        if (isTemporarilyRateLimited()) break
+                        val tabName = tabHandler.contentFilters.firstOrNull().orEmpty().lowercase()
+                        if (tabName.contains("shorts") || tabName.contains("clip")) continue
+                        val items = runCatching {
+                            ChannelTabInfo.getInfo(ServiceList.YouTube, tabHandler).relatedItems
+                        }.getOrDefault(emptyList())
+                        for (item in items) {
+                            when (item) {
+                                is StreamInfoItem -> {
+                                    if (tracks.size < 20 && item.duration in 45..900) {
+                                        val ent = item.toTrackEntity()
+                                        tracks.add(
+                                            if (ent.artist == "Unknown Artist") ent.copy(artist = resolvedName) else ent
+                                        )
+                                    }
                                 }
-                            }
-                            is PlaylistInfoItem -> {
-                                val title = item.name.orEmpty()
-                                if (title.isBlank()) continue
-                                val summary = AlbumSummary(
-                                    id = item.url,
-                                    title = title,
-                                    artist = item.uploaderName.orEmpty().ifBlank { resolvedName },
-                                    url = item.url,
-                                    artworkUri = upgradeArtworkUrl(item.thumbnails.lastOrNull()?.url),
-                                    trackCount = item.streamCount
-                                )
-                                val lower = title.lowercase()
-                                if (lower.contains("this is") || lower.contains("radio") ||
-                                    lower.contains("mix") || lower.contains("playlist") ||
-                                    !summary.artist.equals(resolvedName, ignoreCase = true)
-                                ) {
-                                    if (featured.size < 10) featured.add(summary)
-                                } else {
-                                    if (releases.size < 12) releases.add(summary)
+                                is PlaylistInfoItem -> {
+                                    val title = item.name.orEmpty()
+                                    if (title.isBlank()) continue
+                                    val subtitleGuess = item.uploaderName.orEmpty().ifBlank { resolvedName }
+                                    val summary = AlbumSummary(
+                                        id = item.url,
+                                        title = title,
+                                        artist = subtitleGuess,
+                                        url = item.url,
+                                        artworkUri = upgradeArtworkUrl(item.thumbnails.lastOrNull()?.url),
+                                        trackCount = item.streamCount,
+                                        category = classifyReleaseCategory(title, subtitleGuess, isPlaylistLike = false),
+                                        year = extractYearFromText("$title $subtitleGuess")
+                                    )
+                                    val lower = title.lowercase()
+                                    if (lower.contains("this is") || lower.contains("radio") ||
+                                        lower.contains("mix") || lower.contains("playlist") ||
+                                        !summary.artist.equals(resolvedName, ignoreCase = true)
+                                    ) {
+                                        featured.add(summary.copy(category = "FEATURED"))
+                                    } else {
+                                        releases.add(summary)
+                                    }
                                 }
                             }
                         }
+                        if (tracks.size >= 15 && releases.size >= 6) break
                     }
-                    if (tracks.size >= 15 && releases.size >= 6) break
                 }
             }.onFailure { if (isRateLimitOrLoginError(it)) tripRateLimitCooldown() }
         }
@@ -530,9 +899,14 @@ class YouTubeMusicClient(
                     alb.title.contains("mix", ignoreCase = true) ||
                     alb.title.contains("best of", ignoreCase = true)
                 if (isPlaylistLike) {
-                    if (featured.size < 10) featured.add(alb)
+                    featured.add(alb.copy(category = "FEATURED"))
                 } else {
-                    if (releases.size < 10) releases.add(alb)
+                    releases.add(
+                        alb.copy(
+                            category = classifyReleaseCategory(alb.title, alb.artist, isPlaylistLike = false),
+                            year = if (alb.year > 0) alb.year else extractYearFromText("${alb.title} ${alb.artist}")
+                        )
+                    )
                 }
             }
         }
@@ -546,8 +920,10 @@ class YouTubeMusicClient(
                 } else t
             }
             .take(20)
-        val uniqueReleases = releases.distinctBy { it.id }.take(12)
-        val uniqueFeatured = featured.distinctBy { it.id }.take(10)
+        val uniqueReleases = releases
+            .distinctBy { it.id }
+            .sortedWith(compareByDescending<AlbumSummary> { it.year }.thenBy { it.category })
+        val uniqueFeatured = featured.distinctBy { it.id }
         if (artworkUri.isNullOrBlank()) {
             artworkUri = uniqueTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
                 ?: uniqueReleases.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
@@ -563,6 +939,375 @@ class YouTubeMusicClient(
         )
     }
 
+    private fun fetchInnerTubeArtistProfile(
+        channelId: String,
+        fallbackName: String,
+        countryCode: String
+    ): ArtistProfile? {
+        val payload = buildWebRemixContext(countryCode).apply {
+            put("browseId", channelId)
+        }
+        val json = postInnerTube("browse", payload) ?: return null
+        val header = json.optJSONObject("header")?.optJSONObject("musicImmersiveHeaderRenderer")
+            ?: json.optJSONObject("header")?.optJSONObject("musicVisualHeaderRenderer")
+        val resolvedName = extractRunsText(header?.optJSONObject("title"))
+            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { fallbackName }
+        val description = stripBioSourceAttribution(
+            extractRunsText(header?.optJSONObject("description"))
+                .replace(Regex("""[ \t]+"""), " ")
+                .trim()
+        ).take(2200)
+        val artworkUri = upgradeArtworkUrl(
+            extractLastThumbnail(
+                header?.optJSONObject("thumbnail")
+                    ?.optJSONObject("musicThumbnailRenderer")
+                    ?.optJSONObject("thumbnail")
+            ) ?: extractLastThumbnail(
+                header?.optJSONObject("foregroundThumbnail")
+                    ?.optJSONObject("musicThumbnailRenderer")
+                    ?.optJSONObject("thumbnail")
+            )
+        )
+        val subText = extractRunsText(
+            header?.optJSONObject("subscriptionButton")
+                ?.optJSONObject("subscribeButtonRenderer")
+                ?.optJSONObject("subscriberCountText")
+        )
+        val subscriberCount = parseCompactCount(subText)
+
+        val popularTracks = mutableListOf<TrackEntity>()
+        val releases = mutableListOf<AlbumSummary>()
+        val featured = mutableListOf<AlbumSummary>()
+        val now = System.currentTimeMillis()
+
+        val sections = json.optJSONObject("contents")
+            ?.optJSONObject("singleColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+
+        if (sections != null) {
+            for (i in 0 until sections.length()) {
+                val sec = sections.optJSONObject(i) ?: continue
+                // Top / Popular songs shelf (ordered by YouTube Music play popularity!)
+                sec.optJSONObject("musicShelfRenderer")?.let { shelf ->
+                    val title = extractRunsText(shelf.optJSONObject("title")).lowercase()
+                    val isSongsShelf = title.isBlank() ||
+                        title.contains("song") ||
+                        title.contains("lagu") ||
+                        title.contains("top")
+                    if (isSongsShelf) {
+                        val contents = shelf.optJSONArray("contents")
+                        if (contents != null) {
+                            for (j in 0 until contents.length()) {
+                                val row = contents.optJSONObject(j)
+                                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                                parseResponsiveItem(row, now)?.let { tr ->
+                                    val fixed = if (tr.artist.isBlank() || tr.artist == "Unknown Artist") {
+                                        tr.copy(artist = resolvedName)
+                                    } else tr
+                                    popularTracks.add(fixed)
+                                }
+                            }
+                        }
+                    }
+                }
+                // Albums / Singles / Compilations / Featured Playlists carousels
+                sec.optJSONObject("musicCarouselShelfRenderer")?.let { carousel ->
+                    val hdrObj = carousel.optJSONObject("header")
+                        ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                    val hdrTitle = extractRunsText(hdrObj?.optJSONObject("title")).lowercase()
+                    val skipSection = hdrTitle.contains("video") ||
+                        hdrTitle.contains("clip") ||
+                        hdrTitle.contains("short") ||
+                        hdrTitle.contains("fans might") ||
+                        hdrTitle.contains("penggemar") ||
+                        hdrTitle.contains("serupa")
+                    if (skipSection) return@let
+
+                    val sectionCategory = when {
+                        hdrTitle.contains("compil") || hdrTitle.contains("kompil") -> "COMPILATION"
+                        hdrTitle.contains("single") || hdrTitle.contains("ep") -> "SINGLE"
+                        hdrTitle.contains("album") || hdrTitle.contains("rilis") -> "ALBUM"
+                        hdrTitle.contains("playlist") || hdrTitle.contains("featured") || hdrTitle.contains("tampil") -> "FEATURED"
+                        else -> "ALBUM"
+                    }
+
+                    val previewItems = mutableListOf<AlbumSummary>()
+                    val contents = carousel.optJSONArray("contents")
+                    if (contents != null) {
+                        for (j in 0 until contents.length()) {
+                            val twoRow = contents.optJSONObject(j)
+                                ?.optJSONObject("musicTwoRowItemRenderer") ?: continue
+                            parseArtistReleaseTwoRow(twoRow, sectionCategory, resolvedName)?.let { previewItems.add(it) }
+                        }
+                    }
+
+                    // Follow "More" / "Lihat semua" browse endpoint to retrieve ALL releases without truncation!
+                    val moreEndpoint = hdrObj?.optJSONObject("moreContentButton")
+                        ?.optJSONObject("buttonRenderer")
+                        ?.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?: hdrObj?.optJSONObject("title")
+                            ?.optJSONArray("runs")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("browseEndpoint")
+
+                    val moreBrowseId = moreEndpoint?.optString("browseId").orEmpty()
+                    val moreParams = moreEndpoint?.optString("params").orEmpty().takeIf { it.isNotBlank() }
+
+                    val fullItems = if (moreBrowseId.isNotBlank() && !isTemporarilyRateLimited()) {
+                        val fetched = runCatching {
+                            fetchAllArtistShelfReleases(
+                                browseId = moreBrowseId,
+                                params = moreParams,
+                                defaultCategory = sectionCategory,
+                                fallbackArtist = resolvedName,
+                                countryCode = countryCode
+                            )
+                        }.getOrDefault(emptyList())
+                        if (fetched.size >= previewItems.size) fetched else (previewItems + fetched).distinctBy { it.id }
+                    } else {
+                        previewItems
+                    }
+
+                    fullItems.forEach { summary ->
+                        if (summary.category == "FEATURED" || summary.id.startsWith("VL")) {
+                            featured.add(summary.copy(category = "FEATURED"))
+                        } else {
+                            releases.add(summary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (popularTracks.isEmpty() && releases.isEmpty() && description.isBlank() && artworkUri.isNullOrBlank()) {
+            return null
+        }
+
+        return ArtistProfile(
+            name = resolvedName,
+            artworkUri = artworkUri,
+            subscriberCount = subscriberCount,
+            description = description,
+            popularTracks = popularTracks.distinctBy { it.externalId }.take(20),
+            releases = releases
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<AlbumSummary> { it.year }.thenBy { it.title.lowercase() }),
+            featuredPlaylists = featured.distinctBy { it.id }
+        )
+    }
+
+    private fun parseArtistReleaseTwoRow(
+        twoRow: JSONObject,
+        sectionCategory: String,
+        resolvedName: String
+    ): AlbumSummary? {
+        val browseId = twoRow.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId")
+            .orEmpty()
+        if (browseId.isBlank() || browseId.startsWith("UC")) return null
+        val itemTitle = extractRunsText(twoRow.optJSONObject("title")).trim()
+        if (itemTitle.isBlank()) return null
+        val subtitleText = extractRunsText(twoRow.optJSONObject("subtitle")).trim()
+        val thumb = upgradeArtworkUrl(
+            extractLastThumbnail(
+                twoRow.optJSONObject("thumbnailRenderer")
+                    ?.optJSONObject("musicThumbnailRenderer")
+                    ?.optJSONObject("thumbnail")
+            )
+        )
+        val url = when {
+            browseId.startsWith("VL") -> "https://music.youtube.com/playlist?list=${browseId.removePrefix("VL")}"
+            else -> "https://music.youtube.com/browse/$browseId"
+        }
+        val finalCategory = if (browseId.startsWith("VL")) {
+            "FEATURED"
+        } else {
+            classifyReleaseCategory(itemTitle, subtitleText, fallbackCategory = sectionCategory)
+        }
+        val cleanSubtitle = if (finalCategory == "FEATURED") {
+            subtitleText
+                .replace(Regex("""\s*[•·]\s*YouTube\s+Music""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""YouTube\s+Music""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { "Playlist" }
+        } else {
+            subtitleText
+        }
+        val year = extractYearFromText(subtitleText).takeIf { it > 0 } ?: extractYearFromText(itemTitle)
+        return AlbumSummary(
+            id = browseId,
+            title = itemTitle,
+            artist = cleanSubtitle.ifBlank { resolvedName },
+            url = url,
+            artworkUri = thumb,
+            trackCount = 0L,
+            category = finalCategory,
+            year = year
+        )
+    }
+
+    private fun fetchAllArtistShelfReleases(
+        browseId: String,
+        params: String?,
+        defaultCategory: String,
+        fallbackArtist: String,
+        countryCode: String
+    ): List<AlbumSummary> {
+        val collected = LinkedHashMap<String, AlbumSummary>()
+        var continuation: String? = null
+        var page = 0
+        while (page < 12 && !isTemporarilyRateLimited()) {
+            val payload = buildWebRemixContext(countryCode).apply {
+                if (continuation == null) {
+                    put("browseId", browseId)
+                    if (!params.isNullOrBlank()) put("params", params)
+                } else {
+                    put("continuation", continuation)
+                }
+            }
+            val endpoint = if (continuation == null) {
+                "browse"
+            } else {
+                val enc = java.net.URLEncoder.encode(continuation, "UTF-8")
+                "browse?continuation=$enc&ctoken=$enc"
+            }
+            val json = postInnerTube(endpoint, payload) ?: break
+            collectTwoRowReleasesRecursively(json, defaultCategory, fallbackArtist, collected)
+            val nextToken = findNextContinuationToken(json)
+            if (nextToken.isNullOrBlank() || nextToken == continuation) break
+            continuation = nextToken
+            page++
+        }
+        return collected.values.toList()
+    }
+
+    private fun collectTwoRowReleasesRecursively(
+        node: Any?,
+        defaultCategory: String,
+        fallbackArtist: String,
+        out: LinkedHashMap<String, AlbumSummary>,
+        depth: Int = 0
+    ) {
+        if (depth > MAX_JSON_DEPTH || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("musicTwoRowItemRenderer")) {
+                    parseArtistReleaseTwoRow(
+                        node.getJSONObject("musicTwoRowItemRenderer"),
+                        defaultCategory,
+                        fallbackArtist
+                    )?.let { out.putIfAbsent(it.id, it) }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectTwoRowReleasesRecursively(node.opt(keys.next()), defaultCategory, fallbackArtist, out, depth + 1)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectTwoRowReleasesRecursively(node.opt(i), defaultCategory, fallbackArtist, out, depth + 1)
+                }
+            }
+        }
+    }
+
+    private fun findNextContinuationToken(node: Any?, depth: Int = 0): String? {
+        if (depth > MAX_JSON_DEPTH || node == null) return null
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("nextContinuationData")?.optString("continuation")
+                    ?.takeIf { it.isNotBlank() }?.let { return it }
+                node.optJSONObject("continuationCommand")?.optString("token")
+                    ?.takeIf { it.isNotBlank() }?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    findNextContinuationToken(node.opt(keys.next()), depth + 1)?.let { return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findNextContinuationToken(node.opt(i), depth + 1)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun classifyReleaseCategory(
+        title: String,
+        subtitle: String,
+        fallbackCategory: String = "ALBUM",
+        isPlaylistLike: Boolean = false
+    ): String {
+        if (isPlaylistLike) return "FEATURED"
+        val sub = subtitle.lowercase()
+        val t = title.lowercase()
+        return when {
+            sub.contains("compil") || sub.contains("kompil") -> "COMPILATION"
+            sub.contains("single") || sub.contains("ep") -> "SINGLE"
+            t.contains("greatest hits") || t.contains("best of") -> "COMPILATION"
+            sub.contains("album") -> "ALBUM"
+            else -> fallbackCategory
+        }
+    }
+
+    private fun extractYearFromText(text: String): Int =
+        Regex("""\b(19\d{2}|20\d{2})\b""").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    private fun stripBioSourceAttribution(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(
+                Regex(
+                    """(?is)\s*(?:\r?\n)+\s*(?:from|dari)\s+wikipedia\b.*$""",
+                ),
+                ""
+            )
+            .replace(
+                Regex(
+                    """(?is)\s*\b(?:from|dari)\s+wikipedia\s*(?:\([^)]*\)|,[^.]*)?\s*under\s+creative\s+commons\b.*$"""
+                ),
+                ""
+            )
+            .replace(
+                Regex(
+                    """(?is)\s*\bcreative\s+commons\s+attribution\b.*$"""
+                ),
+                ""
+            )
+            .trim()
+    }
+
+    private fun parseCompactCount(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        val match = Regex("""([\d.,]+)\s*([KMBJjtRb]*)""").find(raw) ?: return 0L
+        val rawNum = match.groupValues[1]
+        val unit = match.groupValues[2].lowercase()
+        val numStr = if (unit.isBlank() && Regex("""^\d{1,3}(?:[.,]\d{3})+$""").matches(rawNum)) {
+            rawNum.replace(",", "").replace(".", "")
+        } else {
+            rawNum.replace(",", ".")
+        }
+        val num = numStr.toDoubleOrNull() ?: return 0L
+        val mult = when {
+            unit.startsWith("b") -> 1_000_000_000.0
+            unit.startsWith("m") || unit.startsWith("jt") -> 1_000_000.0
+            unit.startsWith("k") || unit.startsWith("rb") -> 1_000.0
+            else -> 1.0
+        }
+        return (num * mult).toLong().coerceAtLeast(0L)
+    }
+
     suspend fun resolveAudioStream(
         videoIdOrUrl: String,
         region: String = "ID",
@@ -571,6 +1316,10 @@ class YouTubeMusicClient(
         excludeUrl: String? = null
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         val streamKey = "$videoIdOrUrl|$preferM4a"
+        if (forceRefresh || !excludeUrl.isNullOrBlank()) {
+            resolvedStreamCache.remove("$videoIdOrUrl|false")
+            resolvedStreamCache.remove("$videoIdOrUrl|true")
+        }
         if (!forceRefresh) {
             getCached(resolvedStreamCache, streamKey)?.let { cached ->
                 if (cached.expiresAtMs > System.currentTimeMillis() + 120_000L &&
@@ -618,6 +1367,7 @@ class YouTubeMusicClient(
                 putCached(resolvedStreamCache, streamKey, resolved, ttl)
                 return@withContext resolved
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 if (isRateLimitOrLoginError(t)) {
                     tripRateLimitCooldown()
                     throw rateLimitException()
@@ -692,13 +1442,30 @@ class YouTubeMusicClient(
         tracks: MutableList<TrackEntity>,
         artists: MutableList<ArtistSummary>,
         nowMs: Long,
-        depth: Int = 0
+        depth: Int = 0,
+        inheritedArtist: String = ""
     ) {
         if (depth > MAX_JSON_DEPTH || node == null || (tracks.size >= 30 && artists.size >= 8)) return
         when (node) {
             is JSONObject -> {
+                var handledCard = false
                 node.optJSONObject("musicCardShelfRenderer")?.let { card ->
-                    parseInnerTubeArtistCard(card)?.let { artists.add(it) }
+                    handledCard = true
+                    val cardArtist = parseInnerTubeArtistCard(card)
+                    if (cardArtist != null) artists.add(cardArtist)
+                    val cardInheritedArtist = cardArtist?.name ?: inheritedArtist
+                    val cardKeys = card.keys()
+                    while (cardKeys.hasNext()) {
+                        collectSearchItemsRecursively(
+                            card.opt(cardKeys.next()),
+                            filter,
+                            tracks,
+                            artists,
+                            nowMs,
+                            depth + 1,
+                            cardInheritedArtist
+                        )
+                    }
                 }
                 node.optJSONObject("musicResponsiveListItemRenderer")?.let { renderer ->
                     val browseEndpoint = renderer.optJSONObject("navigationEndpoint")
@@ -709,10 +1476,13 @@ class YouTubeMusicClient(
                         ?.optJSONObject("browseEndpointContextMusicConfig")
                         ?.optString("pageType")
                         .orEmpty()
-                    if (pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC")) {
-                        parseInnerTubeArtistRow(renderer, browseId)?.let { artists.add(it) }
+                    val isChannelRow = pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
+                        pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
+                        browseId.startsWith("UC")
+                    if (isChannelRow) {
+                        parseInnerTubeArtistRow(renderer, browseId, pageType)?.let { artists.add(it) }
                     } else if (filter == SearchFilterMode.SONGS) {
-                        parseResponsiveItem(renderer, nowMs)?.let { entity ->
+                        parseResponsiveItem(renderer, nowMs, inheritedArtist)?.let { entity ->
                             if (entity.durationMs <= 0L || entity.durationMs in 30_000L..900_000L) {
                                 tracks.add(entity)
                             }
@@ -721,12 +1491,31 @@ class YouTubeMusicClient(
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    collectSearchItemsRecursively(node.opt(keys.next()), filter, tracks, artists, nowMs, depth + 1)
+                    val key = keys.next()
+                    if (handledCard && key == "musicCardShelfRenderer") continue
+                    if (key == "musicResponsiveListItemRenderer") continue
+                    collectSearchItemsRecursively(
+                        node.opt(key),
+                        filter,
+                        tracks,
+                        artists,
+                        nowMs,
+                        depth + 1,
+                        inheritedArtist
+                    )
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectSearchItemsRecursively(node.opt(i), filter, tracks, artists, nowMs, depth + 1)
+                    collectSearchItemsRecursively(
+                        node.opt(i),
+                        filter,
+                        tracks,
+                        artists,
+                        nowMs,
+                        depth + 1,
+                        inheritedArtist
+                    )
                 }
             }
         }
@@ -745,9 +1534,7 @@ class YouTubeMusicClient(
             ?.optString("pageType")
             .orEmpty()
         val subtitleText = extractRunsText(card.optJSONObject("subtitle"))
-        val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
-            (browseId.startsWith("UC") && subtitleText.contains("Artist", ignoreCase = true))
-        if (!isArtist || browseId.isBlank()) return null
+        if (!isLikelyArtistChannel(pageType, browseId, subtitleText)) return null
         val name = extractRunsText(titleObj)
         if (name.isBlank()) return null
         val thumb = extractLastThumbnail(
@@ -766,7 +1553,11 @@ class YouTubeMusicClient(
         )
     }
 
-    private fun parseInnerTubeArtistRow(renderer: JSONObject, browseId: String): ArtistSummary? {
+    private fun parseInnerTubeArtistRow(
+        renderer: JSONObject,
+        browseId: String,
+        pageType: String = ""
+    ): ArtistSummary? {
         if (browseId.isBlank()) return null
         val flexCols = renderer.optJSONArray("flexColumns") ?: return null
         val name = extractRunsText(
@@ -780,6 +1571,7 @@ class YouTubeMusicClient(
                 ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
                 ?.optJSONObject("text")
         )
+        if (!isLikelyArtistChannel(pageType, browseId, subtitle)) return null
         val thumb = extractLastThumbnail(
             renderer.optJSONObject("thumbnail")
                 ?.optJSONObject("musicThumbnailRenderer")
@@ -848,7 +1640,11 @@ class YouTubeMusicClient(
         }
     }
 
-    private fun parseResponsiveItem(renderer: JSONObject, nowMs: Long): TrackEntity? {
+    private fun parseResponsiveItem(
+        renderer: JSONObject,
+        nowMs: Long,
+        inheritedArtist: String = ""
+    ): TrackEntity? {
         val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId")
             ?.takeIf { it.isNotBlank() }
             ?: renderer.optJSONObject("overlay")
@@ -913,9 +1709,27 @@ class YouTubeMusicClient(
             durationMs = col2.tokens.firstOrNull { CLOCK_DURATION_REGEX.matches(it) }
                 ?.let(::parseClockDuration) ?: 0L
         }
+        if (durationMs == 0L) {
+            val fixedCols = renderer.optJSONArray("fixedColumns")
+            if (fixedCols != null) {
+                for (i in 0 until fixedCols.length()) {
+                    val textObj = fixedCols.optJSONObject(i)
+                        ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")
+                        ?.optJSONObject("text")
+                    val fixedText = extractRunsText(textObj).trim()
+                    if (CLOCK_DURATION_REGEX.matches(fixedText)) {
+                        durationMs = parseClockDuration(fixedText)
+                        break
+                    }
+                }
+            }
+        }
         if (artist.isBlank()) {
             artist = extractArtistFromTextObject(renderer.optJSONObject("longBylineText"))
                 .ifBlank { extractArtistFromTextObject(renderer.optJSONObject("shortBylineText")) }
+        }
+        if (artist.isBlank() && inheritedArtist.isNotBlank()) {
+            artist = inheritedArtist
         }
         if (artist.isBlank()) {
             artist = "Unknown Artist"
@@ -989,8 +1803,9 @@ class YouTubeMusicClient(
 
     private fun postInnerTube(endpoint: String, payload: JSONObject): JSONObject? {
         if (isTemporarilyRateLimited()) return null
+        val sep = if (endpoint.contains('?')) "&" else "?"
         val req = Request.Builder()
-            .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
+            .url("https://music.youtube.com/youtubei/v1/$endpoint${sep}prettyPrint=false")
             .header("User-Agent", NewPipeDownloaderImpl.USER_AGENT)
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
@@ -1134,6 +1949,7 @@ class YouTubeMusicClient(
         const val WEB_REMIX_CLIENT_VERSION = "1.20250401.01.00"
         const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
         const val RATE_LIMIT_COOLDOWN_MS = 45L * 1000L
+        const val LYRICS_TRANSLATION_CACHE_TTL_MS = 6L * 3_600_000L
         const val MAX_JSON_DEPTH = 48
         val CLOCK_DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
         val PLAY_COUNT_REGEX = Regex(
@@ -1325,10 +2141,11 @@ class YouTubeMusicClient(
         val allUrlStreams = streams.filter { it.isUrl && it.content.startsWith("http") }
         if (allUrlStreams.isEmpty()) return null
         val filtered = if (!excludeUrl.isNullOrBlank()) {
-            allUrlStreams.filter { it.content != excludeUrl }.ifEmpty { allUrlStreams }
+            allUrlStreams.filter { it.content != excludeUrl }
         } else {
             allUrlStreams
         }
+        if (filtered.isEmpty()) return null
         val opusPreferred = filtered.filter {
             it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.OPUS
         }
