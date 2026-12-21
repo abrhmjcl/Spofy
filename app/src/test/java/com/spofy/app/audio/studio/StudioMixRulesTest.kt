@@ -1,10 +1,21 @@
 package com.spofy.app.audio.studio
 
+import android.content.ContextWrapper
+import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.SpofyDao
+import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.remote.YouTubeMusicClient
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -388,5 +399,390 @@ class StudioMixRulesTest {
                 assertTrue("Expected gate modulation contrast (min=$minBlockPeak, max=$maxBlockPeak)", minBlockPeak < maxBlockPeak * 0.85f)
             }
         }
+    }
+
+    @Test
+    fun `spec 1 window cap enforces D_max 13_5s safety floor and 45s ceiling`() {
+        val dMax = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 16,
+            durAMs = 90_000L,
+            durBMs = 300_000L,
+            bpmATenths = 1200,
+            bpmBTenths = 1200
+        )
+        assertEquals(13_500L, dMax)
+
+        // 4s track -> D_max = 600ms; floor 2_000ms MUST be capped to 600ms
+        val tiny4s = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 8,
+            durAMs = 4_000L,
+            durBMs = 20_000L,
+            bpmATenths = 1200,
+            bpmBTenths = 1200
+        )
+        assertEquals(600L, tiny4s)
+
+        // 400s tracks, 16 bars @ 70 BPM = 54.8s -> capped at 45s ceiling
+        val ceil45s = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 16,
+            durAMs = 400_000L,
+            durBMs = 400_000L,
+            bpmATenths = 700,
+            bpmBTenths = 700
+        )
+        assertEquals(45_000L, ceil45s)
+
+        // Static fallback on 20s track (bars=2 -> 3% = 600ms) lifts to 2_000ms floor (<= D_max 3_000ms)
+        val floor2s = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 2,
+            durAMs = 20_000L,
+            durBMs = 20_000L,
+            bpmATenths = null,
+            bpmBTenths = null
+        )
+        assertEquals(2_000L, floor2s)
+    }
+
+    @Test
+    fun `loopRepeatCount enforces loopBars times k less than or equal to transitionBars`() {
+        assertEquals(4, DualDeckStudioEngine.loopRepeatCount(LoopingTransitionStyle.BEAT_2, 8))
+        assertEquals(2, DualDeckStudioEngine.loopRepeatCount(LoopingTransitionStyle.BEAT_4, 8))
+        assertEquals(1, DualDeckStudioEngine.loopRepeatCount(LoopingTransitionStyle.BEAT_4, 4))
+        assertEquals(0, DualDeckStudioEngine.loopRepeatCount(LoopingTransitionStyle.BEAT_8, 4))
+        assertEquals(0, DualDeckStudioEngine.loopRepeatCount(LoopingTransitionStyle.NONE, 8))
+    }
+
+    @Test
+    fun `echo to none and resetCrossfadeWrap leave zero stale FX bleed`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val sineA = ShortArray(sr * 2 * 2) { idx ->
+            val frame = idx / 2
+            (sin(2.0 * PI * 440.0 * frame / sr) * 20_000.0).toInt().toShort()
+        }
+        val block = 1024
+        val out = FloatArray(block * 2)
+
+        val dsp = TransitionDspKernel.TransitionDspState(sr)
+        val echoState = StudioUiState(
+            volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE,
+            bassStyle = BassSwapStyle.NONE,
+            eqStyle = EqTransitionStyle.NONE,
+            filterStyle = FilterTransitionStyle.NONE,
+            effectStyle = EffectTransitionStyle.ECHO_HALF_OUT_END,
+            customEffectMix = 0.9f,
+            deckABpmTenths = 1200,
+            deckBBpmTenths = 1200
+        )
+        for (step in 0 until 24) {
+            TransitionDspKernel.renderMixBlock(
+                bufA = sineA, bufB = null, framesA = sineA.size / 2, framesB = 0,
+                startFrameA = step * block, startFrameB = 0, tempoRatioB = 1f,
+                numFrames = block, progress = 0.85f, st = echoState, dsp = dsp, outInterleaved = out
+            )
+        }
+        // Switch ECHO -> NONE with silent input: output must be strictly 0.0f
+        val noneState = echoState.copy(effectStyle = EffectTransitionStyle.NONE)
+        TransitionDspKernel.renderMixBlock(
+            bufA = null, bufB = null, framesA = 0, framesB = 0,
+            startFrameA = 0, startFrameB = 0, tempoRatioB = 1f,
+            numFrames = block, progress = 1f, st = noneState, dsp = dsp,
+            outInterleaved = out, inFxTail = true, fxTailGain = 1f
+        )
+        val bleedAfterNone = out.maxOf { abs(it) }
+        assertEquals("Expected zero bleed after ECHO -> NONE, got $bleedAfterNone", 0f, bleedAfterNone, 1e-6f)
+
+        // Prime reverb + delay + flanger + noise + limiter, then resetCrossfadeWrap() and assert zero bleed
+        val revState = echoState.copy(effectStyle = EffectTransitionStyle.REVERB_OUT_END)
+        for (step in 0 until 12) {
+            TransitionDspKernel.renderMixBlock(
+                bufA = sineA, bufB = null, framesA = sineA.size / 2, framesB = 0,
+                startFrameA = step * block, startFrameB = 0, tempoRatioB = 1f,
+                numFrames = block, progress = 0.85f, st = revState, dsp = dsp, outInterleaved = out
+            )
+        }
+        dsp.noiseLp = 0.4f
+        dsp.limiterEnv[0] = 0.9f
+        dsp.flangerBufL[0] = 0.5f
+        dsp.resetCrossfadeWrap()
+        assertEquals(0f, dsp.noiseLp, 0f)
+        assertEquals(0f, dsp.limiterEnv[0], 0f)
+        assertEquals(0, dsp.delayWriteIdx)
+        assertEquals(0, dsp.flangerWriteIdx)
+        assertTrue(dsp.delayLineL.all { it == 0f })
+        assertTrue(dsp.flangerBufL.all { it == 0f })
+        assertTrue(dsp.combBufsL.all { c -> c.all { it == 0f } })
+        assertTrue(dsp.combLpL.all { it == 0f })
+
+        TransitionDspKernel.renderMixBlock(
+            bufA = null, bufB = null, framesA = 0, framesB = 0,
+            startFrameA = 0, startFrameB = 0, tempoRatioB = 1f,
+            numFrames = block, progress = 1f, st = revState, dsp = dsp,
+            outInterleaved = out, inFxTail = true, fxTailGain = 1f
+        )
+        val bleedAfterWrap = out.maxOf { abs(it) }
+        assertEquals("Expected zero bleed after resetCrossfadeWrap, got $bleedAfterWrap", 0f, bleedAfterWrap, 1e-6f)
+    }
+
+    @Test
+    fun `loop wrap crossfade stays smooth when loop end equals buffer end`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val freq = 220.0
+        val frames = 16_000
+        val sine = ShortArray(frames * 2) { idx ->
+            val f = idx / 2
+            (sin(2.0 * PI * freq * f / sr) * 20_000.0).toInt().toShort()
+        }
+        val normalMaxDelta = (2.0 * PI * freq / sr * (20_000.0 / 32_768.0)).toFloat()
+        val loopStart = 4_000
+        val loopSpan = frames - loopStart // exact boundary: loopStart + loopSpan == frames
+        val st = StudioUiState(
+            volumeStyle = VolumeTransitionStyle.OVERLAP,
+            bassStyle = BassSwapStyle.NONE,
+            eqStyle = EqTransitionStyle.NONE,
+            filterStyle = FilterTransitionStyle.NONE,
+            effectStyle = EffectTransitionStyle.NONE
+        )
+
+        // Check OUTRO_A wrap
+        val dspA = TransitionDspKernel.TransitionDspState(sr)
+        val renderedA = FloatArray(frames * 2)
+        TransitionDspKernel.renderMixBlock(
+            bufA = sine, bufB = null, framesA = frames, framesB = 0,
+            startFrameA = loopStart, startFrameB = 0, tempoRatioB = 1f,
+            numFrames = frames, progress = 0.2f, st = st, dsp = dspA,
+            outInterleaved = renderedA, loopStartFrameA = loopStart, loopSpanFramesA = loopSpan
+        )
+        var maxDeltaA = 0f
+        for (i in 1 until frames) {
+            val d = abs(renderedA[i * 2] - renderedA[(i - 1) * 2])
+            if (d > maxDeltaA) maxDeltaA = d
+        }
+        assertTrue(
+            "OUTRO_A wrap click detected: maxDelta=$maxDeltaA > 2x normal ($normalMaxDelta)",
+            maxDeltaA <= normalMaxDelta * 2f
+        )
+
+        // Check INTRO_B wrap
+        val dspB = TransitionDspKernel.TransitionDspState(sr)
+        val renderedB = FloatArray(frames * 2)
+        TransitionDspKernel.renderMixBlock(
+            bufA = null, bufB = sine, framesA = 0, framesB = frames,
+            startFrameA = 0, startFrameB = loopStart, tempoRatioB = 1f,
+            numFrames = frames, progress = 0.8f, st = st, dsp = dspB,
+            outInterleaved = renderedB, loopStartFrameB = loopStart, loopSpanFramesB = loopSpan
+        )
+        var maxDeltaB = 0f
+        for (i in 1 until frames) {
+            val d = abs(renderedB[i * 2] - renderedB[(i - 1) * 2])
+            if (d > maxDeltaB) maxDeltaB = d
+        }
+        assertTrue(
+            "INTRO_B wrap click detected: maxDelta=$maxDeltaB > 2x normal ($normalMaxDelta)",
+            maxDeltaB <= normalMaxDelta * 2f
+        )
+    }
+
+    @Test
+    fun `bars 2 bass swap never collapses to edges and quick bass cut blackout stays within 25 percent`() {
+        for (customPos in listOf(0.25f, 0.4f, 0.6f, 0.75f)) {
+            val (startA, startB) = TransitionCurveMath.evalBassGains(BassSwapStyle.CENTRE_BASS_SWAP, 0.01f, 2, customPos)
+            val (endA, endB) = TransitionCurveMath.evalBassGains(BassSwapStyle.CENTRE_BASS_SWAP, 0.99f, 2, customPos)
+            assertEquals("Expected A active at start for customPos=$customPos", 1f, startA, 1e-5f)
+            assertEquals(0f, startB, 1e-5f)
+            assertEquals("Expected B active at end for customPos=$customPos", 0f, endA, 1e-5f)
+            assertEquals(1f, endB, 1e-5f)
+        }
+        for (bars in listOf(2, 4, 8, 16)) {
+            var silentSteps = 0
+            val totalSteps = 1_000
+            for (i in 0 until totalSteps) {
+                val p = i.toFloat() / totalSteps.toFloat()
+                val (gA, gB) = TransitionCurveMath.evalBassGains(BassSwapStyle.QUICK_BASS_CUT, p, bars, 0.5f)
+                if (gA == 0f && gB == 0f) silentSteps++
+            }
+            val blackoutFrac = silentSteps.toFloat() / totalSteps.toFloat()
+            assertTrue(
+                "QUICK_BASS_CUT blackout exceeded 25% for bars=$bars: $blackoutFrac",
+                blackoutFrac <= 0.251f
+            )
+            assertTrue("Expected non-zero blackout for bars=$bars", blackoutFrac > 0.01f)
+        }
+    }
+
+    @Test
+    fun `NaN inputs to fxTailGain evalFilter and evalEffectCurveLevel never poison DSP state`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val dsp = TransitionDspKernel.TransitionDspState(sr)
+        val out = FloatArray(512 * 2)
+        val sine = ShortArray(512 * 2) { idx ->
+            (sin(2.0 * PI * 330.0 * (idx / 2) / sr) * 16_000.0).toInt().toShort()
+        }
+        val st = StudioUiState(effectStyle = EffectTransitionStyle.ECHO_HALF_OUT_END)
+        TransitionDspKernel.renderMixBlock(
+            bufA = sine, bufB = sine, framesA = 512, framesB = 512,
+            startFrameA = 0, startFrameB = 0, tempoRatioB = 1f,
+            numFrames = 512, progress = 0.5f, st = st, dsp = dsp,
+            outInterleaved = out, inFxTail = true, fxTailGain = Float.NaN
+        )
+        assertTrue("limiterEnv poisoned by NaN fxTailGain", dsp.limiterEnv[0].isFinite())
+        assertTrue("output poisoned by NaN fxTailGain", out.all { it.isFinite() })
+
+        for (flt in FilterTransitionStyle.entries) {
+            val pt = TransitionCurveMath.evalFilter(flt, Float.NaN, Float.NaN)
+            assertTrue(pt.normA.isFinite() && pt.normA in 0f..1f)
+            assertTrue(pt.normB.isFinite() && pt.normB in 0f..1f)
+            assertTrue(pt.noiseGain.isFinite() && pt.noiseGain in 0f..1f)
+        }
+        for (fx in EffectTransitionStyle.entries) {
+            val lvl = TransitionCurveMath.evalEffectCurveLevel(fx, Float.NaN)
+            assertTrue(lvl.isFinite() && lvl in 0f..1f)
+        }
+    }
+
+    @Test
+    fun `decode helpers ignore extra pipe tokens and AUTO preset checks automix ratio`() {
+        assertEquals(
+            EqTransitionStyle.THREE_BAND_FADE to BassSwapStyle.START_BASS_SWAP,
+            DualDeckStudioEngine.decodeEqAndBass("THREE_BAND_FADE|START_BASS_SWAP|EXTRA")
+        )
+        assertEquals(
+            LoopingTransitionStyle.BEAT_4 to LoopTarget.INTRO_B,
+            DualDeckStudioEngine.decodeLoopAndTarget("BEAT_4|INTRO_B|EXTRA")
+        )
+
+        // 80 vs 95 BPM: diff is only 15 BPM, but ratio 80/95 = 0.842 < 0.85 -> MUST pick FADE
+        val lowRatio = TransitionCurveMath.presetDefaults(
+            TransitionPreset.AUTO,
+            StudioUiState(deckABpmTenths = 800, deckBBpmTenths = 950)
+        )
+        assertEquals(VolumeTransitionStyle.SMOOTH_CROSSFADE, lowRatio.volumeStyle)
+        assertEquals(BassSwapStyle.NONE, lowRatio.bassStyle)
+        assertEquals(FilterTransitionStyle.NONE, lowRatio.filterStyle)
+
+        // 160 vs 180 BPM: diff is 20 BPM (> 15), but ratio 160/180 = 0.889 in 0.85..1.15 -> MUST pick RISE/SMOOTH_CROSSFADE
+        val okRatio = TransitionCurveMath.presetDefaults(
+            TransitionPreset.AUTO,
+            StudioUiState(deckABpmTenths = 1600, deckBBpmTenths = 1800)
+        )
+        assertEquals(VolumeTransitionStyle.SMOOTH_CROSSFADE, okRatio.volumeStyle)
+        assertEquals(BassSwapStyle.END_BASS_SWAP, okRatio.bassStyle)
+    }
+
+    @Test
+    fun `audition mode stops once after post roll and loops when enabled with smooth fades`() {
+        val wrapFrames = 100_000
+        assertEquals(AuditionStepAction.CONTINUE, DualDeckStudioEngine.computeAuditionEndBehavior(false, 99_999, wrapFrames))
+        assertEquals(AuditionStepAction.STOP_AND_RESET, DualDeckStudioEngine.computeAuditionEndBehavior(false, wrapFrames, wrapFrames))
+        assertEquals(AuditionStepAction.LOOP_WRAP, DualDeckStudioEngine.computeAuditionEndBehavior(true, wrapFrames, wrapFrames))
+
+        val fadeStartGain = DualDeckStudioEngine.computeEdgeFadeGain(
+            sampleOffsetInBlock = 0, cursorFrames = 0, wrapFrames = wrapFrames,
+            tailFadeFrames = 1_323, fadeInRemainingFrames = 661, fadeInTotalFrames = 661
+        )
+        val fadeEndGain = DualDeckStudioEngine.computeEdgeFadeGain(
+            sampleOffsetInBlock = 0, cursorFrames = wrapFrames, wrapFrames = wrapFrames,
+            tailFadeFrames = 1_323, fadeInRemainingFrames = 0, fadeInTotalFrames = 661
+        )
+        assertEquals(0f, fadeStartGain, 1e-4f)
+        assertEquals(0f, fadeEndGain, 1e-4f)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `openEdgePair hits trackId cache on Track B selectPreset restarts only when playing and disposePreview cancels`() {
+        val daoProxy = Proxy.newProxyInstance(
+            SpofyDao::class.java.classLoader,
+            arrayOf(SpofyDao::class.java)
+        ) { _, method, _ ->
+            when (method.returnType) {
+                java.lang.Boolean.TYPE -> false
+                java.lang.Integer.TYPE -> 0
+                java.lang.Long.TYPE -> 0L
+                else -> null
+            }
+        } as SpofyDao
+        val okHttp = OkHttpClient()
+        val engine = DualDeckStudioEngine(
+            context = ContextWrapper(null),
+            dao = daoProxy,
+            okHttpClient = okHttp,
+            ytMusicClient = YouTubeMusicClient(okHttp)
+        )
+        fun fakeTrack(id: String) = TrackEntity(
+            id = id,
+            sourceType = SourceType.LOCAL_SAF,
+            externalId = id,
+            title = "Track $id",
+            artist = "Artist",
+            durationMs = 180_000L,
+            codec = "WAV",
+            sampleRateHz = 44_100,
+            bitDepth = 16,
+            bitrateKbps = 1411,
+            isLossless = true,
+            streamOrUri = "file:///tmp/$id.wav",
+            bpmTenths = 1200,
+            camelotKey = "8A",
+            updatedAtMs = 1L
+        )
+        fun fakeBuf(t: TrackEntity) = DecodedDeckBuffer(
+            track = t,
+            interleavedStereo44k = ShortArray(44_100 * 2),
+            durationMs = 1_000L,
+            analysis = com.spofy.app.audio.analysis.CuepointAnalysis(1200, 0L, 1_000L),
+            waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
+            keyLabel = "8A"
+        )
+        val tA = fakeTrack("track-A")
+        val tB = fakeTrack("track-B")
+        val tC = fakeTrack("track-C")
+        engine.seedDeckCacheForTest(tA.id, fakeBuf(tA))
+        engine.seedDeckCacheForTest(tB.id, fakeBuf(tB))
+
+        val scope = TestScope(StandardTestDispatcher())
+        val edgeAB = MixEdgeKey("pl-1", "item-1", "item-2")
+        engine.openEdgePair(scope, edgeAB, tA, tB, null)
+        assertEquals(edgeAB, engine.state.value.activeEdgeKey)
+        assertFalse(engine.state.value.deckALoading)
+        assertFalse(engine.state.value.deckBLoading)
+        assertFalse(engine.hasActivePairLoadJobForTest())
+
+        // Navigating (A, B) -> (B, C) hits trackId cache on Track B immediately; only Track C loads
+        val edgeBC = MixEdgeKey("pl-1", "item-2", "item-3")
+        engine.openEdgePair(scope, edgeBC, tB, tC, null)
+        assertEquals(edgeBC, engine.state.value.activeEdgeKey)
+        assertEquals("track-B", engine.state.value.deckATrack?.id)
+        assertEquals("track-C", engine.state.value.deckBTrack?.id)
+        assertFalse("Track B must hit cache instantly", engine.state.value.deckALoading)
+        assertTrue("Track C must enter loading state", engine.state.value.deckBLoading)
+        assertTrue(engine.hasActivePairLoadJobForTest())
+        assertTrue(engine.cachedBufferKeysForTest().contains("track-B"))
+        assertTrue(engine.cachedMetaKeysForTest().contains("track-B"))
+
+        // disposePreview cancels pending load job and hard-resets playback state
+        engine.disposePreview("unit_test_unmount")
+        assertFalse(engine.hasActivePairLoadJobForTest())
+        assertFalse(engine.state.value.isPlaying)
+        assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
+
+        // selectPreset stays paused when paused, restarts (increments restartSeq) only when playing
+        val seq0 = engine.currentRestartSeqForTest()
+        engine.selectPreset(TransitionPreset.DISSOLVE)
+        assertFalse(engine.state.value.isPlaying)
+        assertEquals(seq0, engine.currentRestartSeqForTest())
+        assertEquals(TransitionPreset.DISSOLVE, engine.state.value.preset)
+
+        engine.setPlayingStateForTest(true)
+        engine.selectPreset(TransitionPreset.MELT)
+        assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
+        assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
+        // Custom parameter hot-swap MUST NOT trigger restart
+        engine.setCustomVolumeMidpoint(0.65f)
+        engine.setCustomEffectMix(0.8f)
+        assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
+
+        // Beat-grid snap in drag commit helper
+        assertEquals(-1_000L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-1_120L, 1200, -10_000L, 0L))
+        assertEquals(1_500L, DualDeckStudioEngine.snapOffsetToBeatGridMs(1_260L, 1200, 0L, 10_000L))
     }
 }

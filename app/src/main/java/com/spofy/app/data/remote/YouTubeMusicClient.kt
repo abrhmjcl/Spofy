@@ -897,6 +897,7 @@ class YouTubeMusicClient(
             }
             if (PLAY_COUNT_REGEX.matches(text)) continue
             if (text.lowercase() in SKIPPED_ARTIST_TOKENS) continue
+            if (artist.isBlank() && YEAR_TOKEN_REGEX.matches(text)) continue
             if (artist.isBlank()) {
                 artist = text
             } else if (album.isBlank() && !text.equals(artist, ignoreCase = true)) {
@@ -1135,7 +1136,11 @@ class YouTubeMusicClient(
         const val RATE_LIMIT_COOLDOWN_MS = 45L * 1000L
         const val MAX_JSON_DEPTH = 48
         val CLOCK_DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
-        val PLAY_COUNT_REGEX = Regex("""^\d+(?:[.,]\d+)*\s*[KMB]?\s+(?:plays|views|listeners)$""", RegexOption.IGNORE_CASE)
+        val PLAY_COUNT_REGEX = Regex(
+            """^\d+(?:[.,]\d+)*\s*(?:[KMB]|rb|jt)?\s+(?:(?:x|kali)\s+)?(?:plays?|views?|monthly\s+(?:listeners?|audience)|listeners?|ditonton|diputar|pendengar(?:\s+bulanan)?)$""",
+            RegexOption.IGNORE_CASE
+        )
+        val YEAR_TOKEN_REGEX = Regex("""^(?:19|20)\d{2}$""")
         val BULLET_SEPARATOR_REGEX = Regex("""\s*[•·]\s*""")
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
@@ -1170,7 +1175,7 @@ class YouTubeMusicClient(
     }
 
     private fun firstArtistCandidate(tokens: List<String>): String =
-        tokens.firstOrNull { !isSkippableArtistToken(it) }.orEmpty()
+        tokens.firstOrNull { !isSkippableArtistToken(it) && !YEAR_TOKEN_REGEX.matches(it) }.orEmpty()
 
     private fun extractColumnTokens(textObj: JSONObject?): ColumnTokens {
         if (textObj == null) return ColumnTokens("", "", emptyList())
@@ -1182,8 +1187,15 @@ class YouTubeMusicClient(
             for (i in 0 until runs.length()) {
                 val run = runs.optJSONObject(i) ?: continue
                 val rawText = run.optString("text").trim()
-                if (i == 0) firstRaw = rawText
                 if (rawText.isEmpty()) continue
+                val firstSegment = if (rawText.contains('•') || rawText.contains('·')) {
+                    rawText.split(BULLET_SEPARATOR_REGEX).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                } else {
+                    rawText
+                }
+                if (firstRaw.isEmpty() && firstSegment.isNotEmpty()) {
+                    firstRaw = firstSegment
+                }
                 if (artistFromEndpoint.isBlank() &&
                     isArtistNavigationRun(run) &&
                     !isSkippableArtistToken(rawText)
@@ -1198,9 +1210,6 @@ class YouTubeMusicClient(
                 } else {
                     tokens.add(rawText)
                 }
-            }
-            if (firstRaw.contains('•') || firstRaw.contains('·')) {
-                firstRaw = firstRaw.split(BULLET_SEPARATOR_REGEX).firstOrNull()?.trim().orEmpty()
             }
             return ColumnTokens(firstRaw, artistFromEndpoint, tokens)
         }

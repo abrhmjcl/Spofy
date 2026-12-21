@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Process
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.spofy.app.audio.analysis.CuepointAnalysis
 import com.spofy.app.audio.analysis.CuepointBeatAnalyzer
@@ -41,7 +42,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -79,6 +82,35 @@ enum class LoopTarget(val label: String) {
     OUTRO_A("Outro (Lagu 1)"),
     INTRO_B("Intro (Lagu 2)")
 }
+
+enum class MixPlaybackMode {
+    AUDITION_ONCE,
+    AUDITION_LOOP,
+    PLAYLIST_PLAYBACK
+}
+
+internal enum class AuditionStepAction {
+    CONTINUE,
+    LOOP_WRAP,
+    STOP_AND_RESET
+}
+
+@Immutable
+data class MixEdgeKey(
+    val playlistId: String,
+    val outgoingItemId: String,
+    val incomingItemId: String
+) {
+    val pairKey: String get() = "${outgoingItemId}__${incomingItemId}"
+}
+
+@Immutable
+data class CachedTrackMeta(
+    val durationMs: Long,
+    val bpmTenths: Int,
+    val keyLabel: String,
+    val waveformPeaks: List<RgbWaveformBin>
+)
 
 enum class TransitionPreset(val label: String) {
     AUTO("Auto"),
@@ -180,8 +212,8 @@ data class TransitionConfigSnapshot(
     val preset: TransitionPreset = TransitionPreset.RISE,
     val transitionBars: Int = 8,
     val volumeStyle: VolumeTransitionStyle = VolumeTransitionStyle.OVERLAP,
-    val bassStyle: BassSwapStyle = BassSwapStyle.CENTRE_BASS_SWAP,
-    val eqStyle: EqTransitionStyle = EqTransitionStyle.END_BASS_SWAP,
+    val bassStyle: BassSwapStyle = BassSwapStyle.END_BASS_SWAP,
+    val eqStyle: EqTransitionStyle = EqTransitionStyle.NONE,
     val filterStyle: FilterTransitionStyle = FilterTransitionStyle.LPF_IN_HPF_OUT,
     val effectStyle: EffectTransitionStyle = EffectTransitionStyle.NONE,
     val loopingStyle: LoopingTransitionStyle = LoopingTransitionStyle.NONE,
@@ -241,8 +273,8 @@ data class StudioUiState(
     val transitionBars: Int = 8,
     val preset: TransitionPreset = TransitionPreset.RISE,
     val volumeStyle: VolumeTransitionStyle = VolumeTransitionStyle.OVERLAP,
-    val bassStyle: BassSwapStyle = BassSwapStyle.CENTRE_BASS_SWAP,
-    val eqStyle: EqTransitionStyle = EqTransitionStyle.END_BASS_SWAP,
+    val bassStyle: BassSwapStyle = BassSwapStyle.END_BASS_SWAP,
+    val eqStyle: EqTransitionStyle = EqTransitionStyle.NONE,
     val filterStyle: FilterTransitionStyle = FilterTransitionStyle.LPF_IN_HPF_OUT,
     val effectStyle: EffectTransitionStyle = EffectTransitionStyle.NONE,
     val loopingStyle: LoopingTransitionStyle = LoopingTransitionStyle.NONE,
@@ -263,6 +295,8 @@ data class StudioUiState(
     val deckBMaxOffsetMs: Long = 0L,
     val transitionWindowMs: Long = 8_000L,
     val filterEqConflictWarning: String? = null,
+    val previewLoopEnabled: Boolean = false,
+    val activeEdgeKey: MixEdgeKey? = null,
     val errorMessage: String? = null
 )
 
@@ -331,7 +365,7 @@ object TransitionCurveMath {
             else -> null
         }
 
-        val maxCapMs = if (minDurMs > 0L) (minDurMs * DualDeckStudioEngine.MAX_MIX_RATIO).toLong() else Long.MAX_VALUE
+        val maxCapMs = if (minDurMs > 0L) (minDurMs * DualDeckStudioEngine.MAX_MIX_RATIO).toLong() else 45_000L
         val rawMs = if (bpm != null) {
             (safeBars * 4f * 60_000f / bpm).toLong()
         } else if (minDurMs > 0L) {
@@ -340,15 +374,34 @@ object TransitionCurveMath {
             (safeBars * 4f * 60_000f / 120f).toLong()
         }
 
+        val bounded = rawMs.coerceIn(2_000L, 45_000L)
         if (minDurMs <= 0L) {
-            return rawMs.coerceAtLeast(1_000L)
+            return bounded
         }
-        val clampedMax = rawMs.coerceAtMost(maxCapMs)
-        return if (minDurMs > 7_000L) {
-            clampedMax.coerceAtLeast(min(1_000L, maxCapMs))
+        val floorMs = min(2_000L, maxCapMs)
+        return bounded.coerceIn(floorMs, maxCapMs)
+    }
+
+    fun loopRepeatCount(loopStyle: LoopingTransitionStyle, transitionBars: Int): Int =
+        if (loopStyle.barLength > 0 && loopStyle.barLength <= transitionBars) {
+            transitionBars / loopStyle.barLength
         } else {
-            clampedMax.coerceAtLeast(0L)
+            0
         }
+
+    fun snapOffsetToBeatGridMs(
+        rawMs: Long,
+        bpmTenths: Int?,
+        minMs: Long,
+        maxMs: Long
+    ): Long {
+        val clamped = rawMs.coerceIn(minMs, maxMs)
+        if (bpmTenths == null || bpmTenths !in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS) {
+            return clamped
+        }
+        val beatMs = 600_000.0 / bpmTenths.toDouble()
+        val snapped = (round(clamped.toDouble() / beatMs) * beatMs).toLong()
+        return snapped.coerceIn(minMs, maxMs)
     }
 
     fun allowedTransitionBars(
@@ -426,7 +479,7 @@ object TransitionCurveMath {
         "${eqStyle.name}|${bassStyle.name}"
 
     fun decodeEqAndBass(raw: String): Pair<EqTransitionStyle, BassSwapStyle> {
-        val parts = raw.split('|', limit = 2)
+        val parts = raw.split('|')
         val eq = EqTransitionStyle.entries.firstOrNull { it.name == parts.getOrNull(0)?.trim() }
             ?: EqTransitionStyle.CENTRE_BASS_SWAP
         val bass = parts.getOrNull(1)?.trim()?.let { token ->
@@ -445,7 +498,7 @@ object TransitionCurveMath {
         "${loopStyle.name}|${target.name}"
 
     fun decodeLoopAndTarget(raw: String): Pair<LoopingTransitionStyle, LoopTarget> {
-        val parts = raw.split('|', limit = 2)
+        val parts = raw.split('|')
         val loop = LoopingTransitionStyle.entries.firstOrNull { it.name == parts.getOrNull(0)?.trim() }
             ?: LoopingTransitionStyle.NONE
         val target = parts.getOrNull(1)?.trim()?.let { token ->
@@ -471,22 +524,35 @@ object TransitionCurveMath {
         return when (bassStyle) {
             BassSwapStyle.NONE -> 1f to 1f
             BassSwapStyle.CENTRE_BASS_SWAP -> {
-                val swapX = quantizeToDownbeat(customSwapPos.coerceIn(0.25f, 0.75f), bars)
+                val safeCustom = (if (customSwapPos.isFinite()) customSwapPos else 0.5f).coerceIn(0.25f, 0.75f)
+                val swapX = if (bars <= 2) {
+                    0.5f
+                } else {
+                    quantizeToDownbeat(safeCustom, bars).coerceIn(1f / bars.toFloat(), (bars - 1f) / bars.toFloat())
+                }
                 if (p < swapX) 1f to 0f else 0f to 1f
             }
             BassSwapStyle.START_BASS_SWAP -> {
-                val raw = if (bars <= 2) 0.04f else 1f / bars.toFloat()
-                val swapX = quantizeToDownbeat(raw, bars)
+                val swapX = if (bars <= 2) {
+                    0.04f
+                } else {
+                    quantizeToDownbeat(1f / bars.toFloat(), bars).coerceIn(1f / bars.toFloat(), (bars - 1f) / bars.toFloat())
+                }
                 if (p < swapX) 1f to 0f else 0f to 1f
             }
             BassSwapStyle.END_BASS_SWAP -> {
-                val raw = if (bars <= 2) 0.96f else (bars - 1f) / bars.toFloat()
-                val swapX = quantizeToDownbeat(raw, bars)
+                val swapX = if (bars <= 2) {
+                    0.96f
+                } else {
+                    quantizeToDownbeat((bars - 1f) / bars.toFloat(), bars).coerceIn(1f / bars.toFloat(), (bars - 1f) / bars.toFloat())
+                }
                 if (p < swapX) 1f to 0f else 0f to 1f
             }
             BassSwapStyle.QUICK_BASS_CUT -> {
+                val blackoutFrac = min(0.5f / bars.toFloat(), 0.25f)
                 val cutA = quantizeToDownbeat((bars - 1f) / bars.toFloat(), bars)
-                val enterB = min(1f, cutA + (1f / bars.toFloat()))
+                    .coerceIn(0.5f, 1f - blackoutFrac)
+                val enterB = min(1f, cutA + blackoutFrac)
                 when {
                     p < cutA -> 1f to 0f
                     p < enterB -> 0f to 0f
@@ -642,8 +708,8 @@ object TransitionCurveMath {
         pRaw: Float,
         intensity: Float = 1.0f
     ): EvaluatedFilterPoint {
-        val p = pRaw.coerceIn(0f, 1f)
-        val amt = intensity.coerceIn(0.2f, 1.0f)
+        val p = (if (pRaw.isFinite()) pRaw else 0f).coerceIn(0f, 1f)
+        val amt = (if (intensity.isFinite()) intensity else 1.0f).coerceIn(0.2f, 1.0f)
         val halfA = if (p <= 0.5f) 0f else ((p - 0.5f) / 0.5f) * amt
         val halfB = if (p >= 0.5f) 0f else ((0.5f - p) / 0.5f) * amt
         return when (style) {
@@ -669,7 +735,7 @@ object TransitionCurveMath {
 
     fun evalEffectCurveLevel(style: EffectTransitionStyle, pRaw: Float): Float {
         if (style == EffectTransitionStyle.NONE) return 0f
-        val p = pRaw.coerceIn(0f, 1f)
+        val p = (if (pRaw.isFinite()) pRaw else 0f).coerceIn(0f, 1f)
         return when (style) {
             EffectTransitionStyle.REVERB_OUT_CENTRE -> (p / 0.5f).coerceIn(0f, 1f)
             EffectTransitionStyle.REVERB_CUT_END,
@@ -700,10 +766,17 @@ object TransitionCurveMath {
         val bars = if (current.transitionBars in ALL_BAR_OPTIONS) current.transitionBars else 8
         return when (preset) {
             TransitionPreset.AUTO -> {
-                val bpmDiff = if (current.deckABpmTenths != null && current.deckBBpmTenths != null) {
-                    abs(current.deckABpmTenths - current.deckBBpmTenths) / 10f
-                } else 0f
-                if (bpmDiff > 15f) {
+                val bpmA = current.deckABpmTenths
+                val bpmB = current.deckBBpmTenths
+                val validA = bpmA != null && bpmA in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                val validB = bpmB != null && bpmB in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                val ratioOk = if (validA && validB) {
+                    val ratio = bpmA!!.toFloat() / bpmB!!.toFloat()
+                    ratio in DspMathEngine.MIN_AUTOMIX_TEMPO_RATIO..DspMathEngine.MAX_AUTOMIX_TEMPO_RATIO
+                } else {
+                    false
+                }
+                if (!ratioOk) {
                     presetDefaults(TransitionPreset.FADE, current).copy(preset = TransitionPreset.AUTO)
                 } else {
                     presetDefaults(TransitionPreset.RISE, current).copy(
@@ -748,7 +821,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.OVERLAP,
                 bassStyle = BassSwapStyle.END_BASS_SWAP,
-                eqStyle = EqTransitionStyle.END_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.LPF_IN_HPF_OUT,
                 effectStyle = EffectTransitionStyle.NONE,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -770,7 +843,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.OVERLAP,
                 bassStyle = BassSwapStyle.CENTRE_BASS_SWAP,
-                eqStyle = EqTransitionStyle.CENTRE_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.LPF_IN_LPF_OUT,
                 effectStyle = EffectTransitionStyle.NONE,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -781,7 +854,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.FADE_IN_FADE_OUT,
                 bassStyle = BassSwapStyle.CENTRE_BASS_SWAP,
-                eqStyle = EqTransitionStyle.CENTRE_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.HPF_IN_HPF_OUT,
                 effectStyle = EffectTransitionStyle.NONE,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -803,7 +876,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.FADE_IN_CUT_OUT,
                 bassStyle = BassSwapStyle.END_BASS_SWAP,
-                eqStyle = EqTransitionStyle.END_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.HIGH_PASS_HALF_OUT,
                 effectStyle = EffectTransitionStyle.ECHO_HALF_OUT_END,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -814,7 +887,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.FADE_IN_CUT_OUT,
                 bassStyle = BassSwapStyle.END_BASS_SWAP,
-                eqStyle = EqTransitionStyle.END_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.HIGH_PASS_HALF_OUT,
                 effectStyle = EffectTransitionStyle.REVERB_OUT_END,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -825,7 +898,7 @@ object TransitionCurveMath {
                 transitionBars = bars,
                 volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE,
                 bassStyle = BassSwapStyle.CENTRE_BASS_SWAP,
-                eqStyle = EqTransitionStyle.CENTRE_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
                 filterStyle = FilterTransitionStyle.NONE,
                 effectStyle = EffectTransitionStyle.REVERB_OUT_CENTRE,
                 loopingStyle = LoopingTransitionStyle.NONE,
@@ -916,14 +989,22 @@ class DualDeckStudioEngine(
     private var stopRequested = false
 
     private val playTokenSeq = AtomicLong(0L)
+    private val restartSeq = AtomicLong(0L)
+    private val pendingSeekFraction = AtomicReference<Float?>(null)
+    private val pendingFxFlush = AtomicBoolean(false)
+    private val pairSessionSeq = AtomicLong(0L)
     private val deckALoadSeq = AtomicLong(0L)
     private val deckBLoadSeq = AtomicLong(0L)
+    private var pairLoadJob: Job? = null
     private var playJob: Job? = null
     private var activeAudioTrack: AudioTrack? = null
 
     private val cacheLock = Any()
-    private val deckBufferCache = object : LinkedHashMap<String, DecodedDeckBuffer>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedDeckBuffer>?): Boolean = size > 2
+    private val deckBufferCache = object : LinkedHashMap<String, DecodedDeckBuffer>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedDeckBuffer>?): Boolean = size > 4
+    }
+    private val trackMetaCache = object : LinkedHashMap<String, CachedTrackMeta>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTrackMeta>?): Boolean = size > 64
     }
     private val studioMediaLock = Any()
     private val activeDecodePaths = HashSet<String>()
@@ -1058,7 +1139,11 @@ class DualDeckStudioEngine(
 
     fun applyTransitionEntity(entity: PlaylistTransitionEntity?) {
         if (entity == null) {
-            applyPreset(TransitionPreset.AUTO)
+            val autoSnap = TransitionCurveMath.presetDefaults(TransitionPreset.AUTO, _state.value).copy(
+                deckAOffsetMs = _state.value.deckAOffsetMs,
+                deckBOffsetMs = _state.value.deckBOffsetMs
+            )
+            applySnapshotWithHistory(autoSnap, recordHistory = false)
             return
         }
         val preset = TransitionPreset.entries.firstOrNull { it.name == entity.presetName }
@@ -1138,12 +1223,27 @@ class DualDeckStudioEngine(
         }
     }
 
-    fun applyPreset(preset: TransitionPreset) {
+    fun setPreviewLoopEnabled(enabled: Boolean) {
+        _state.update { it.copy(previewLoopEnabled = enabled) }
+    }
+
+    fun selectPreset(preset: TransitionPreset) {
+        val wasPlaying = _state.value.isPlaying
         val snap = TransitionCurveMath.presetDefaults(preset, _state.value).copy(
             deckAOffsetMs = _state.value.deckAOffsetMs,
             deckBOffsetMs = _state.value.deckBOffsetMs
         )
         applySnapshotWithHistory(snap)
+        if (wasPlaying) {
+            // Trigger clean restart in worker: 20 ms fade-out -> flush FX -> t = 0 -> 15 ms fade-in
+            restartSeq.incrementAndGet()
+            _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f) }
+            _playheadState.update { it.copy(playheadFraction = 0f) }
+        }
+    }
+
+    fun applyPreset(preset: TransitionPreset) {
+        selectPreset(preset)
     }
 
     fun setTransitionBars(bars: Int) {
@@ -1155,7 +1255,12 @@ class DualDeckStudioEngine(
             allowed.filter { it <= bars }.maxOrNull() ?: allowed.first()
         }
         applySnapshotWithHistory(currentSnapshot().copy(transitionBars = clampedBars))
-        positionDecksForTransitionFraction(_state.value.playheadFraction)
+        val frac = _state.value.playheadFraction
+        if (_state.value.isPlaying) {
+            pendingSeekFraction.set(frac)
+        } else {
+            positionDecksForTransitionFraction(frac)
+        }
     }
 
     fun cycleTransitionBars() {
@@ -1182,6 +1287,9 @@ class DualDeckStudioEngine(
 
     fun selectEffectStyle(style: EffectTransitionStyle) {
         applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, effectStyle = style))
+        if (style == EffectTransitionStyle.NONE) {
+            pendingFxFlush.set(true)
+        }
     }
 
     fun selectLoopingStyle(style: LoopingTransitionStyle) {
@@ -1244,9 +1352,73 @@ class DualDeckStudioEngine(
     }
 
     fun scrubPlayhead(fraction: Float) {
-        val f = fraction.coerceIn(0f, 1f)
+        val f = (if (fraction.isFinite()) fraction else 0f).coerceIn(0f, 1f)
         _state.update { it.copy(playheadFraction = f, crossfaderPos = f) }
-        positionDecksForTransitionFraction(f)
+        _playheadState.update { it.copy(playheadFraction = f) }
+        if (_state.value.isPlaying) {
+            pendingSeekFraction.set(f)
+        } else {
+            positionDecksForTransitionFraction(f)
+        }
+    }
+
+    fun beginWaveformDrag(): Boolean {
+        val wasPlaying = _state.value.isPlaying
+        if (wasPlaying) {
+            stopPlayback()
+        }
+        return wasPlaying
+    }
+
+    fun commitWaveformDrag(
+        isDeckA: Boolean,
+        targetOffsetMs: Long,
+        resumeIfWasPlaying: Boolean
+    ) {
+        runCatching {
+            Log.d("SpofyMixAudit", "onDragEnd isDeckA=$isDeckA targetMs=$targetOffsetMs resume=$resumeIfWasPlaying")
+        }
+        val st = _state.value
+        val durAMs = max(deckABuffer?.track?.durationMs ?: st.deckATrack?.durationMs ?: 0L, deckABuffer?.durationMs ?: 0L)
+        val durBMs = max(deckBBuffer?.track?.durationMs ?: st.deckBTrack?.durationMs ?: 0L, deckBBuffer?.durationMs ?: 0L)
+        val maxUsableA = deckABuffer?.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val maxUsableB = deckBBuffer?.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val bounds = TransitionCurveMath.computeDeckOffsetBoundsMs(
+            bars = st.transitionBars,
+            durAMs = durAMs,
+            durBMs = durBMs,
+            bpmATenths = st.deckABpmTenths ?: deckABuffer?.analysis?.estimatedBpmTenths,
+            bpmBTenths = st.deckBBpmTenths ?: deckBBuffer?.analysis?.estimatedBpmTenths,
+            maxUsableZoneAMs = maxUsableA,
+            maxUsableZoneBMs = maxUsableB
+        )
+        val minBound = if (isDeckA) bounds.deckAMinOffsetMs else 0L
+        val maxBound = if (isDeckA) 0L else bounds.deckBMaxOffsetMs
+        val targetBpmTenths = if (isDeckA) {
+            st.deckABpmTenths ?: deckABuffer?.analysis?.estimatedBpmTenths
+        } else {
+            st.deckBBpmTenths ?: deckBBuffer?.analysis?.estimatedBpmTenths
+        }
+        val snappedOffset = TransitionCurveMath.snapOffsetToBeatGridMs(
+            rawMs = targetOffsetMs,
+            bpmTenths = targetBpmTenths,
+            minMs = minBound,
+            maxMs = maxBound
+        )
+        val snap = currentSnapshot(st)
+        val updated = if (isDeckA) {
+            snap.copy(deckAOffsetMs = snappedOffset)
+        } else {
+            snap.copy(deckBOffsetMs = snappedOffset)
+        }
+        applySnapshotWithHistory(updated)
+        pendingSeekFraction.set(0f)
+        _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f) }
+        _playheadState.update { it.copy(playheadFraction = 0f) }
+        positionDecksForTransitionFraction(0f)
+        if (resumeIfWasPlaying) {
+            startPlayback()
+        }
     }
 
     fun shiftDeckOffset(isDeckA: Boolean, deltaMs: Long) {
@@ -1271,13 +1443,23 @@ class DualDeckStudioEngine(
             snap.copy(deckBOffsetMs = (st.deckBOffsetMs + deltaMs).coerceIn(0L, bounds.deckBMaxOffsetMs))
         }
         applySnapshotWithHistory(updated)
-        positionDecksForTransitionFraction(_state.value.playheadFraction)
+        val frac = _state.value.playheadFraction
+        if (_state.value.isPlaying) {
+            pendingSeekFraction.set(frac)
+        } else {
+            positionDecksForTransitionFraction(frac)
+        }
     }
 
     fun resetDeckOffsets() {
         val st = _state.value
         applySnapshotWithHistory(currentSnapshot(st).copy(deckAOffsetMs = 0L, deckBOffsetMs = 0L))
-        positionDecksForTransitionFraction(_state.value.playheadFraction)
+        val frac = _state.value.playheadFraction
+        if (_state.value.isPlaying) {
+            pendingSeekFraction.set(frac)
+        } else {
+            positionDecksForTransitionFraction(frac)
+        }
     }
 
     fun resetTransition() {
@@ -1285,47 +1467,274 @@ class DualDeckStudioEngine(
         synchronized(playbackLock) {
             undoStack.clear()
             redoStack.clear()
+            pendingSeekFraction.set(null)
         }
         val def = TransitionCurveMath.presetDefaults(TransitionPreset.RISE, _state.value.copy(transitionBars = 8))
             .copy(deckAOffsetMs = 0L, deckBOffsetMs = 0L)
         applySnapshotWithHistory(def, recordHistory = false)
         _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f, errorMessage = null) }
+        _playheadState.update { it.copy(isPlaying = false, playheadFraction = 0f) }
         positionDecksForTransitionFraction(0f)
+    }
+
+    private fun cacheDecodedBuffer(trackId: String, buf: DecodedDeckBuffer) {
+        val meta = CachedTrackMeta(
+            durationMs = buf.durationMs,
+            bpmTenths = buf.analysis.estimatedBpmTenths,
+            keyLabel = buf.keyLabel,
+            waveformPeaks = buf.waveformPeaks
+        )
+        synchronized(cacheLock) {
+            deckBufferCache[trackId] = buf
+            trackMetaCache[trackId] = meta
+        }
+    }
+
+    private fun resolveTrackWithDecoded(track: TrackEntity, decoded: DecodedDeckBuffer): TrackEntity =
+        if (track.durationMs <= 0L && decoded.durationMs > 0L) {
+            track.copy(
+                durationMs = decoded.durationMs,
+                bpmTenths = decoded.analysis.estimatedBpmTenths,
+                camelotKey = decoded.keyLabel
+            )
+        } else {
+            track.copy(
+                bpmTenths = decoded.analysis.estimatedBpmTenths,
+                camelotKey = decoded.keyLabel
+            )
+        }
+
+    fun openEdgePair(
+        scope: CoroutineScope,
+        edgeKey: MixEdgeKey,
+        fromTrack: TrackEntity,
+        toTrack: TrackEntity,
+        savedEntity: PlaylistTransitionEntity?
+    ) {
+        runCatching {
+            Log.d("SpofyMixAudit", "onPairChange pairKey=${edgeKey.pairKey} from=${fromTrack.id} to=${toTrack.id}")
+        }
+        val sessionSeq = pairSessionSeq.incrementAndGet()
+        val reqSeqA = deckALoadSeq.incrementAndGet()
+        val reqSeqB = deckBLoadSeq.incrementAndGet()
+        val prevJob: Job?
+        synchronized(playbackLock) {
+            prevJob = pairLoadJob
+            pairLoadJob = null
+            pendingSeekFraction.set(null)
+        }
+        prevJob?.cancel()
+        stopPlayback()
+
+        val cachedBufA: DecodedDeckBuffer?
+        val cachedBufB: DecodedDeckBuffer?
+        val cachedMetaA: CachedTrackMeta?
+        val cachedMetaB: CachedTrackMeta?
+        synchronized(cacheLock) {
+            cachedBufA = deckBufferCache[fromTrack.id]
+            cachedBufB = deckBufferCache[toTrack.id]
+            cachedMetaA = trackMetaCache[fromTrack.id]
+            cachedMetaB = trackMetaCache[toTrack.id]
+        }
+        deckABuffer = cachedBufA
+        deckBBuffer = cachedBufB
+
+        val resolvedTrackA = when {
+            cachedBufA != null -> resolveTrackWithDecoded(fromTrack, cachedBufA)
+            cachedMetaA != null -> fromTrack.copy(
+                durationMs = if (fromTrack.durationMs > 0L) fromTrack.durationMs else cachedMetaA.durationMs,
+                bpmTenths = cachedMetaA.bpmTenths,
+                camelotKey = cachedMetaA.keyLabel
+            )
+            else -> fromTrack
+        }
+        val resolvedTrackB = when {
+            cachedBufB != null -> resolveTrackWithDecoded(toTrack, cachedBufB)
+            cachedMetaB != null -> toTrack.copy(
+                durationMs = if (toTrack.durationMs > 0L) toTrack.durationMs else cachedMetaB.durationMs,
+                bpmTenths = cachedMetaB.bpmTenths,
+                camelotKey = cachedMetaB.keyLabel
+            )
+            else -> toTrack
+        }
+
+        synchronized(playbackLock) {
+            undoStack.clear()
+            redoStack.clear()
+        }
+
+        _state.update { cur ->
+            normalizeStateForBuffers(
+                cur.copy(
+                    activeEdgeKey = edgeKey,
+                    deckATrack = resolvedTrackA,
+                    deckBTrack = resolvedTrackB,
+                    deckABpmTenths = cachedBufA?.analysis?.estimatedBpmTenths ?: cachedMetaA?.bpmTenths ?: fromTrack.bpmTenths,
+                    deckBBpmTenths = cachedBufB?.analysis?.estimatedBpmTenths ?: cachedMetaB?.bpmTenths ?: toTrack.bpmTenths,
+                    deckAKeyLabel = cachedBufA?.keyLabel ?: cachedMetaA?.keyLabel ?: fromTrack.camelotKey ?: cur.deckAKeyLabel,
+                    deckBKeyLabel = cachedBufB?.keyLabel ?: cachedMetaB?.keyLabel ?: toTrack.camelotKey ?: cur.deckBKeyLabel,
+                    deckAWaveform = cachedBufA?.waveformPeaks ?: cachedMetaA?.waveformPeaks ?: emptyList(),
+                    deckBWaveform = cachedBufB?.waveformPeaks ?: cachedMetaB?.waveformPeaks ?: emptyList(),
+                    deckALoading = cachedBufA == null,
+                    deckBLoading = cachedBufB == null,
+                    isPlaying = false,
+                    playheadFraction = 0f,
+                    crossfaderPos = 0f,
+                    errorMessage = null
+                ),
+                cachedBufA,
+                cachedBufB
+            )
+        }
+
+        applyTransitionEntity(savedEntity)
+        positionDecksForTransitionFraction(0f)
+        val posAMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+        val posBMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+        _state.update { it.copy(deckAPositionMs = posAMs, deckBPositionMs = posBMs) }
+        _playheadState.value = StudioPlayheadState(
+            isPlaying = false,
+            playheadFraction = 0f,
+            deckAPositionMs = posAMs,
+            deckBPositionMs = posBMs
+        )
+
+        if (cachedBufA != null && cachedBufB != null) {
+            return
+        }
+
+        val job = scope.launch {
+            if (cachedBufA == null) {
+                try {
+                    val freshA = decodeTrackToBuffer(
+                        isDeckA = true,
+                        track = fromTrack,
+                        shouldCancel = { pairSessionSeq.get() != sessionSeq }
+                    )
+                    if (pairSessionSeq.get() != sessionSeq || deckALoadSeq.get() != reqSeqA) return@launch
+                    cacheDecodedBuffer(fromTrack.id, freshA)
+                    val finalTrackA = resolveTrackWithDecoded(fromTrack, freshA)
+                    try {
+                        dao.updateTrackBpmAndKey(fromTrack.id, freshA.analysis.estimatedBpmTenths, freshA.keyLabel)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                    }
+                    if (pairSessionSeq.get() != sessionSeq || deckALoadSeq.get() != reqSeqA) return@launch
+                    deckABuffer = freshA
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else normalizeStateForBuffers(
+                            cur.copy(
+                                deckATrack = finalTrackA,
+                                deckABpmTenths = freshA.analysis.estimatedBpmTenths,
+                                deckAKeyLabel = freshA.keyLabel,
+                                deckAWaveform = freshA.waveformPeaks,
+                                deckALoading = false,
+                                errorMessage = null
+                            ),
+                            freshA,
+                            deckBBuffer
+                        )
+                    }
+                    positionDecksForTransitionFraction(_state.value.playheadFraction)
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else cur.copy(
+                            deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                            deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    if (pairSessionSeq.get() != sessionSeq || deckALoadSeq.get() != reqSeqA) return@launch
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else cur.copy(
+                            deckALoading = false,
+                            errorMessage = "Gagal memuat Deck A: ${err.message ?: "Error tidak diketahui"}"
+                        )
+                    }
+                }
+            }
+            if (cachedBufB == null) {
+                try {
+                    val freshB = decodeTrackToBuffer(
+                        isDeckA = false,
+                        track = toTrack,
+                        shouldCancel = { pairSessionSeq.get() != sessionSeq }
+                    )
+                    if (pairSessionSeq.get() != sessionSeq || deckBLoadSeq.get() != reqSeqB) return@launch
+                    cacheDecodedBuffer(toTrack.id, freshB)
+                    val finalTrackB = resolveTrackWithDecoded(toTrack, freshB)
+                    try {
+                        dao.updateTrackBpmAndKey(toTrack.id, freshB.analysis.estimatedBpmTenths, freshB.keyLabel)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                    }
+                    if (pairSessionSeq.get() != sessionSeq || deckBLoadSeq.get() != reqSeqB) return@launch
+                    deckBBuffer = freshB
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else normalizeStateForBuffers(
+                            cur.copy(
+                                deckBTrack = finalTrackB,
+                                deckBBpmTenths = freshB.analysis.estimatedBpmTenths,
+                                deckBKeyLabel = freshB.keyLabel,
+                                deckBWaveform = freshB.waveformPeaks,
+                                deckBLoading = false,
+                                errorMessage = null
+                            ),
+                            deckABuffer,
+                            freshB
+                        )
+                    }
+                    positionDecksForTransitionFraction(_state.value.playheadFraction)
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else cur.copy(
+                            deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                            deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    if (pairSessionSeq.get() != sessionSeq || deckBLoadSeq.get() != reqSeqB) return@launch
+                    _state.update { cur ->
+                        if (cur.activeEdgeKey != edgeKey) cur else cur.copy(
+                            deckBLoading = false,
+                            errorMessage = "Gagal memuat Deck B: ${err.message ?: "Error tidak diketahui"}"
+                        )
+                    }
+                }
+            }
+        }
+        synchronized(playbackLock) {
+            if (pairSessionSeq.get() == sessionSeq) {
+                pairLoadJob = job
+            } else {
+                job.cancel()
+            }
+        }
     }
 
     suspend fun loadTrackToDeck(isDeckA: Boolean, track: TrackEntity) {
         val reqSeq = if (isDeckA) deckALoadSeq.incrementAndGet() else deckBLoadSeq.incrementAndGet()
+        val cachedDecoded = synchronized(cacheLock) { deckBufferCache[track.id] }
         _state.update { cur ->
             cur.copy(
-                deckALoading = if (isDeckA) true else cur.deckALoading,
-                deckBLoading = if (!isDeckA) true else cur.deckBLoading,
+                deckALoading = if (isDeckA) cachedDecoded == null else cur.deckALoading,
+                deckBLoading = if (!isDeckA) cachedDecoded == null else cur.deckBLoading,
                 errorMessage = null
             )
         }
-        val cacheKey = "${track.id}|$isDeckA"
-        val cachedDecoded = synchronized(cacheLock) { deckBufferCache[cacheKey] }
 
         try {
             val decoded = cachedDecoded ?: decodeTrackToBuffer(isDeckA, track).also { fresh ->
-                synchronized(cacheLock) {
-                    deckBufferCache[cacheKey] = fresh
-                }
+                cacheDecodedBuffer(track.id, fresh)
             }
             val latestSeq = if (isDeckA) deckALoadSeq.get() else deckBLoadSeq.get()
             if (latestSeq != reqSeq) return
 
-            val resolvedTrack = if (track.durationMs <= 0L && decoded.durationMs > 0L) {
-                track.copy(
-                    durationMs = decoded.durationMs,
-                    bpmTenths = decoded.analysis.estimatedBpmTenths,
-                    camelotKey = decoded.keyLabel
-                )
-            } else {
-                track.copy(
-                    bpmTenths = decoded.analysis.estimatedBpmTenths,
-                    camelotKey = decoded.keyLabel
-                )
-            }
+            val resolvedTrack = resolveTrackWithDecoded(track, decoded)
             // Persist real analyzed BPM + Camelot key for Mixed Playlist badges
             try {
                 dao.updateTrackBpmAndKey(track.id, decoded.analysis.estimatedBpmTenths, decoded.keyLabel)
@@ -1387,6 +1796,47 @@ class DualDeckStudioEngine(
                 )
             }
         }
+    }
+
+    fun disposePreview(reason: String = "unmount") {
+        runCatching { Log.d("SpofyMixAudit", "onEditorUnmount reason=$reason") }
+        pairSessionSeq.incrementAndGet()
+        deckALoadSeq.incrementAndGet()
+        deckBLoadSeq.incrementAndGet()
+        val jobToCancel: Job?
+        synchronized(playbackLock) {
+            jobToCancel = pairLoadJob
+            pairLoadJob = null
+            pendingSeekFraction.set(null)
+            pendingFxFlush.set(false)
+        }
+        jobToCancel?.cancel()
+        stopPlayback()
+        positionDecksForTransitionFraction(0f)
+        _state.update { it.copy(isPlaying = false, playheadFraction = 0f, crossfaderPos = 0f) }
+        _playheadState.update { it.copy(isPlaying = false, playheadFraction = 0f) }
+    }
+
+    internal fun currentRestartSeqForTest(): Long = restartSeq.get()
+
+    internal fun setPlayingStateForTest(playing: Boolean) {
+        _state.update { it.copy(isPlaying = playing) }
+    }
+
+    internal fun seedDeckCacheForTest(trackId: String, buffer: DecodedDeckBuffer) {
+        cacheDecodedBuffer(trackId, buffer)
+    }
+
+    internal fun cachedBufferKeysForTest(): Set<String> = synchronized(cacheLock) {
+        deckBufferCache.keys.toSet()
+    }
+
+    internal fun cachedMetaKeysForTest(): Set<String> = synchronized(cacheLock) {
+        trackMetaCache.keys.toSet()
+    }
+
+    internal fun hasActivePairLoadJobForTest(): Boolean = synchronized(playbackLock) {
+        pairLoadJob?.isActive == true
     }
 
     fun togglePlayPause() {
@@ -1679,7 +2129,13 @@ class DualDeckStudioEngine(
             val blockFrames = 1024
             val outBlock = FloatArray(blockFrames * 2)
             val dspState = TransitionDspKernel.TransitionDspState(TARGET_SAMPLE_RATE)
+            val endFadeOnceFrames = (TARGET_SAMPLE_RATE * 0.030f).toInt()
+            val wrapFadeLoopFrames = (TARGET_SAMPLE_RATE * 0.040f).toInt()
+            val presetFadeOutFrames = (TARGET_SAMPLE_RATE * 0.020f).toInt()
+            val presetFadeInFrames = (TARGET_SAMPLE_RATE * 0.015f).toInt()
             var cursorFrames = (initialWinFrames * initialFraction).toInt()
+            var lastRestartSeen = restartSeq.get()
+            var fadeInRemaining = presetFadeInFrames
             var lastEmitNs = 0L
 
             try {
@@ -1696,15 +2152,87 @@ class DualDeckStudioEngine(
                     val bIntroStart = computeDeckBIntroStartFrame(st, decA, decB)
                     val fxTailFrames = if (bufA != null && bufB != null) computeFxTailFrames(st, decA, decB) else 0
                     val hasBoth = bufA != null && bufB != null
+                    val wrapFrames = winFrames + max(fxTailFrames, TARGET_SAMPLE_RATE * 2)
+
+                    val seenSeq = restartSeq.get()
+                    if (seenSeq != lastRestartSeen) {
+                        lastRestartSeen = seenSeq
+                        pendingSeekFraction.set(null)
+                        // 20 ms micro-fade-out before flushing FX and restarting from t = 0
+                        val fadeFrames = min(blockFrames, presetFadeOutFrames)
+                        val prevProgress = if (winFrames > 0) (cursorFrames.toFloat() / winFrames.toFloat()).coerceIn(0f, 1f) else 0f
+                        val prevTempoB = computeDeckBTempoRatio(st, decA, decB)
+                        TransitionDspKernel.renderMixBlock(
+                            bufA = bufA,
+                            bufB = bufB,
+                            framesA = framesA,
+                            framesB = framesB,
+                            startFrameA = deckAFrameIdx,
+                            startFrameB = deckBFrameIdx,
+                            tempoRatioB = prevTempoB,
+                            numFrames = fadeFrames,
+                            progress = prevProgress,
+                            st = st,
+                            dsp = dspState,
+                            outInterleaved = outBlock,
+                            inFxTail = hasBoth && fxTailFrames > 0 && cursorFrames >= winFrames && cursorFrames < winFrames + fxTailFrames,
+                            fxTailGain = 1f
+                        )
+                        val fadeDenom = max(1, fadeFrames - 1).toFloat()
+                        for (i in 0 until fadeFrames) {
+                            val g = (0.5f * (1f + cos(PI.toFloat() * (i.toFloat() / fadeDenom)))).coerceIn(0f, 1f)
+                            outBlock[i * 2] *= g
+                            outBlock[i * 2 + 1] *= g
+                        }
+                        if (!stopRequested && !Thread.currentThread().isInterrupted) {
+                            runCatching {
+                                track.write(outBlock, 0, fadeFrames * 2, AudioTrack.WRITE_BLOCKING)
+                            }
+                        }
+                        dspState.resetCrossfadeWrap()
+                        cursorFrames = 0
+                        positionDecksForTransitionFraction(0f)
+                        fadeInRemaining = presetFadeInFrames
+                        lastEmitNs = 0L
+                        _playheadState.value = _playheadState.value.copy(
+                            playheadFraction = 0f,
+                            deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                            deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                        )
+                        continue
+                    }
+
+                    val seekFrac = pendingSeekFraction.getAndSet(null)
+                    if (seekFrac != null) {
+                        val safeF = seekFrac.coerceIn(0f, 1f)
+                        cursorFrames = (winFrames * safeF).roundToInt().coerceIn(0, winFrames)
+                        positionDecksForTransitionFraction(safeF)
+                        dspState.resetCrossfadeWrap()
+                        fadeInRemaining = presetFadeInFrames
+                        lastEmitNs = 0L
+                    }
+
+                    if (pendingFxFlush.getAndSet(false)) {
+                        dspState.flushFxTailBuffers()
+                    }
+
                     val inFxTail = hasBoth && fxTailFrames > 0 && cursorFrames >= winFrames && cursorFrames < winFrames + fxTailFrames
 
                     if (!inFxTail &&
                         (bufA == null || deckAFrameIdx >= framesA) &&
                         (bufB == null || deckBFrameIdx >= framesB)
                     ) {
-                        _playheadState.value = _playheadState.value.copy(playheadFraction = 1f)
-                        _state.value = _state.value.copy(playheadFraction = 1f, crossfaderPos = 1f)
+                        dspState.resetCrossfadeWrap()
+                        positionDecksForTransitionFraction(0f)
+                        _playheadState.value = _playheadState.value.copy(isPlaying = false, playheadFraction = 0f)
+                        _state.value = _state.value.copy(isPlaying = false, playheadFraction = 0f, crossfaderPos = 0f)
                         break
+                    }
+
+                    val renderFrames = if (hasBoth) {
+                        min(blockFrames, (wrapFrames - cursorFrames).coerceAtLeast(1))
+                    } else {
+                        blockFrames
                     }
 
                     val progress = when {
@@ -1741,7 +2269,7 @@ class DualDeckStudioEngine(
                         startFrameA = deckAFrameIdx,
                         startFrameB = deckBFrameIdx,
                         tempoRatioB = tempoB,
-                        numFrames = blockFrames,
+                        numFrames = renderFrames,
                         progress = progress,
                         st = st,
                         dsp = dspState,
@@ -1754,18 +2282,39 @@ class DualDeckStudioEngine(
                         fxTailGain = fxTailGain
                     )
 
+                    val tailFadeFrames = if (st.previewLoopEnabled) wrapFadeLoopFrames else endFadeOnceFrames
+                    val applyFadeIn = fadeInRemaining > 0
+                    val applyFadeOut = hasBoth && (cursorFrames + renderFrames >= wrapFrames - tailFadeFrames)
+                    if (applyFadeIn || applyFadeOut) {
+                        for (i in 0 until renderFrames) {
+                            val g = computeEdgeFadeGain(
+                                sampleOffsetInBlock = i,
+                                cursorFrames = cursorFrames,
+                                wrapFrames = wrapFrames,
+                                tailFadeFrames = if (hasBoth) tailFadeFrames else 0,
+                                fadeInRemainingFrames = fadeInRemaining,
+                                fadeInTotalFrames = presetFadeInFrames
+                            )
+                            outBlock[i * 2] *= g
+                            outBlock[i * 2 + 1] *= g
+                        }
+                    }
+                    if (fadeInRemaining > 0) {
+                        fadeInRemaining = (fadeInRemaining - renderFrames).coerceAtLeast(0)
+                    }
+
                     if (bufA != null && deckAFrameIdx < framesA && !inFxTail) {
-                        deckAFrameIdx = min(framesA, deckAFrameIdx + blockFrames)
+                        deckAFrameIdx = min(framesA, deckAFrameIdx + renderFrames)
                     }
                     if (bufB != null && deckBFrameIdx < framesB) {
-                        val advB = (blockFrames * tempoB).roundToInt().coerceAtLeast(1)
+                        val advB = (renderFrames * tempoB).roundToInt().coerceAtLeast(1)
                         deckBFrameIdx = min(framesB, deckBFrameIdx + advB)
                     }
-                    cursorFrames += blockFrames
+                    cursorFrames += renderFrames
 
                     if (stopRequested || Thread.currentThread().isInterrupted) break
                     val written = runCatching {
-                        track.write(outBlock, 0, outBlock.size, AudioTrack.WRITE_BLOCKING)
+                        track.write(outBlock, 0, renderFrames * 2, AudioTrack.WRITE_BLOCKING)
                     }.getOrElse { -1 }
                     if (written < 0 || stopRequested || Thread.currentThread().isInterrupted) break
 
@@ -1786,14 +2335,34 @@ class DualDeckStudioEngine(
                         )
                     }
 
-                    val wrapFrames = winFrames + max(fxTailFrames, TARGET_SAMPLE_RATE * 2)
-                    if (hasBoth && cursorFrames >= wrapFrames) {
-                        // Zero-gap continuous preview wrap-around (beats Spotify's ~650 ms restart gap)
-                        cursorFrames = 0
-                        positionDecksForTransitionFraction(0f)
-                        dspState.resetCrossfadeWrap()
-                        _playheadState.value = _playheadState.value.copy(playheadFraction = 0f)
-                        continue
+                    if (hasBoth) {
+                        when (computeAuditionEndBehavior(st.previewLoopEnabled, cursorFrames, wrapFrames)) {
+                            AuditionStepAction.CONTINUE -> Unit
+                            AuditionStepAction.LOOP_WRAP -> {
+                                cursorFrames = 0
+                                positionDecksForTransitionFraction(0f)
+                                dspState.resetCrossfadeWrap()
+                                fadeInRemaining = presetFadeInFrames
+                                _playheadState.value = _playheadState.value.copy(playheadFraction = 0f)
+                                continue
+                            }
+                            AuditionStepAction.STOP_AND_RESET -> {
+                                dspState.resetCrossfadeWrap()
+                                positionDecksForTransitionFraction(0f)
+                                _playheadState.value = _playheadState.value.copy(
+                                    isPlaying = false,
+                                    playheadFraction = 0f,
+                                    deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                                    deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                                )
+                                _state.value = _state.value.copy(
+                                    isPlaying = false,
+                                    playheadFraction = 0f,
+                                    crossfaderPos = 0f
+                                )
+                                break
+                            }
+                        }
                     }
                 }
             } finally {
@@ -1942,7 +2511,16 @@ class DualDeckStudioEngine(
                 if (isCancelled() || !isActive) {
                     throw CancellationException("Mix render cancelled")
                 }
-                val count = min(blockFrames, totalFrames - frameCursor)
+                // Split blocks straddling exact phase boundaries so Deck B entry & FX tail start sample-accurately
+                val winEndCursor = leadFramesA + winFrames
+                val fxEndCursor = winEndCursor + fxTailFrames
+                val nextBoundary = when {
+                    frameCursor < leadFramesA -> leadFramesA
+                    frameCursor < winEndCursor -> winEndCursor
+                    fxTailFrames > 0 && frameCursor < fxEndCursor -> fxEndCursor
+                    else -> totalFrames
+                }
+                val count = min(blockFrames, min(totalFrames - frameCursor, nextBoundary - frameCursor))
                 val progress = when {
                     frameCursor < leadFramesA -> 0f
                     frameCursor >= leadFramesA + winFrames -> 1f
@@ -2549,6 +3127,53 @@ class DualDeckStudioEngine(
         fun decodeLoopAndTarget(raw: String): Pair<LoopingTransitionStyle, LoopTarget> =
             TransitionCurveMath.decodeLoopAndTarget(raw)
 
+        fun loopRepeatCount(loopStyle: LoopingTransitionStyle, transitionBars: Int): Int =
+            TransitionCurveMath.loopRepeatCount(loopStyle, transitionBars)
+
+        fun snapOffsetToBeatGridMs(
+            rawMs: Long,
+            bpmTenths: Int?,
+            minMs: Long,
+            maxMs: Long
+        ): Long = TransitionCurveMath.snapOffsetToBeatGridMs(rawMs, bpmTenths, minMs, maxMs)
+
+        internal fun computeAuditionEndBehavior(
+            previewLoopEnabled: Boolean,
+            cursorFrames: Int,
+            wrapFrames: Int
+        ): AuditionStepAction = when {
+            cursorFrames < wrapFrames -> AuditionStepAction.CONTINUE
+            previewLoopEnabled -> AuditionStepAction.LOOP_WRAP
+            else -> AuditionStepAction.STOP_AND_RESET
+        }
+
+        internal fun computeEdgeFadeGain(
+            sampleOffsetInBlock: Int,
+            cursorFrames: Int,
+            wrapFrames: Int,
+            tailFadeFrames: Int,
+            fadeInRemainingFrames: Int,
+            fadeInTotalFrames: Int
+        ): Float {
+            var gain = 1f
+            if (fadeInRemainingFrames > 0 && fadeInTotalFrames > 0) {
+                val elapsed = fadeInTotalFrames - fadeInRemainingFrames + sampleOffsetInBlock
+                if (elapsed in 0 until fadeInTotalFrames) {
+                    val t = elapsed.toFloat() / fadeInTotalFrames.toFloat()
+                    gain *= (0.5f * (1f - cos(PI.toFloat() * t))).coerceIn(0f, 1f)
+                }
+            }
+            if (tailFadeFrames > 0) {
+                val absPos = cursorFrames + sampleOffsetInBlock
+                val fadeStart = wrapFrames - tailFadeFrames
+                if (absPos >= fadeStart) {
+                    val t = ((absPos - fadeStart).toFloat() / tailFadeFrames.toFloat()).coerceIn(0f, 1f)
+                    gain *= (0.5f * (1f + cos(PI.toFloat() * t))).coerceIn(0f, 1f)
+                }
+            }
+            return gain
+        }
+
         private val CAMELOT_CODES = listOf(
             "1A", "2A", "3A", "4A", "5A", "6A", "7A", "8A", "9A", "10A", "11A", "12A",
             "1B", "2B", "3B", "4B", "5B", "6B", "7B", "8B", "9B", "10B", "11B", "12B"
@@ -2707,6 +3332,25 @@ internal object TransitionDspKernel {
         var prevVolA = 1f
         var prevVolB = 0f
         var wrapSeeded = false
+        var lastEffectStyle: EffectTransitionStyle = EffectTransitionStyle.NONE
+
+        fun flushFxTailBuffers() {
+            delayLineL.fill(0f)
+            delayLineR.fill(0f)
+            delayWriteIdx = 0
+            flangerBufL.fill(0f)
+            flangerBufR.fill(0f)
+            flangerWriteIdx = 0
+            flangerPhase = 0.0
+            noiseLp = 0f
+            for (c in 0 until 4) {
+                combBufsL[c].fill(0f)
+                combBufsR[c].fill(0f)
+                combIdx[c] = 0
+                combLpL[c] = 0f
+                combLpR[c] = 0f
+            }
+        }
 
         fun resetCrossfadeWrap() {
             wrapSeeded = false
@@ -2718,8 +3362,14 @@ internal object TransitionDspKernel {
             bassStateB2.fill(0f)
             filterStateA.fill(0f)
             filterStateB.fill(0f)
-            flangerPhase = 0.0
+            shelfCoeffsA.fill(0f)
+            shelfCoeffsB.fill(0f)
+            filterCoeffsA.fill(0f)
+            filterCoeffsB.fill(0f)
+            limiterEnv[0] = 0f
+            flushFxTailBuffers()
             sampleCounter = 0L
+            lastEffectStyle = EffectTransitionStyle.NONE
         }
     }
 
@@ -2826,9 +3476,25 @@ internal object TransitionDspKernel {
             }
         }
 
+        // Flush stale FX buffers immediately when disabling effects or switching FX topology
+        if (dsp.lastEffectStyle != st.effectStyle) {
+            if (st.effectStyle == EffectTransitionStyle.NONE ||
+                (dsp.lastEffectStyle != EffectTransitionStyle.NONE &&
+                    (dsp.lastEffectStyle.isReverb != st.effectStyle.isReverb ||
+                        dsp.lastEffectStyle == EffectTransitionStyle.FLANGER_SWEEP ||
+                        st.effectStyle == EffectTransitionStyle.FLANGER_SWEEP ||
+                        dsp.lastEffectStyle == EffectTransitionStyle.GATE_STUTTER ||
+                        st.effectStyle == EffectTransitionStyle.GATE_STUTTER))
+            ) {
+                dsp.flushFxTailBuffers()
+            }
+            dsp.lastEffectStyle = st.effectStyle
+        }
+
         // Rising Dry/Wet curve: 0% -> 40-70% scaled by customEffectMix
         val fxCurveLevel = if (inFxTail) 0f else TransitionCurveMath.evalEffectCurveLevel(st.effectStyle, p)
-        val wetMixTarget = 0.40f + 0.30f * st.customEffectMix.coerceIn(0f, 1f)
+        val safeEffectMix = (if (st.customEffectMix.isFinite()) st.customEffectMix else 0.65f).coerceIn(0f, 1f)
+        val wetMixTarget = 0.40f + 0.30f * safeEffectMix
         val fxSend = fxCurveLevel * wetMixTarget
         val bpm = ((st.deckABpmTenths ?: st.deckBBpmTenths ?: 1200) / 10f).coerceIn(60f, 200f)
         val beatSamples = ((60f / bpm) * sr).toInt().coerceAtLeast(1024)
@@ -2839,21 +3505,24 @@ internal object TransitionDspKernel {
         val gatePeriod = (beatSamples * st.effectStyle.beatFraction.coerceAtLeast(0.25f)).toInt().coerceAtLeast(512)
         val gateFadeSamples = min(DualDeckStudioEngine.LOOP_CROSSFADE_MIN_SAMPLES, gatePeriod / 6)
 
-        val trimAGain = 10.0.pow((st.deckATrimTenthsDb / 10.0) / 20.0).toFloat()
-        val trimBGain = 10.0.pow((st.deckBTrimTenthsDb / 10.0) / 20.0).toFloat()
+        val rawTrimA = 10.0.pow((st.deckATrimTenthsDb / 10.0) / 20.0).toFloat()
+        val rawTrimB = 10.0.pow((st.deckBTrimTenthsDb / 10.0) / 20.0).toFloat()
+        val trimAGain = if (rawTrimA.isFinite()) rawTrimA else 1f
+        val trimBGain = if (rawTrimB.isFinite()) rawTrimB else 1f
         val attackCoeff = kotlin.math.exp(-1f / (0.005f * sr))
         val releaseCoeff = kotlin.math.exp(-1f / (0.100f * sr))
         val vocalAtten = 1f - (st.vocalReductionPct / 100f).coerceIn(0f, 1f)
         val invFrames = if (numFrames > 1) 1f / (numFrames - 1).toFloat() else 1f
         val truePeakCeiling = 0.891f // -1.0 dBTP headroom ceiling
+        val safeFxTailGain = (if (fxTailGain.isFinite()) fxTailGain else 0f).coerceIn(0f, 1f)
         val tailCut = when {
-            inFxTail -> fxTailGain.coerceIn(0f, 1f)
+            inFxTail -> safeFxTailGain
             st.effectStyle.isCutEnd -> when {
                 p < 0.96f -> 1f
                 p >= 0.99f -> 0f
                 else -> (0.99f - p) / 0.03f
             }
-            else -> fxTailGain.coerceIn(0f, 1f)
+            else -> safeFxTailGain
         }
         val flangerPhaseInc = (2.0 * PI * 0.35) / sr.toDouble()
         val loopFadeMax = DualDeckStudioEngine.LOOP_CROSSFADE_SAMPLES
@@ -2863,23 +3532,25 @@ internal object TransitionDspKernel {
             val curVolA = startVolA + (volA - startVolA) * ramp
             val curVolB = startVolB + (volB - startVolB) * ramp
 
-            // Deck A sample read with optional 7 ms Equal-Power cosine loop wrap crossfade
+            // Deck A sample read with seamless 7 ms Equal-Power cosine loop wrap crossfade
             var aL = 0f
             var aR = 0f
             if (!inFxTail && bufA != null && framesA > 0) {
                 if (loopSpanFramesA > 0 && loopStartFrameA >= 0) {
+                    val fadeLenA = min(loopFadeMax, loopSpanFramesA / 4)
+                    val useInternalOverlapA = fadeLenA > 0 && (loopStartFrameA + loopSpanFramesA + fadeLenA > framesA)
+                    val effectiveSpanA = if (useInternalOverlapA) {
+                        (loopSpanFramesA - fadeLenA).coerceAtLeast(1)
+                    } else {
+                        loopSpanFramesA
+                    }
                     val relA = (startFrameA + i - loopStartFrameA).coerceAtLeast(0)
-                    val posInLoopA = relA % loopSpanFramesA
+                    val posInLoopA = relA % effectiveSpanA
                     val fa = (loopStartFrameA + posInLoopA).coerceIn(0, framesA - 1)
                     aL = (bufA[fa * 2] / 32768f) * trimAGain
                     aR = (bufA[fa * 2 + 1] / 32768f) * trimAGain
-                    val fadeLenA = min(loopFadeMax, loopSpanFramesA / 4)
-                    if (fadeLenA > 0 && relA >= loopSpanFramesA && posInLoopA < fadeLenA) {
-                        val tailFrameA = if (loopStartFrameA + loopSpanFramesA + posInLoopA < framesA) {
-                            loopStartFrameA + loopSpanFramesA + posInLoopA
-                        } else {
-                            (loopStartFrameA + loopSpanFramesA - fadeLenA + posInLoopA).coerceIn(0, framesA - 1)
-                        }
+                    if (fadeLenA > 0 && relA >= effectiveSpanA && posInLoopA < fadeLenA) {
+                        val tailFrameA = (loopStartFrameA + effectiveSpanA + posInLoopA).coerceIn(0, framesA - 1)
                         val t = posInLoopA.toFloat() / fadeLenA.toFloat()
                         val wHead = sin(t * (PI.toFloat() * 0.5f))
                         val wTail = cos(t * (PI.toFloat() * 0.5f))
@@ -2897,14 +3568,20 @@ internal object TransitionDspKernel {
                 }
             }
 
-            // Linear-interpolated Deck B resampling with optional 7 ms Equal-Power cosine loop wrap crossfade
+            // Linear-interpolated Deck B resampling with seamless 7 ms Equal-Power cosine loop wrap crossfade
             val fbFloat = startFrameB + i * tempoRatioB
             var bL = 0f
             var bR = 0f
             if (bufB != null && framesB > 0) {
                 if (loopSpanFramesB > 0 && loopStartFrameB >= 0 && fbFloat >= loopStartFrameB.toFloat()) {
+                    val fadeLenB = min(loopFadeMax, loopSpanFramesB / 4)
+                    val useInternalOverlapB = fadeLenB > 0 && (loopStartFrameB + loopSpanFramesB + fadeLenB >= framesB)
+                    val spanF = if (useInternalOverlapB) {
+                        (loopSpanFramesB - fadeLenB).coerceAtLeast(1).toFloat()
+                    } else {
+                        loopSpanFramesB.toFloat()
+                    }
                     val relB = (fbFloat - loopStartFrameB).coerceAtLeast(0f)
-                    val spanF = loopSpanFramesB.toFloat()
                     val posInLoopB = relB % spanF
                     val samplePosB = loopStartFrameB + posInLoopB
                     val fb0 = samplePosB.toInt().coerceIn(0, framesB - 1)
@@ -2912,13 +3589,8 @@ internal object TransitionDspKernel {
                     val frac = samplePosB - fb0
                     bL = ((bufB[fb0 * 2] / 32768f) + frac * ((bufB[fb1 * 2] - bufB[fb0 * 2]) / 32768f)) * trimBGain
                     bR = ((bufB[fb0 * 2 + 1] / 32768f) + frac * ((bufB[fb1 * 2 + 1] - bufB[fb0 * 2 + 1]) / 32768f)) * trimBGain
-                    val fadeLenB = min(loopFadeMax, loopSpanFramesB / 4)
                     if (fadeLenB > 0 && relB >= spanF && posInLoopB < fadeLenB.toFloat()) {
-                        val tailPosF = if (loopStartFrameB + loopSpanFramesB + posInLoopB < framesB - 1) {
-                            loopStartFrameB + loopSpanFramesB + posInLoopB
-                        } else {
-                            (loopStartFrameB + loopSpanFramesB - fadeLenB + posInLoopB).coerceIn(0f, (framesB - 1).toFloat())
-                        }
+                        val tailPosF = (loopStartFrameB + spanF + posInLoopB).coerceIn(0f, (framesB - 1).toFloat())
                         val tb0 = tailPosF.toInt().coerceIn(0, framesB - 1)
                         val tb1 = min(framesB - 1, tb0 + 1)
                         val tFrac = tailPosF - tb0
@@ -2990,6 +3662,9 @@ internal object TransitionDspKernel {
             var wetR = 0f
 
             when {
+                st.effectStyle == EffectTransitionStyle.NONE -> {
+                    // Skip FX/delay read-write path completely when effects are disabled
+                }
                 st.effectStyle == EffectTransitionStyle.FLANGER_SWEEP -> {
                     val lfo = 0.5 + 0.5 * sin(dsp.flangerPhase)
                     dsp.flangerPhase += flangerPhaseInc
@@ -3083,12 +3758,15 @@ internal object TransitionDspKernel {
                 r = mid - side
             }
 
-            val peak = max(abs(l), abs(r))
+            val rawPeak = max(abs(l), abs(r))
+            val peak = if (rawPeak.isFinite()) rawPeak else 0f
+            if (!dsp.limiterEnv[0].isFinite()) dsp.limiterEnv[0] = 0f
             dsp.limiterEnv[0] = if (peak > dsp.limiterEnv[0]) {
                 attackCoeff * dsp.limiterEnv[0] + (1f - attackCoeff) * peak
             } else {
                 releaseCoeff * dsp.limiterEnv[0] + (1f - releaseCoeff) * peak
             }
+            if (!dsp.limiterEnv[0].isFinite()) dsp.limiterEnv[0] = 0f
             val limGain = if (dsp.limiterEnv[0] > truePeakCeiling) {
                 truePeakCeiling / dsp.limiterEnv[0]
             } else {

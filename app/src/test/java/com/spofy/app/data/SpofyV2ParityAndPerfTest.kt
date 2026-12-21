@@ -5,6 +5,7 @@ import com.spofy.app.audio.studio.DualDeckStudioEngine
 import com.spofy.app.audio.studio.EqTransitionStyle
 import com.spofy.app.audio.studio.TransitionCurveMath
 import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.lyrics.LrcParser
@@ -255,5 +256,55 @@ class SpofyV2ParityAndPerfTest {
         assertEquals(1_300L, parsedNeg.lines[0].startMs)
         assertEquals(1_300L, parsedNeg.lines[0].words[0].startMs)
         assertEquals(1_700L, parsedNeg.lines[0].words[1].startMs)
+    }
+
+    @Test
+    fun lrcParser_handles1200SingleLineTagsWithoutStackOverflowAndCapsPerLine() {
+        val raw = "[00:01.00]".repeat(1200) + "Chorus line"
+        val parsed = LrcParser.parse(raw)
+        assertEquals(SyncTier.LINE, parsed.tier)
+        assertEquals(LrcParser.MAX_TAGS_PER_LINE, parsed.lines.size)
+        assertTrue(parsed.lines.all { it.text == "Chorus line" && it.startMs == 1_000L })
+    }
+
+    @Test
+    fun lrcParser_caps498KbElrcWordBombAt16000WordsWithoutOom() {
+        val token = "<00:01.00>a"
+        val repeatCount = (498 * 1024 - 16) / token.length
+        val raw = "[00:01.00]" + token.repeat(repeatCount)
+        assertTrue(raw.toByteArray(Charsets.UTF_8).size <= LrcParser.MAX_LYRIC_BYTES)
+
+        val parsed = LrcParser.parse(raw)
+        val totalWords = parsed.lines.sumOf { it.words.size }
+        assertEquals(SyncTier.WORD, parsed.tier)
+        assertTrue("Expected <= ${LrcParser.MAX_TOTAL_LYRIC_WORDS} words, got $totalWords", totalWords <= LrcParser.MAX_TOTAL_LYRIC_WORDS)
+        assertEquals(LrcParser.MAX_TOTAL_LYRIC_WORDS, totalWords)
+    }
+
+    @Test
+    fun lrcParser_clampsExtremeOffsetAndAvoidsGhostWordTierAndTagLeaks() {
+        val minOffsetRaw = "[offset:${Long.MIN_VALUE}]\n[00:01.00]Safe line"
+        val minParsed = LrcParser.parse(minOffsetRaw)
+        assertEquals(SyncTier.LINE, minParsed.tier)
+        assertEquals(1, minParsed.lines.size)
+        assertEquals(1_000L + LrcParser.MAX_OFFSET_MS, minParsed.lines[0].startMs)
+
+        val ghostRaw = "[00:01.00]<00:01.00><00:01.50>   \n[00:02.00]Normal line"
+        val ghostParsed = LrcParser.parse(ghostRaw)
+        assertEquals(SyncTier.LINE, ghostParsed.tier)
+        assertEquals(1, ghostParsed.lines.size)
+        assertEquals("Normal line", ghostParsed.lines[0].text)
+
+        val blankSyncedOnly = "[00:01.00]   \n[00:02.00]\t"
+        val blankParsed = LrcParser.parse(blankSyncedOnly)
+        assertEquals(SyncTier.NONE, blankParsed.tier)
+        assertTrue(blankParsed.lines.isEmpty())
+
+        val leadingBeforeStart = LrcParser.parse("[00:10.00]Intro <00:09.50>word")
+        assertEquals(SyncTier.WORD, leadingBeforeStart.tier)
+        assertEquals(2, leadingBeforeStart.lines[0].words.size)
+        assertEquals(9_500L, leadingBeforeStart.lines[0].words[0].startMs)
+        assertEquals(9_500L, leadingBeforeStart.lines[0].words[0].endMs)
+        assertEquals(9_500L, leadingBeforeStart.lines[0].words[1].startMs)
     }
 }

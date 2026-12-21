@@ -10,6 +10,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.spofy.app.core.security.SecurityGuard
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -19,7 +20,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
@@ -48,9 +51,17 @@ object YouTubeChunkedDownloader {
     val ADAPTIVE_CHUNK_SIZES = longArrayOf(262_144L, 131_072L, 65_536L)
     private val STEADY_CHUNK_SIZES = longArrayOf(524_288L, 262_144L, 131_072L)
 
+    internal fun normalizeHost(rawHost: String?): String =
+        rawHost?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+
+    internal fun isGoogleVideoHost(rawHost: String?): Boolean {
+        val host = normalizeHost(rawHost)
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+    }
+
     fun isGoogleVideoUri(uriString: String): Boolean {
-        val host = runCatching { Uri.parse(uriString).host?.lowercase() }.getOrNull().orEmpty()
-        return host.endsWith("googlevideo.com")
+        val host = runCatching { URI(uriString).host }.getOrNull()
+        return isGoogleVideoHost(host)
     }
 
     fun parseClenParam(uriString: String): Long? = runCatching {
@@ -66,9 +77,14 @@ object YouTubeChunkedDownloader {
 
     data class ChunkResult(val bytes: ByteArray, val learnedTotal: Long?, val requestedSize: Long)
 
-    private fun contentRangeStartsAt(contentRange: String?, expectedOffset: Long): Boolean {
+    internal fun contentRangeStartsAt(contentRange: String?, expectedOffset: Long): Boolean {
         if (contentRange.isNullOrBlank()) return false
-        return contentRange.trim().startsWith("bytes $expectedOffset-")
+        return contentRange.trim().startsWith("bytes $expectedOffset-", ignoreCase = true)
+    }
+
+    internal fun isNonRetryableRangeError(io: IOException): Boolean {
+        val msg = io.message ?: return false
+        return msg.startsWith("Server ignored Range") || msg.startsWith("Mismatched Content-Range")
     }
 
     private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray {
@@ -161,7 +177,7 @@ object YouTubeChunkedDownloader {
                 } catch (io: IOException) {
                     lastError = io
                     Log.w("SpofyStream", "IO glitch off=$offset req=$chunkSize try=$attempt: ${io.message}")
-                    if (io.message?.startsWith("Server ignored Range") == true) throw io
+                    if (isNonRetryableRangeError(io)) throw io
                 }
                 if (trySmallerChunk || rateLimitedBreak) break
                 if (lastCode != 429 && attempt < 2) {
@@ -223,7 +239,7 @@ object YouTubeChunkedDownloader {
     }
 }
 
-private class RollingStreamSession(
+internal class RollingStreamSession(
     val key: String,
     private val url: String,
     val file: File,
@@ -363,7 +379,7 @@ private class RollingStreamSession(
         }
     }
 
-    private fun streamNextChunk(
+    internal fun streamNextChunk(
         raf: RandomAccessFile,
         offset: Long,
         totalBytesKnown: Long?,
@@ -403,7 +419,7 @@ private class RollingStreamSession(
                     call.execute().use { resp ->
                         if (resp.code == 206 || (resp.code == 200 && offset == 0L)) {
                             val contentRange = resp.header("Content-Range")
-                            if (resp.code == 206 && (contentRange.isNullOrBlank() || !contentRange.trim().startsWith("bytes $offset-"))) {
+                            if (resp.code == 206 && !YouTubeChunkedDownloader.contentRangeStartsAt(contentRange, offset)) {
                                 throw IOException("Mismatched Content-Range '$contentRange' at offset $offset")
                             }
                             val learnedTotal = totalBytesKnown ?: when {
@@ -422,15 +438,20 @@ private class RollingStreamSession(
                                 if (read <= 0) break
                                 raf.write(ioBuf, 0, read)
                                 chunkWritten += read.toLong()
-                                synchronized(lock) {
-                                    if (totalLength == null && learnedTotal != null) {
-                                        totalLength = learnedTotal
-                                    }
-                                    if (offset + chunkWritten > downloadedBytes) {
-                                        downloadedBytes = offset + chunkWritten
-                                    }
-                                    lock.notifyAll()
+                            }
+                            if (cancelled) throw IOException("Stream cancelled")
+                            val committed = offset + chunkWritten
+                            if (raf.length() > committed) {
+                                raf.setLength(committed)
+                            }
+                            synchronized(lock) {
+                                if (totalLength == null && learnedTotal != null) {
+                                    totalLength = learnedTotal
                                 }
+                                if (committed > downloadedBytes) {
+                                    downloadedBytes = committed
+                                }
+                                lock.notifyAll()
                             }
                             return chunkWritten to learnedTotal
                         }
@@ -462,7 +483,7 @@ private class RollingStreamSession(
                 } catch (io: IOException) {
                     if (cancelled) throw io
                     lastError = io
-                    if (io.message?.startsWith("Server ignored Range") == true) throw io
+                    if (YouTubeChunkedDownloader.isNonRetryableRangeError(io)) throw io
                 } finally {
                     synchronized(lock) { activeCall = null }
                 }
@@ -629,12 +650,14 @@ class YouTubeChunkedDataSourceFactory(
     private val okHttpClient: OkHttpClient
 ) : DataSource.Factory {
     private val defaultFactory = DefaultDataSource.Factory(context)
+    private val okHttpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
 
     override fun createDataSource(): DataSource {
         return YouTubeChunkedDataSource(
             context = context.applicationContext,
             okHttpClient = okHttpClient,
-            delegate = defaultFactory.createDataSource()
+            delegate = defaultFactory.createDataSource(),
+            httpDelegate = okHttpDataSourceFactory.createDataSource()
         )
     }
 }
@@ -643,7 +666,8 @@ class YouTubeChunkedDataSourceFactory(
 private class YouTubeChunkedDataSource(
     private val context: Context,
     private val okHttpClient: OkHttpClient,
-    private val delegate: DataSource
+    private val delegate: DataSource,
+    private val httpDelegate: DataSource
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var activeDelegate: DataSource? = null
@@ -661,14 +685,30 @@ private class YouTubeChunkedDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
         val rawUri = uri.toString()
-        val host = uri.host?.lowercase().orEmpty()
-        val scheme = uri.scheme?.lowercase().orEmpty()
-        if ((scheme == "http" || scheme == "https") && !SecurityGuard.isSafeRemoteHttpsUrl(rawUri)) {
-            throw IOException("Blocked untrusted remote stream URI")
-        }
-        val isRemoteGoogleVideo = scheme == "https" && host.endsWith("googlevideo.com")
+        val host = YouTubeChunkedDownloader.normalizeHost(uri.host)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
 
-        if (!isRemoteGoogleVideo) {
+        if (scheme == "http" || scheme == "https") {
+            if (!SecurityGuard.isSafeRemoteHttpsUrl(rawUri)) {
+                throw IOException("Blocked untrusted remote stream URI")
+            }
+            val isRemoteGoogleVideo = scheme == "https" &&
+                YouTubeChunkedDownloader.isGoogleVideoHost(host) &&
+                YouTubeChunkedDownloader.isGoogleVideoUri(rawUri)
+            if (!isRemoteGoogleVideo) {
+                currentUri = uri
+                activeDelegate = httpDelegate
+                return try {
+                    val len = httpDelegate.open(dataSpec)
+                    opened = true
+                    len
+                } catch (t: Throwable) {
+                    activeDelegate = null
+                    opened = false
+                    throw t
+                }
+            }
+        } else {
             val allowedRoots = listOf(
                 File(context.filesDir, "offline_cache"),
                 File(context.cacheDir, "yt_stream_buf")
@@ -676,9 +716,17 @@ private class YouTubeChunkedDataSource(
             if (!SecurityGuard.isAllowedStreamUri(rawUri, allowedRoots)) {
                 throw IOException("Blocked stream URI")
             }
+            currentUri = uri
             activeDelegate = delegate
-            opened = true
-            return delegate.open(dataSpec)
+            return try {
+                val len = delegate.open(dataSpec)
+                opened = true
+                len
+            } catch (t: Throwable) {
+                activeDelegate = null
+                opened = false
+                throw t
+            }
         }
 
         closed = false

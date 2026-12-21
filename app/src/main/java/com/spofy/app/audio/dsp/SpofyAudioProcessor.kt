@@ -177,8 +177,11 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             }
         }
         val normEnabled = loudnessNormEnabled
-
-        val normDiffers = normEnabled && abs(targetNormGain - 1.0f) > 0.005f
+        val rawDesired = if (normEnabled) targetNormGain else 1.0f
+        val desiredNorm = if (rawDesired.isFinite()) rawDesired else 1.0f
+        // Keep smoothing active while returning to unity (1.0f) so gain never hard-snaps
+        val normDiffers = abs(desiredNorm - 1.0f) > 0.005f ||
+            (smoothedNormGain.isFinite() && abs(smoothedNormGain - desiredNorm) > 1e-4f)
 
         // Zero-allocation transparent fast-path when bypassed or completely flat with no FX/norm
         if (bypass || (!anyEqActive && vocalRed <= 0.001f && !normDiffers)) {
@@ -223,15 +226,15 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        val rawDesired = if (normEnabled) targetNormGain else 1.0f
-        val desiredNorm = if (rawDesired.isFinite()) rawDesired else 1.0f
-        val nextSmoothed = if (smoothedNormGain.isFinite()) {
-            smoothedNormGain + (desiredNorm - smoothedNormGain) * 0.25f
-        } else {
-            desiredNorm
+        val startNormGain = if (smoothedNormGain.isFinite()) smoothedNormGain else desiredNorm
+        val nextSmoothed = startNormGain + (desiredNorm - startNormGain) * 0.25f
+        val endNormGain = when {
+            !nextSmoothed.isFinite() -> 1.0f
+            abs(desiredNorm - nextSmoothed) <= 1e-4f -> desiredNorm
+            else -> nextSmoothed
         }
-        smoothedNormGain = if (nextSmoothed.isFinite()) nextSmoothed else 1.0f
-        val normGain = smoothedNormGain
+        smoothedNormGain = endNormGain
+        val invFrames = if (totalFrames > 1) 1f / (totalFrames - 1).toFloat() else 1f
         val attackCoeff = cachedAttackCoeff
         val releaseCoeff = cachedReleaseCoeff
         val useVocal = ch >= 2 && vocalRed > 0.001f
@@ -239,6 +242,7 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val samples = frameSamples
 
         for (frame in 0 until totalFrames) {
+            val normGain = startNormGain + (endNormGain - startNormGain) * (frame * invFrames)
             for (c in 0 until ch) {
                 val raw = if (isFloat) {
                     inOrdered.float * normGain
@@ -372,6 +376,8 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         onFlush()
         smoothedDb.fill(0f)
         lastCoeffDb.fill(Float.NaN)
+        smoothedNormGain = 1.0f
+        wasActiveDsp = false
     }
 
     private fun computePeakingBiquadInto(

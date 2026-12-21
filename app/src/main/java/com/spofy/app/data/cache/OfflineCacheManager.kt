@@ -4,6 +4,7 @@ import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.SpofyDao
 import java.io.File
 import java.security.MessageDigest
+import java.text.Normalizer
 import java.util.Locale
 
 sealed class FilenameValidationResult {
@@ -24,15 +25,13 @@ class OfflineCacheManager(
         private const val MAX_FILENAME_UTF8_BYTES = 180
         private val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
         private val RESERVED_WINDOWS_NAMES = setOf(
-            "CON", "PRN", "AUX", "NUL",
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
             "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
             "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         )
 
-        private fun invalidFilename(): FilenameValidationResult.Invalid = FilenameValidationResult.Invalid(
-            "422_INVALID_FILENAME",
-            "Nama berkas mix harus 1-100 karakter tanpa simbol jalur folder."
-        )
+        private fun invalidFilename(message: String): FilenameValidationResult.Invalid =
+            FilenameValidationResult.Invalid("422_INVALID_FILENAME", message)
 
         private fun hasDisallowedFilenameChar(value: String): Boolean {
             var i = 0
@@ -53,30 +52,59 @@ class OfflineCacheManager(
 
         /**
          * Validates mix export filename against BR-11 (1..100 chars, <= 180 UTF-8 bytes, no path traversal or reserved/spoofed names).
+         * Strips a single trailing `.wav` (case-insensitive) so exports do not end up as `.wav.wav`.
          */
         fun validateExportFilename(rawTitle: String): FilenameValidationResult {
-            if (rawTitle.isEmpty()) return invalidFilename()
-            if (rawTitle.first().isWhitespace() || rawTitle.last().isWhitespace() ||
-                rawTitle.first() == '.' || rawTitle.last() == '.'
+            if (rawTitle.isEmpty()) {
+                return invalidFilename("Nama berkas mix tidak boleh kosong.")
+            }
+            if (rawTitle.first().isWhitespace() || rawTitle.last().isWhitespace()) {
+                return invalidFilename("Nama berkas mix tidak boleh diawali atau diakhiri spasi.")
+            }
+            val stripped = if (rawTitle.endsWith(".wav", ignoreCase = true)) {
+                rawTitle.dropLast(4)
+            } else {
+                rawTitle
+            }
+            if (stripped.isEmpty()) {
+                return invalidFilename("Nama berkas mix tidak boleh kosong.")
+            }
+            if (stripped.first().isWhitespace() || stripped.last().isWhitespace()) {
+                return invalidFilename("Nama berkas mix tidak boleh diawali atau diakhiri spasi.")
+            }
+            if (stripped.first() == '.' || stripped.last() == '.') {
+                return invalidFilename("Nama berkas mix tidak boleh diawali atau diakhiri titik.")
+            }
+            if (stripped.length > MAX_FILENAME_CHARS ||
+                stripped.toByteArray(Charsets.UTF_8).size > MAX_FILENAME_UTF8_BYTES
             ) {
-                return invalidFilename()
+                return invalidFilename("Nama berkas mix maksimal 100 karakter (180 byte UTF-8).")
             }
-            if (rawTitle.length > MAX_FILENAME_CHARS ||
-                rawTitle.toByteArray(Charsets.UTF_8).size > MAX_FILENAME_UTF8_BYTES
+            val normalizedShadow = Normalizer.normalize(stripped, Normalizer.Form.NFKC)
+            if (normalizedShadow.isEmpty() ||
+                normalizedShadow.first().isWhitespace() ||
+                normalizedShadow.last().isWhitespace()
             ) {
-                return invalidFilename()
+                return invalidFilename("Nama berkas mix tidak boleh diawali atau diakhiri spasi.")
             }
-            if (rawTitle.contains("..") ||
-                hasDisallowedFilenameChar(rawTitle) ||
-                ILLEGAL_FILENAME_CHARS.containsMatchIn(rawTitle)
+            if (normalizedShadow.first() == '.' || normalizedShadow.last() == '.') {
+                return invalidFilename("Nama berkas mix tidak boleh diawali atau diakhiri titik.")
+            }
+            if (stripped.contains("..") ||
+                normalizedShadow.contains("..") ||
+                hasDisallowedFilenameChar(stripped) ||
+                hasDisallowedFilenameChar(normalizedShadow) ||
+                ILLEGAL_FILENAME_CHARS.containsMatchIn(stripped) ||
+                ILLEGAL_FILENAME_CHARS.containsMatchIn(normalizedShadow)
             ) {
-                return invalidFilename()
+                return invalidFilename("Nama berkas mix mengandung karakter atau jalur folder yang tidak diizinkan.")
             }
-            val baseName = rawTitle.substringBefore('.').trimEnd(' ').uppercase(Locale.ROOT)
-            if (baseName in RESERVED_WINDOWS_NAMES) {
-                return invalidFilename()
+            val rawBaseName = stripped.substringBefore('.').trimEnd(' ').uppercase(Locale.ROOT)
+            val shadowBaseName = normalizedShadow.substringBefore('.').trimEnd(' ').uppercase(Locale.ROOT)
+            if (rawBaseName in RESERVED_WINDOWS_NAMES || shadowBaseName in RESERVED_WINDOWS_NAMES) {
+                return invalidFilename("Nama berkas mix tidak boleh memakai nama perangkat sistem (seperti CON, NUL, atau COM1).")
             }
-            return FilenameValidationResult.Valid(rawTitle)
+            return FilenameValidationResult.Valid(stripped)
         }
     }
 

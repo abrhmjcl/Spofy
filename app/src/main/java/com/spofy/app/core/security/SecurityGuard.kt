@@ -28,7 +28,8 @@ object SecurityGuard {
     private val ALLOWED_CONTENT_AUTHORITIES = setOf(
         "media",
         "com.android.externalstorage.documents",
-        "com.android.providers.downloads.documents"
+        "com.android.providers.downloads.documents",
+        "com.android.providers.media.documents"
     )
 
     fun isSafeRemoteHttpsUrl(rawUrl: String?, resolveDns: Boolean = false): Boolean {
@@ -110,21 +111,33 @@ object SecurityGuard {
         return when (bytes.size) {
             4 -> isPrivateOrReservedIpv4(
                 bytes[0].toInt() and 0xFF,
-                bytes[1].toInt() and 0xFF
+                bytes[1].toInt() and 0xFF,
+                bytes[2].toInt() and 0xFF
             )
             16 -> {
-                val b0 = bytes[0].toInt() and 0xFF
+                fun u8(index: Int): Int = bytes[index].toInt() and 0xFF
+                val b0 = u8(0)
+                val b1 = u8(1)
+                val b2 = u8(2)
+                val b3 = u8(3)
                 // IPv6 ULA fc00::/7
                 if ((b0 and 0xFE) == 0xFC) return true
+                // 6to4 2002::/16
+                if (b0 == 0x20 && b1 == 0x02) return true
+                // IPv6 documentation 2001:db8::/32
+                if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true
+                // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+                if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                    val isNat64LocalUse = u8(4) == 0x00 && u8(5) == 0x01
+                    val isNat64WellKnown = (4 until 12).all { u8(it) == 0 }
+                    if (isNat64LocalUse || isNat64WellKnown) return true
+                }
+                val firstTenZero = (0 until 10).all { u8(it) == 0 }
+                // Deprecated IPv4-compatible IPv6 ::/96 (:: and ::1 already caught above)
+                if (firstTenZero && u8(10) == 0 && u8(11) == 0) return true
                 // IPv4-mapped IPv6 ::ffff:0:0/96
-                val isV4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
-                    (bytes[10].toInt() and 0xFF) == 0xFF &&
-                    (bytes[11].toInt() and 0xFF) == 0xFF
-                if (isV4Mapped) {
-                    isPrivateOrReservedIpv4(
-                        bytes[12].toInt() and 0xFF,
-                        bytes[13].toInt() and 0xFF
-                    )
+                if (firstTenZero && u8(10) == 0xFF && u8(11) == 0xFF) {
+                    isPrivateOrReservedIpv4(u8(12), u8(13), u8(14))
                 } else {
                     false
                 }
@@ -133,9 +146,14 @@ object SecurityGuard {
         }
     }
 
-    private fun isPrivateOrReservedIpv4(b0: Int, b1: Int): Boolean {
+    private fun isPrivateOrReservedIpv4(b0: Int, b1: Int, b2: Int): Boolean {
         if (b0 == 0) return true // 0.0.0.0/8
         if (b0 == 100 && (b1 and 0xC0) == 64) return true // CGNAT 100.64.0.0/10
+        if (b0 == 192 && b1 == 0 && b2 == 0) return true // IETF protocol assignments 192.0.0.0/24
+        if (b0 == 192 && b1 == 0 && b2 == 2) return true // TEST-NET-1 192.0.2.0/24
+        if (b0 == 198 && (b1 and 0xFE) == 18) return true // Benchmarking 198.18.0.0/15
+        if (b0 == 198 && b1 == 51 && b2 == 100) return true // TEST-NET-2 198.51.100.0/24
+        if (b0 == 203 && b1 == 0 && b2 == 113) return true // TEST-NET-3 203.0.113.0/24
         if (b0 >= 240) return true // Reserved 240.0.0.0/4 + broadcast
         return false
     }

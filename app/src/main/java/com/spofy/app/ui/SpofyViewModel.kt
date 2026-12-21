@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import kotlin.math.abs
 import androidx.core.content.ContextCompat
@@ -27,6 +28,7 @@ import com.spofy.app.audio.dsp.DspMathEngine
 import com.spofy.app.audio.service.OutputRouteInfo
 import com.spofy.app.audio.service.SpofyMediaSessionService
 import com.spofy.app.audio.studio.DualDeckStudioEngine
+import com.spofy.app.audio.studio.MixEdgeKey
 import com.spofy.app.audio.studio.MixRenderWorker
 import com.spofy.app.audio.studio.StudioPlayheadState
 import com.spofy.app.audio.studio.StudioUiState
@@ -93,6 +95,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -163,13 +166,21 @@ data class SignalPathUiState(
     val outputHardware: String = "Device Speaker"
 )
 
+enum class AutomixTransitionState {
+    PENDING, ACTIVE, COMPLETED
+}
+
 @Immutable
 data class PlaylistTransitionEditContext(
     val playlistId: String,
     val playlistName: String,
+    val outgoingItemId: String,
+    val incomingItemId: String,
     val fromTrack: TrackEntity,
     val toTrack: TrackEntity
-)
+) {
+    val pairKey: String get() = "${outgoingItemId}__${incomingItemId}"
+}
 
 @Immutable
 data class CategoryHubUiState(
@@ -332,12 +343,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         .map { rows -> rows.groupBy { it.playlistId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
 
-    val selectedPlaylistTransitions: StateFlow<Map<String, PlaylistTransitionEntity>> = _selectedPlaylistId
-        .flatMapLatest { id ->
+    private val _optimisticPlaylistTransitions = MutableStateFlow<Map<String, PlaylistTransitionEntity>>(emptyMap())
+
+    val selectedPlaylistTransitions: StateFlow<Map<String, PlaylistTransitionEntity>> = combine(
+        _selectedPlaylistId.flatMapLatest { id ->
             if (id == null) flow { emit(emptyList()) } else dao.observePlaylistTransitions(id)
-        }
-        .map { list -> list.associateBy { "${it.fromTrackId}->${it.toTrackId}" } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
+        },
+        _selectedPlaylistId,
+        _optimisticPlaylistTransitions
+    ) { list, playlistId, optimistic ->
+        mergeOptimisticTransitions(list, playlistId, optimistic)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
 
     val recentHistory: StateFlow<List<RecentHistoryRow>> = dao.observeRecentHistory(120)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -382,13 +398,15 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val _activePlaylistAutomixId = MutableStateFlow<String?>(null)
     val activePlaylistAutomixId: StateFlow<String?> = _activePlaylistAutomixId.asStateFlow()
 
-    private val activeAutomixTransitions: StateFlow<Map<String, PlaylistTransitionEntity>> =
-        _activePlaylistAutomixId
-            .flatMapLatest { id ->
-                if (id == null) flow { emit(emptyList()) } else dao.observePlaylistTransitions(id)
-            }
-            .map { list -> list.associateBy { "${it.fromTrackId}->${it.toTrackId}" } }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    private val activeAutomixTransitions: StateFlow<Map<String, PlaylistTransitionEntity>> = combine(
+        _activePlaylistAutomixId.flatMapLatest { id ->
+            if (id == null) flow { emit(emptyList()) } else dao.observePlaylistTransitions(id)
+        },
+        _activePlaylistAutomixId,
+        _optimisticPlaylistTransitions
+    ) { list, playlistId, optimistic ->
+        mergeOptimisticTransitions(list, playlistId, optimistic)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     private val _categoryHubState = MutableStateFlow<CategoryHubUiState?>(null)
     val categoryHubState: StateFlow<CategoryHubUiState?> = _categoryHubState.asStateFlow()
@@ -420,6 +438,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val playedSessionIds = LinkedHashSet<String>()
 
     private var studioSearchJob: Job? = null
+    private var transitionOpenJob: Job? = null
     private var playlistRecsJob: Job? = null
     private var suggestionsJob: Job? = null
     private var mixRenderObserveJob: Job? = null
@@ -434,7 +453,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerReconnectJob: Job? = null
     private var playerListener: Player.Listener? = null
     private var trackPlayStartedWallMs: Long = 0L
-    private var automixFadeOutTriggeredForTrackId: String? = null
+    private val automixEdgeStates = mutableMapOf<String, AutomixTransitionState>()
+    private var activeAutomixEdgeKey: String? = null
     private var automixFadeInUntilWallMs: Long = 0L
     private var activePlaylistBlendSec: Int = 10
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -1145,7 +1165,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         playTrackJob?.cancel()
         _activePlaylistAutomixId.value = fromMixedPlaylistId
         activePlaylistBlendSec = mixedBlendSec.coerceIn(4, 24)
-        automixFadeOutTriggeredForTrackId = null
+        automixEdgeStates.clear()
+        activeAutomixEdgeKey = null
         automixFadeInUntilWallMs = 0L
         trackPlayStartedWallMs = System.currentTimeMillis()
         pendingResumePositionMs = null
@@ -1438,6 +1459,40 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             (mediaController?.playWhenReady == true)
         lastUserSeekTargetMs = safeTarget
         lastUserSeekWallMs = SystemClock.elapsedRealtime()
+        val curTrack = _activeTrack.value
+        val activeMixPlId = _activePlaylistAutomixId.value
+        if (curTrack != null && activeMixPlId != null) {
+            val dur = mediaController?.duration?.takeIf { it > 0L }
+                ?: playbackStore.model.value.durationMs.takeIf { it > 0L }
+                ?: curTrack.durationMs
+            val nextTr = resolveNextAutomixTrack(curTrack, playbackStore.model.value.playbackMode)
+            val edgeInfo = resolveAutomixEdgeInfo(activeMixPlId, curTrack, nextTr)
+            if (edgeInfo != null && dur > 15_000L && edgeInfo.fadeWindowMs > 0L) {
+                val remainingAfterSeek = (dur - safeTarget).coerceAtLeast(0L)
+                if (remainingAfterSeek > edgeInfo.fadeWindowMs) {
+                    if (automixEdgeStates[edgeInfo.edgeKey] != null) {
+                        automixEdgeStates[edgeInfo.edgeKey] = AutomixTransitionState.PENDING
+                        if (activeAutomixEdgeKey == edgeInfo.edgeKey) {
+                            activeAutomixEdgeKey = null
+                        }
+                    }
+                    if (automixFadeInUntilWallMs > 0L) {
+                        val doneKey = activeAutomixEdgeKey
+                        if (doneKey != null && doneKey != edgeInfo.edgeKey &&
+                            automixEdgeStates[doneKey] == AutomixTransitionState.ACTIVE
+                        ) {
+                            automixEdgeStates[doneKey] = AutomixTransitionState.COMPLETED
+                            runCatching { Log.d("SpofyMixAudit", "onTransitionComplete pairKey=$doneKey") }
+                        }
+                        if (doneKey != edgeInfo.edgeKey) {
+                            activeAutomixEdgeKey = null
+                        }
+                        automixFadeInUntilWallMs = 0L
+                        runCatching { mediaController?.volume = 1f }
+                    }
+                }
+            }
+        }
         _playbackPositionMs.value = safeTarget
         playbackStore.dispatch(PlaybackEvent.Seek(safeTarget))
     }
@@ -1526,7 +1581,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun skipNext() {
-        automixFadeOutTriggeredForTrackId = null
+        automixEdgeStates.clear()
+        activeAutomixEdgeKey = null
         automixFadeInUntilWallMs = 0L
         runCatching { mediaController?.volume = 1f }
         advanceToNextTrack(fromCompletion = false)
@@ -1547,15 +1603,16 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private fun advanceToNextTrack(fromCompletion: Boolean) {
         if (fromCompletion && _sleepTimerEndOfTrack.value) {
             _sleepTimerEndOfTrack.value = false
-            automixFadeOutTriggeredForTrackId = null
+            activeAutomixEdgeKey = null
             automixFadeInUntilWallMs = 0L
             runCatching { mediaController?.volume = 1f }
             playbackStore.dispatch(PlaybackEvent.Pause)
             showBanner("Pengatur waktu selesai di akhir lagu.")
             return
         }
-        automixFadeOutTriggeredForTrackId = null
         if (!fromCompletion) {
+            automixEdgeStates.clear()
+            activeAutomixEdgeKey = null
             automixFadeInUntilWallMs = 0L
             runCatching { mediaController?.volume = 1f }
         }
@@ -1826,40 +1883,46 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         playbackStore.dispatch(PlaybackEvent.ProgressTick(pos, dur))
                     }
 
-                    // Live Mixed Playlist smooth equal-power transition bridge (50ms active ramp)
+                    // Live Mixed Playlist smooth equal-power one-shot transition bridge (50ms active ramp)
                     var pollDelayMs = 200L
                     val activeMixPlId = _activePlaylistAutomixId.value
                     val curTrack = _activeTrack.value
                     val nowMs = System.currentTimeMillis()
-                    if (automixFadeInUntilWallMs > nowMs) {
-                        pollDelayMs = 50L
-                        val remainIn = automixFadeInUntilWallMs - nowMs
-                        val frac = (1f - remainIn / 1_500f).coerceIn(0.05f, 1f)
-                        ctrl.volume = kotlin.math.sin(frac * (kotlin.math.PI / 2.0)).toFloat()
+                    if (automixFadeInUntilWallMs > 0L) {
+                        if (automixFadeInUntilWallMs > nowMs) {
+                            pollDelayMs = 50L
+                            val remainIn = automixFadeInUntilWallMs - nowMs
+                            val frac = (1f - remainIn / 1_500f).coerceIn(0.05f, 1f)
+                            ctrl.volume = kotlin.math.sin(frac * (kotlin.math.PI / 2.0)).toFloat()
+                        } else {
+                            automixFadeInUntilWallMs = 0L
+                            ctrl.volume = 1f
+                            val completedKey = activeAutomixEdgeKey
+                            if (completedKey != null && automixEdgeStates[completedKey] == AutomixTransitionState.ACTIVE) {
+                                automixEdgeStates[completedKey] = AutomixTransitionState.COMPLETED
+                                runCatching { Log.d("SpofyMixAudit", "onTransitionComplete pairKey=$completedKey") }
+                            }
+                            activeAutomixEdgeKey = null
+                        }
                     } else if (activeMixPlId != null && curTrack != null && dur > 15_000L) {
                         val remainingMs = (dur - pos).coerceAtLeast(0L)
                         val q = _queue.value
-                        val curIdx = q.indexOfFirst { it.id == curTrack.id }
-                        val mode = model.playbackMode
-                        val nextTr = when (mode) {
-                            PlaybackMode.REPEAT_ONE -> null
-                            PlaybackMode.REPEAT_ALL -> if (q.size > 1) q[(curIdx + 1) % q.size] else null
-                            PlaybackMode.SHUFFLE -> q.firstOrNull { it.id != curTrack.id }
-                            PlaybackMode.SEQUENTIAL -> q.getOrNull(curIdx + 1)
-                        }
-                        val pairTrans = nextTr?.let { activeAutomixTransitions.value["${curTrack.id}->${it.id}"] }
-                        val skipFade = nextTr == null || pairTrans?.presetName == "NO_TRANSITION"
-                        val fadeWindowMs = when {
-                            skipFade -> 0L
-                            pairTrans != null -> (pairTrans.transitionBars * 400L).coerceIn(1_800L, 4_500L)
-                            else -> (activePlaylistBlendSec * 250L).coerceIn(2_000L, 4_000L)
-                        }
-                        if (!skipFade && remainingMs in 1L..fadeWindowMs && q.size > 1) {
+                        val nextTr = resolveNextAutomixTrack(curTrack, model.playbackMode)
+                        val edgeInfo = resolveAutomixEdgeInfo(activeMixPlId, curTrack, nextTr)
+                        val edgeState = edgeInfo?.let { automixEdgeStates[it.edgeKey] ?: AutomixTransitionState.PENDING }
+                        if (edgeInfo != null &&
+                            !edgeInfo.skipFade &&
+                            edgeInfo.fadeWindowMs > 0L &&
+                            edgeState == AutomixTransitionState.PENDING &&
+                            remainingMs in 1L..edgeInfo.fadeWindowMs &&
+                            q.size > 1
+                        ) {
                             pollDelayMs = 50L
-                            val x = (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0f, 1f)
+                            val x = (remainingMs.toFloat() / edgeInfo.fadeWindowMs.toFloat()).coerceIn(0f, 1f)
                             ctrl.volume = kotlin.math.sin(x * (kotlin.math.PI / 2.0)).toFloat().coerceAtLeast(0.05f)
-                            if (remainingMs <= 300L && automixFadeOutTriggeredForTrackId != curTrack.id) {
-                                automixFadeOutTriggeredForTrackId = curTrack.id
+                            if (remainingMs <= 300L) {
+                                automixEdgeStates[edgeInfo.edgeKey] = AutomixTransitionState.ACTIVE
+                                activeAutomixEdgeKey = edgeInfo.edgeKey
                                 automixFadeInUntilWallMs = nowMs + 1_500L
                                 advanceToNextTrack(fromCompletion = true)
                             }
@@ -2273,46 +2336,230 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openPlaylistTransitionEditor(
-        playlistId: String,
-        playlistName: String,
-        fromTrack: TrackEntity,
-        toTrack: TrackEntity
-    ) {
-        _activePlaylistTransitionContext.value = PlaylistTransitionEditContext(
-            playlistId = playlistId,
-            playlistName = playlistName,
-            fromTrack = fromTrack,
-            toTrack = toTrack
-        )
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                dao.getPlaylistTransition(playlistId, fromTrack.id, toTrack.id)
-            }
-            studioEngine.applyTransitionEntity(saved)
-            studioEngine.loadTrackToDeck(isDeckA = true, track = fromTrack)
-            studioEngine.loadTrackToDeck(isDeckA = false, track = toTrack)
+    private data class AutomixEdgeInfo(
+        val edgeKey: String,
+        val transition: PlaylistTransitionEntity?,
+        val skipFade: Boolean,
+        val fadeWindowMs: Long
+    )
+
+    private fun resolveNextAutomixTrack(
+        curTrack: TrackEntity,
+        mode: PlaybackMode
+    ): TrackEntity? {
+        val q = _queue.value
+        val curIdx = q.indexOfFirst { it.id == curTrack.id }
+        if (curIdx < 0) return null
+        return when (mode) {
+            PlaybackMode.REPEAT_ONE -> null
+            PlaybackMode.REPEAT_ALL -> if (q.size > 1) q[(curIdx + 1) % q.size] else null
+            PlaybackMode.SHUFFLE -> q.firstOrNull { it.id != curTrack.id }
+            PlaybackMode.SEQUENTIAL -> q.getOrNull(curIdx + 1)
         }
     }
 
-    fun saveActivePlaylistTransition() {
-        val ctx = _activePlaylistTransitionContext.value ?: return
+    private fun resolveAutomixEdgeInfo(
+        activeMixPlId: String,
+        curTrack: TrackEntity,
+        nextTr: TrackEntity?
+    ): AutomixEdgeInfo? {
+        if (nextTr == null) return null
+        val plRows = allPlaylistTracksMap.value[activeMixPlId].orEmpty()
+        val matchIdx = plRows.indices.firstOrNull { i ->
+            plRows[i].track.id == curTrack.id &&
+                plRows.getOrNull(i + 1)?.track?.id == nextTr.id
+        }
+        val itemEdgeKey = matchIdx?.let { "${plRows[it].entryId}->${plRows[it + 1].entryId}" }
+        val itemEdgeId = itemEdgeKey?.let { "$activeMixPlId:$it" }
+        val legacyKey = "${curTrack.id}->${nextTr.id}"
+        val transitions = activeAutomixTransitions.value
+        val pairTrans = (itemEdgeId?.let { transitions[it] })
+            ?: (itemEdgeKey?.let { transitions[it] })
+            ?: transitions[legacyKey]
+        val effectiveKey = itemEdgeKey ?: legacyKey
+        val skipFade = pairTrans?.presetName == "NO_TRANSITION"
+        val fadeWindowMs = when {
+            skipFade -> 0L
+            pairTrans != null -> (pairTrans.transitionBars * 400L).coerceIn(1_800L, 4_500L)
+            else -> (activePlaylistBlendSec * 250L).coerceIn(2_000L, 4_000L)
+        }
+        return AutomixEdgeInfo(
+            edgeKey = effectiveKey,
+            transition = pairTrans,
+            skipFade = skipFade,
+            fadeWindowMs = fadeWindowMs
+        )
+    }
+
+    private fun putTransitionKeys(
+        map: MutableMap<String, PlaylistTransitionEntity>,
+        entity: PlaylistTransitionEntity
+    ) {
+        map[entity.id] = entity
+        val itemPrefix = "${entity.playlistId}:"
+        if (entity.id.startsWith(itemPrefix)) {
+            map[entity.id.removePrefix(itemPrefix)] = entity
+        }
+        map["${entity.fromTrackId}->${entity.toTrackId}"] = entity
+    }
+
+    private fun buildPlaylistTransitionsMap(
+        list: List<PlaylistTransitionEntity>
+    ): Map<String, PlaylistTransitionEntity> {
+        val map = LinkedHashMap<String, PlaylistTransitionEntity>(list.size * 3)
+        for (entity in list) {
+            putTransitionKeys(map, entity)
+        }
+        return map
+    }
+
+    private fun mergeOptimisticTransitions(
+        dbRows: List<PlaylistTransitionEntity>,
+        playlistId: String?,
+        optimistic: Map<String, PlaylistTransitionEntity>
+    ): Map<String, PlaylistTransitionEntity> {
+        val map = buildPlaylistTransitionsMap(dbRows).toMutableMap()
+        if (playlistId != null && optimistic.isNotEmpty()) {
+            for (entity in optimistic.values) {
+                if (entity.playlistId != playlistId) continue
+                val existing = map[entity.id]
+                if (existing == null || entity.updatedAtMs >= existing.updatedAtMs) {
+                    putTransitionKeys(map, entity)
+                }
+            }
+        }
+        return map
+    }
+
+    fun openPlaylistTransitionEditor(
+        playlistId: String,
+        playlistName: String,
+        outgoingItemId: String,
+        incomingItemId: String,
+        fromTrack: TrackEntity,
+        toTrack: TrackEntity
+    ) {
+        transitionOpenJob?.cancel()
+        if (mediaController?.isPlaying == true ||
+            mediaController?.playWhenReady == true ||
+            playbackStore.model.value.state == PlaybackLifecycleState.PLAYING
+        ) {
+            playbackStore.dispatch(PlaybackEvent.Pause)
+            runCatching { mediaController?.pause() }
+        }
+        val ctx = PlaylistTransitionEditContext(
+            playlistId = playlistId,
+            playlistName = playlistName,
+            outgoingItemId = outgoingItemId,
+            incomingItemId = incomingItemId,
+            fromTrack = fromTrack,
+            toTrack = toTrack
+        )
+        _activePlaylistTransitionContext.value = ctx
+        val edgeId = "${playlistId}:${outgoingItemId}->${incomingItemId}"
+        val itemEdgeKey = "${outgoingItemId}->${incomingItemId}"
+        val legacyKey = "${fromTrack.id}->${toTrack.id}"
+        val knownSaved = selectedPlaylistTransitions.value[edgeId]
+            ?: selectedPlaylistTransitions.value[itemEdgeKey]
+            ?: selectedPlaylistTransitions.value[legacyKey]
+        val edgeKey = MixEdgeKey(
+            playlistId = playlistId,
+            outgoingItemId = outgoingItemId,
+            incomingItemId = incomingItemId
+        )
+        if (knownSaved != null) {
+            studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, knownSaved)
+        } else {
+            transitionOpenJob = viewModelScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        dao.getPlaylistTransition(playlistId, fromTrack.id, toTrack.id)
+                    }.getOrNull()
+                }
+                val current = _activePlaylistTransitionContext.value
+                if (current?.pairKey != ctx.pairKey || current.playlistId != ctx.playlistId) {
+                    return@launch
+                }
+                studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, saved)
+            }
+        }
+    }
+
+    private fun persistActiveTransition(ctx: PlaylistTransitionEditContext): PlaylistTransitionEntity {
+        val edgeId = "${ctx.playlistId}:${ctx.outgoingItemId}->${ctx.incomingItemId}"
         val entity = studioEngine.toPlaylistTransitionEntity(
             playlistId = ctx.playlistId,
             fromTrackId = ctx.fromTrack.id,
             toTrackId = ctx.toTrack.id,
             isCustom = true
-        )
+        ).copy(id = edgeId)
+        _optimisticPlaylistTransitions.value = _optimisticPlaylistTransitions.value + (edgeId to entity)
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { dao.upsertPlaylistTransition(entity) }
+            val savedOk = runCatching {
+                val existing = dao.getPlaylistTransition(ctx.playlistId, ctx.fromTrack.id, ctx.toTrack.id)
+                if (existing != null && existing.id != edgeId) {
+                    dao.deletePlaylistTransition(ctx.playlistId, ctx.fromTrack.id, ctx.toTrack.id)
+                }
+                dao.upsertPlaylistTransition(entity)
+            }.onFailure { err ->
+                Log.w("SpofyVM", "Failed saving transition edge=$edgeId: ${err.message}")
+            }.isSuccess
+            if (savedOk) {
+                withTimeoutOrNull(2_000L) {
+                    dao.observePlaylistTransitions(ctx.playlistId).first { rows ->
+                        rows.any { it.id == edgeId && it.updatedAtMs >= entity.updatedAtMs }
+                    }
+                }
+            }
+            _optimisticPlaylistTransitions.value = _optimisticPlaylistTransitions.value.let { cur ->
+                if (cur[edgeId]?.updatedAtMs == entity.updatedAtMs) cur - edgeId else cur
+            }
         }
-        studioEngine.stopPlayback()
+        return entity
+    }
+
+    fun disposeStudioPreview(reason: String = "unmount") {
+        transitionOpenJob?.cancel()
+        studioEngine.disposePreview(reason)
+    }
+
+    fun saveActivePlaylistTransition() {
+        val ctx = _activePlaylistTransitionContext.value ?: return
+        transitionOpenJob?.cancel()
+        persistActiveTransition(ctx)
+        studioEngine.disposePreview("save")
         _activePlaylistTransitionContext.value = null
         showBanner("Transisi \"${ctx.fromTrack.title}\" → \"${ctx.toTrack.title}\" tersimpan.")
     }
 
+    fun saveAndPlayPlaylistTransition() {
+        val ctx = _activePlaylistTransitionContext.value ?: return
+        transitionOpenJob?.cancel()
+        persistActiveTransition(ctx)
+        studioEngine.disposePreview("save_and_play")
+        _activePlaylistTransitionContext.value = null
+        val playlist = playlists.value.firstOrNull { it.id == ctx.playlistId }
+        val blendSec = playlist?.blendDurationSec ?: 10
+        val queueTracks = allPlaylistTracksMap.value[ctx.playlistId]
+            ?.map { it.track }
+            ?.takeIf { it.isNotEmpty() }
+            ?: selectedPlaylistTracks.value
+                .map { it.track }
+                .takeIf { it.isNotEmpty() }
+            ?: listOf(ctx.fromTrack, ctx.toTrack)
+        val startTrack = queueTracks.firstOrNull { it.id == ctx.fromTrack.id } ?: ctx.fromTrack
+        playTrack(
+            track = startTrack,
+            queueContext = queueTracks,
+            fromMixedPlaylistId = ctx.playlistId,
+            mixedBlendSec = blendSec
+        )
+        showBanner("Transisi tersimpan. Memutar \"${ctx.playlistName}\"...")
+    }
+
     fun cancelPlaylistTransitionEdit() {
-        studioEngine.stopPlayback()
+        transitionOpenJob?.cancel()
+        studioEngine.disposePreview("cancel")
         _activePlaylistTransitionContext.value = null
     }
 
@@ -2511,6 +2758,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
             runCatching { dao.deletePlaylist(playlistId) }
+            _optimisticPlaylistTransitions.value = _optimisticPlaylistTransitions.value
+                .filterValues { it.playlistId != playlistId }
             if (_selectedPlaylistId.value == playlistId) {
                 _selectedPlaylistId.value = null
             }
@@ -2887,7 +3136,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         playlistRecsJob?.cancel()
         autoQueueJob?.cancel()
         studioSearchJob?.cancel()
-        studioEngine.stopPlayback()
+        transitionOpenJob?.cancel()
+        studioEngine.disposePreview("viewmodel_cleared")
         val ctrl = mediaController
         val listener = playerListener
         if (ctrl != null && listener != null) {

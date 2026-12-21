@@ -1217,7 +1217,15 @@ fun PlaylistDetailOverlay(
     onLoadRecommendations: (Boolean) -> Unit = {},
     onToggleMixMode: (String) -> Unit = {},
     onSortByBpmKey: (String) -> Unit = {},
-    onOpenTransitionEditor: (playlistId: String, playlistName: String, fromTrack: TrackEntity, toTrack: TrackEntity) -> Unit = { _, _, _, _ -> },
+    onOpenTransitionEditor: (
+        playlistId: String,
+        playlistName: String,
+        outgoingItemId: String,
+        incomingItemId: String,
+        fromTrack: TrackEntity,
+        toTrack: TrackEntity
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     onClose: () -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
@@ -1559,7 +1567,25 @@ fun PlaylistDetailOverlay(
                                         Modifier.background(colors.surfaceMuted)
                                     }
                                 )
-                                .tactileClickable(reduceMotion = reduceMotion) { onToggleMixMode(playlistId) }
+                                .tactileClickable(reduceMotion = reduceMotion) {
+                                    if (!isMixedMode && selectedPlaylistTracks.size < 2) {
+                                        onShowMessage("Tambahkan minimal 2 lagu untuk menggunakan mode Mix.")
+                                    } else if (!isMixedMode && selectedPlaylistTracks.size == 2) {
+                                        onToggleMixMode(playlistId)
+                                        val r0 = selectedPlaylistTracks[0]
+                                        val r1 = selectedPlaylistTracks[1]
+                                        onOpenTransitionEditor(
+                                            playlistId,
+                                            playlistName,
+                                            r0.entryId,
+                                            r1.entryId,
+                                            r0.track,
+                                            r1.track
+                                        )
+                                    } else {
+                                        onToggleMixMode(playlistId)
+                                    }
+                                }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1577,6 +1603,20 @@ fun PlaylistDetailOverlay(
                                     text = "Mix",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     color = if (isMixedMode) Color.White else colors.textPrimary
+                                )
+                            }
+                        }
+                        if (isMixedMode && selectedPlaylistTracks.size == 2) {
+                            PlaylistPillChip(Icons.Rounded.GraphicEq, "Edit Mix", true, reduceMotion) {
+                                val r0 = selectedPlaylistTracks[0]
+                                val r1 = selectedPlaylistTracks[1]
+                                onOpenTransitionEditor(
+                                    playlistId,
+                                    playlistName,
+                                    r0.entryId,
+                                    r1.entryId,
+                                    r0.track,
+                                    r1.track
                                 )
                             }
                         }
@@ -1632,7 +1672,13 @@ fun PlaylistDetailOverlay(
                             DualDeckStudioEngine.estimateBpmAndCamelotKey(row.track)
                         }
                         val nextRow = displayRows.getOrNull(idx + 1)
-                        val transition = nextRow?.let { transitionsMap["${row.track.id}->${it.track.id}"] }
+                        val transition = nextRow?.let {
+                            val edgeId = "${playlistId}:${row.entryId}->${it.entryId}"
+                            val itemEdgeKey = "${row.entryId}->${it.entryId}"
+                            transitionsMap[edgeId]
+                                ?: transitionsMap[itemEdgeKey]
+                                ?: transitionsMap["${row.track.id}->${it.track.id}"]
+                        }
                         val isCurrent = row.track.id == activeTrackId
 
                         // Mixed Track Row with right-aligned BPM + color-coded Camelot Key pill + duration
@@ -1735,7 +1781,14 @@ fun PlaylistDetailOverlay(
                                             .padding(start = 18.dp)
                                             .align(Alignment.CenterStart)
                                             .clickable {
-                                                onOpenTransitionEditor(playlistId, playlistName, row.track, nextRow.track)
+                                                onOpenTransitionEditor(
+                                                    playlistId,
+                                                    playlistName,
+                                                    row.entryId,
+                                                    nextRow.entryId,
+                                                    row.track,
+                                                    nextRow.track
+                                                )
                                             }
                                     ) {
                                         Row(

@@ -34,14 +34,17 @@ class SecurityAndCacheTest {
 
     @Test
     fun `export filename rejects reserved names, leading or trailing dots and spaces, bidi overrides, and UTF-8 overflow`() {
-        val reserved = listOf("CON", "con", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "CON.mix", "nul.foo.bar", "COM1 .wav")
+        val reserved = listOf(
+            "CON", "con", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
+            "conin$.wav", "COM1", "COM9", "LPT1", "LPT9", "CON.mix", "nul.foo.bar", "COM1 .wav"
+        )
         for (name in reserved) {
             assertTrue("Expected invalid reserved name: $name", OfflineCacheManager.validateExportFilename(name) is FilenameValidationResult.Invalid)
         }
         assertTrue(OfflineCacheManager.validateExportFilename("CON1") is FilenameValidationResult.Valid)
         assertTrue(OfflineCacheManager.validateExportFilename("CONSOLE") is FilenameValidationResult.Valid)
 
-        val dotsAndSpaces = listOf(".nomedia", "mix.", "..mix", " lead", "trail ", "   ")
+        val dotsAndSpaces = listOf(".nomedia", "mix.", "mix..wav", ".wav", "..mix", " lead", "trail ", "   ")
         for (name in dotsAndSpaces) {
             assertTrue("Expected invalid dot/space name: '$name'", OfflineCacheManager.validateExportFilename(name) is FilenameValidationResult.Invalid)
         }
@@ -54,11 +57,21 @@ class SecurityAndCacheTest {
             "Mix\u2029Para",
             "Mix\u0085Ctrl",
             "Mix\uFF0FDir",
-            "Mix\uFF3CDir"
+            "Mix\uFF3CDir",
+            "mix\uFF1A1",
+            "\uFF2E\uFF35\uFF2C",
+            "\uFF2E\uFF35\uFF2C.wav"
         )
         for (name in controlAndSpoof) {
             assertTrue("Expected invalid control/bidi/fullwidth name", OfflineCacheManager.validateExportFilename(name) is FilenameValidationResult.Invalid)
         }
+
+        val wavStripped = OfflineCacheManager.validateExportFilename("mix.wav")
+        assertTrue(wavStripped is FilenameValidationResult.Valid)
+        assertEquals("mix", (wavStripped as FilenameValidationResult.Valid).sanitizedName)
+        val wavUpperStripped = OfflineCacheManager.validateExportFilename("Mix Malam.WAV")
+        assertTrue(wavUpperStripped is FilenameValidationResult.Valid)
+        assertEquals("Mix Malam", (wavUpperStripped as FilenameValidationResult.Valid).sanitizedName)
 
         // 60 CJK chars = 180 UTF-8 bytes (allowed); 61 = 183 bytes (rejected)
         assertTrue(OfflineCacheManager.validateExportFilename("\u4E2D".repeat(60)) is FilenameValidationResult.Valid)
@@ -183,6 +196,7 @@ class SecurityAndCacheTest {
             assertTrue(SecurityGuard.isAllowedStreamUri("content://media/external/audio/media/42"))
             assertTrue(SecurityGuard.isAllowedStreamUri("content://com.android.externalstorage.documents/document/primary%3AMusic"))
             assertTrue(SecurityGuard.isAllowedStreamUri("content://com.android.providers.downloads.documents/document/9"))
+            assertTrue(SecurityGuard.isAllowedStreamUri("content://com.android.providers.media.documents/document/audio%3A42"))
             assertFalse(SecurityGuard.isAllowedStreamUri("content://com.evil.provider/secret"))
             assertFalse(SecurityGuard.isAllowedStreamUri("content://user@media/external/audio/media/42"))
             assertFalse(SecurityGuard.isAllowedStreamUri("content://media:8080/external/audio/media/42"))
@@ -203,19 +217,29 @@ class SecurityAndCacheTest {
             "127.0.0.1",
             "169.254.169.254",
             "172.16.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
             "192.168.1.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
             "224.0.0.1",
             "240.0.0.1",
             "::1",
+            "::127.0.0.1",
             "fc00::1",
             "fd12:3456::1",
             "fe80::1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::",
+            "2001:db8::1",
             "::ffff:127.0.0.1"
         )
         for (ip in blocked) {
             assertTrue("Expected blocked IP: $ip", SecurityGuard.isPrivateOrReservedAddress(InetAddress.getByName(ip)))
         }
-        val allowed = listOf("8.8.8.8", "142.250.4.100", "100.128.0.1")
+        val allowed = listOf("8.8.8.8", "142.250.4.100", "100.128.0.1", "::ffff:8.8.8.8", "2001:4860:4860::8888")
         for (ip in allowed) {
             assertFalse("Expected allowed IP: $ip", SecurityGuard.isPrivateOrReservedAddress(InetAddress.getByName(ip)))
         }

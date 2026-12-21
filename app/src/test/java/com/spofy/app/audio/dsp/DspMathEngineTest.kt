@@ -72,7 +72,77 @@ class DspMathEngineTest {
         val mono = CuepointBeatAnalyzer.downmixToMono22050(stereo, sr)
         assertEquals(22_050 * seconds, mono.size)
         val result = CuepointBeatAnalyzer.analyze(mono, seconds * 1000L)
-        assertTrue(result.estimatedBpmTenths in 700..1750)
+        assertTrue(
+            "Expected ~120.0 BPM (+/-3 BPM), got ${result.estimatedBpmTenths / 10f}",
+            result.estimatedBpmTenths in 1170..1230
+        )
+    }
+
+    @Test
+    fun `cuepoint analyzer estimates 90 120 124 and 140 BPM within 3 BPM`() {
+        val sr = 44_100
+        val seconds = 8
+        for (targetBpm in listOf(90, 120, 124, 140)) {
+            val beatPeriodSamples = (sr * 60.0 / targetBpm).toInt()
+            val stereo = FloatArray(sr * seconds * 2) { idx ->
+                val frame = idx / 2
+                val t = frame.toFloat() / sr
+                val posInBeat = frame % beatPeriodSamples
+                val env = if (posInBeat < 2200) 0.92f else 0.04f
+                env * sin(2.0 * PI * 220.0 * t).toFloat()
+            }
+            val mono = CuepointBeatAnalyzer.downmixToMono22050(stereo, sr)
+            val result = CuepointBeatAnalyzer.analyze(mono, seconds * 1000L)
+            val estBpm = result.estimatedBpmTenths / 10f
+            assertTrue(
+                "Target $targetBpm BPM: expected within +/-3 BPM, got $estBpm",
+                kotlin.math.abs(estBpm - targetBpm) <= 3.0f
+            )
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun `audio processor smooths gain back to unity instead of hard snapping`() {
+        val processor = SpofyAudioProcessor()
+        val format = androidx.media3.common.audio.AudioProcessor.AudioFormat(
+            44_100,
+            2,
+            androidx.media3.common.C.ENCODING_PCM_FLOAT
+        )
+        processor.configure(format)
+        processor.flush()
+        // Drop loudness target to 0.5x linear (-6 dB) and run several blocks so smoothed gain converges down
+        processor.setTrackLoudness(measuredLufs = -8.0f, peakLinear = 1.0f)
+        processor.updateSettings(eqTenthsDb = listOf(0, 0, 0, 0, 0), loudnessNorm = true, dspBypass = false, vocalReductionPct = 0)
+        val frames = 128
+        fun feedConstantBlock(sampleVal: Float): FloatArray {
+            val input = java.nio.ByteBuffer.allocateDirect(frames * 2 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames * 2) input.putFloat(sampleVal)
+            input.flip()
+            processor.queueInput(input)
+            val out = processor.output
+            val result = FloatArray(out.remaining() / 4)
+            var idx = 0
+            while (out.hasRemaining()) {
+                result[idx++] = out.float
+            }
+            return result
+        }
+        var lastBefore = FloatArray(0)
+        repeat(15) { lastBefore = feedConstantBlock(0.5f) }
+        val levelBeforeUnity = lastBefore.last()
+        assertTrue("Expected attenuated level < 0.38f before returning to unity, got $levelBeforeUnity", levelBeforeUnity < 0.38f)
+
+        // Now return target gain to unity (1.0f) — first block must ramp smoothly, NOT snap to 0.5f on frame 0
+        processor.setTrackLoudness(measuredLufs = -14.0f, peakLinear = 0.5f)
+        val transitionBlock = feedConstantBlock(0.5f)
+        val firstSampleAfter = transitionBlock.first()
+        val jump = kotlin.math.abs(firstSampleAfter - levelBeforeUnity)
+        assertTrue(
+            "Expected smooth return to unity (jump < 0.05f), got before=$levelBeforeUnity after=$firstSampleAfter jump=$jump",
+            jump < 0.05f
+        )
     }
 
     @Test

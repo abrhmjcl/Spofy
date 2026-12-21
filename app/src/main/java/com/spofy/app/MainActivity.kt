@@ -311,7 +311,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
         }
     }
+    var prevSelectedTab by remember { mutableStateOf(selectedTab) }
     LaunchedEffect(selectedTabIndex) {
+        if (prevSelectedTab == SpofyTab.STUDIO && selectedTab != SpofyTab.STUDIO) {
+            viewModel.disposeStudioPreview("tab_switch")
+        }
+        prevSelectedTab = selectedTab
         if (selectedTab != SpofyTab.LIBRARY) {
             showFavoritesView = false
             isEditingPlaylistOverlay = false
@@ -626,7 +631,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         mixRenderStatus = mixRenderStatus,
                                         mixRenderError = mixRenderError,
                                         onLoadDeck = viewModel::loadStudioDeck,
-                                        onSelectPreset = viewModel.studioEngine::applyPreset,
+                                        onSelectPreset = viewModel.studioEngine::selectPreset,
                                         onSelectBars = viewModel.studioEngine::setTransitionBars,
                                         onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
                                         onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
@@ -657,7 +662,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onlineSearchLoading = studioSearchLoading,
                                         onSearchOnlineTracks = viewModel::searchTracksForStudio,
                                         onClearOnlineSearch = viewModel::clearStudioSearch,
-                                        playheadStateFlow = viewModel.studioPlayheadState
+                                        playheadStateFlow = viewModel.studioPlayheadState,
+                                        onBeginWaveformDrag = viewModel.studioEngine::beginWaveformDrag,
+                                        onCommitWaveformDrag = viewModel.studioEngine::commitWaveformDrag,
+                                        onTogglePreviewLoop = viewModel.studioEngine::setPreviewLoopEnabled,
+                                        onDisposePreview = { viewModel.disposeStudioPreview("studio_tab_unmount") },
+                                        onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
                                     )
                                 }
                             }
@@ -725,6 +735,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onToggleMixMode = viewModel::togglePlaylistMixMode,
                                 onSortByBpmKey = viewModel::sortPlaylistByBpmKey,
                                 onOpenTransitionEditor = viewModel::openPlaylistTransitionEditor,
+                                onShowMessage = viewModel::showBanner,
                                 onClose = { viewModel.selectPlaylist(null) },
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
@@ -1190,7 +1201,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 mixRenderStatus = null,
                 mixRenderError = null,
                 onLoadDeck = viewModel::loadStudioDeck,
-                onSelectPreset = viewModel.studioEngine::applyPreset,
+                onSelectPreset = viewModel.studioEngine::selectPreset,
                 onSelectBars = viewModel.studioEngine::setTransitionBars,
                 onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
                 onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
@@ -1216,7 +1227,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 playheadStateFlow = viewModel.studioPlayheadState,
                 playlistTransitionContext = activeTransitionCtx,
                 onSavePlaylistTransition = viewModel::saveActivePlaylistTransition,
-                onCancelPlaylistTransition = viewModel::cancelPlaylistTransitionEdit
+                onCancelPlaylistTransition = viewModel::cancelPlaylistTransitionEdit,
+                onBeginWaveformDrag = viewModel.studioEngine::beginWaveformDrag,
+                onCommitWaveformDrag = viewModel.studioEngine::commitWaveformDrag,
+                onTogglePreviewLoop = viewModel.studioEngine::setPreviewLoopEnabled,
+                onDisposePreview = { viewModel.disposeStudioPreview("transition_editor_unmount") },
+                onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
             )
         }
     }

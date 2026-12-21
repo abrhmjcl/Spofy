@@ -101,10 +101,17 @@ class TransitionCurveMathTest {
             val snap = TransitionCurveMath.presetDefaults(preset, base)
             assertEquals(preset, snap.preset)
             assertTrue(snap.transitionBars in listOf(2, 4, 8, 16))
+            assertTrue(
+                "Preset $preset has contradicting bass=${snap.bassStyle} and eq=${snap.eqStyle}",
+                snap.bassStyle == BassSwapStyle.NONE ||
+                    snap.eqStyle == EqTransitionStyle.NONE ||
+                    snap.eqStyle == EqTransitionStyle.THREE_BAND_FADE
+            )
         }
         val rise = TransitionCurveMath.presetDefaults(TransitionPreset.RISE, base)
         assertEquals(VolumeTransitionStyle.OVERLAP, rise.volumeStyle)
-        assertEquals(EqTransitionStyle.END_BASS_SWAP, rise.eqStyle)
+        assertEquals(BassSwapStyle.END_BASS_SWAP, rise.bassStyle)
+        assertEquals(EqTransitionStyle.NONE, rise.eqStyle)
         assertEquals(FilterTransitionStyle.LPF_IN_HPF_OUT, rise.filterStyle)
 
         val dissolve = TransitionCurveMath.presetDefaults(TransitionPreset.DISSOLVE, base)

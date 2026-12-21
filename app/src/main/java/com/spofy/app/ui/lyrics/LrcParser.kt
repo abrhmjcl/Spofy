@@ -32,9 +32,10 @@ object LrcParser {
     const val MAX_LYRIC_BYTES = 512 * 1024
     const val MAX_LYRIC_LINES = 2000
     const val MAX_EXPANDED_LYRIC_LINES = MAX_LYRIC_LINES * 4
+    const val MAX_TAGS_PER_LINE = 16
+    const val MAX_TOTAL_LYRIC_WORDS = 16_000
+    const val MAX_OFFSET_MS = 3_600_000L
 
-    private val LINE_TAG_PREFIX = Regex("""^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?])+)(.*)$""")
-    private val SINGLE_TAG = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
     private val OFFSET_TAG = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
     private val WORD_TAG = Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
 
@@ -49,66 +50,94 @@ object LrcParser {
         for (rawLine in rawLines) {
             val offMatch = OFFSET_TAG.matchEntire(rawLine.trim())
             if (offMatch != null) {
-                globalOffsetMs = offMatch.groupValues[1].toLongOrNull() ?: 0L
+                globalOffsetMs = (offMatch.groupValues[1].toLongOrNull() ?: 0L)
+                    .coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
             }
         }
 
         val syncedLines = mutableListOf<LyricLine>()
         var hasWordTags = false
+        var totalWordCount = 0
 
         for (rawLine in rawLines) {
             if (syncedLines.size >= MAX_EXPANDED_LYRIC_LINES) break
             val trimmed = rawLine.trim()
             if (OFFSET_TAG.matches(trimmed)) continue
-            val match = LINE_TAG_PREFIX.matchEntire(trimmed) ?: continue
-            val tagBlock = match.groupValues[1]
-            val body = match.groupValues[2].trim()
-            val timestamps = SINGLE_TAG.findAll(tagBlock).map {
-                toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3])
-            }.toList()
-            if (timestamps.isEmpty()) continue
 
-            val wordMatches = WORD_TAG.findAll(body).toList()
+            val (timestamps, bodyStart) = scanLeadingTimestampTags(trimmed, MAX_TAGS_PER_LINE)
+            if (bodyStart < 0 || timestamps.isEmpty()) continue
+            val body = trimmed.substring(bodyStart).trim()
+
+            val remainingWordBudget = (MAX_TOTAL_LYRIC_WORDS - totalWordCount).coerceAtLeast(0)
+            var firstWordRangeStart = -1
+            var parsedWordPairs: MutableList<Pair<Long, String>>? = null
+            var bodyHasWordSyntax = false
+
+            if (body.indexOf('<') >= 0) {
+                if (remainingWordBudget > 0) {
+                    val collected = ArrayList<Pair<Long, String>>()
+                    for (wm in WORD_TAG.findAll(body)) {
+                        bodyHasWordSyntax = true
+                        if (firstWordRangeStart < 0) firstWordRangeStart = wm.range.first
+                        collected.add(
+                            toMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]) to wm.groupValues[4]
+                        )
+                        if (collected.size >= remainingWordBudget) break
+                    }
+                    if (collected.isNotEmpty()) {
+                        collected.sortBy { it.first }
+                        parsedWordPairs = collected
+                    }
+                } else {
+                    bodyHasWordSyntax = WORD_TAG.containsMatchIn(body)
+                }
+            }
+
+            val leadingText = if (firstWordRangeStart > 0) body.substring(0, firstWordRangeStart) else ""
+
             for (rawStart in timestamps) {
                 if (syncedLines.size >= MAX_EXPANDED_LYRIC_LINES) break
                 val lineStart = (rawStart - globalOffsetMs).coerceAtLeast(0L)
-                if (wordMatches.isNotEmpty()) {
-                    hasWordTags = true
-                    val leadingText = body.substring(0, wordMatches.first().range.first)
-                    val sortedMatches = wordMatches.sortedBy {
-                        toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3])
+                if (parsedWordPairs != null) {
+                    val lineBudget = MAX_TOTAL_LYRIC_WORDS - totalWordCount
+                    if (lineBudget <= 0) break
+                    val words = ArrayList<LyricWord>(minOf(lineBudget, parsedWordPairs.size + 1))
+                    if (leadingText.isNotEmpty() && words.size < lineBudget) {
+                        val firstWStart = (parsedWordPairs.first().first - globalOffsetMs).coerceAtLeast(0L)
+                        val leadingStart = minOf(lineStart, firstWStart)
+                        val leadingEnd = maxOf(leadingStart, firstWStart)
+                        words.add(LyricWord(leadingStart, leadingEnd, leadingText))
                     }
-                    val words = mutableListOf<LyricWord>()
-                    if (leadingText.isNotEmpty()) {
-                        val firstWStart = (toMs(
-                            sortedMatches.first().groupValues[1],
-                            sortedMatches.first().groupValues[2],
-                            sortedMatches.first().groupValues[3]
-                        ) - globalOffsetMs).coerceAtLeast(0L)
-                        words.add(LyricWord(lineStart, maxOf(lineStart, firstWStart), leadingText))
-                    }
-                    sortedMatches.forEachIndexed { idx, wm ->
-                        val wStart = (toMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]) - globalOffsetMs)
-                            .coerceAtLeast(0L)
-                        val wEnd = sortedMatches.getOrNull(idx + 1)?.let {
-                            (toMs(it.groupValues[1], it.groupValues[2], it.groupValues[3]) - globalOffsetMs)
-                                .coerceAtLeast(wStart)
-                        } ?: (wStart + 500L)
-                        words.add(LyricWord(wStart, wEnd, wm.groupValues[4]))
+                    val maxTokenCount = minOf(parsedWordPairs.size, lineBudget - words.size)
+                    for (idx in 0 until maxTokenCount) {
+                        val (rawWordStart, wordText) = parsedWordPairs[idx]
+                        val wStart = (rawWordStart - globalOffsetMs).coerceAtLeast(0L)
+                        val wEnd = if (idx + 1 < parsedWordPairs.size) {
+                            (parsedWordPairs[idx + 1].first - globalOffsetMs).coerceAtLeast(wStart)
+                        } else {
+                            wStart + 500L
+                        }
+                        words.add(LyricWord(wStart, wEnd, wordText))
                     }
                     val plainText = words.joinToString("") { it.text }.trim()
-                    if (plainText.isNotEmpty()) {
+                    if (plainText.isNotEmpty() && words.any { it.text.isNotBlank() }) {
+                        hasWordTags = true
+                        totalWordCount += words.size
                         syncedLines.add(LyricLine(lineStart, words.last().endMs, plainText, words))
                     }
-                } else if (body.isNotEmpty()) {
+                } else if (!bodyHasWordSyntax && body.isNotEmpty()) {
                     syncedLines.add(LyricLine(lineStart, lineStart + 3000L, body))
                 }
             }
         }
 
         if (syncedLines.isEmpty()) {
-            val plain = rawLines.filter { it.isNotBlank() && !OFFSET_TAG.matches(it.trim()) }
-                .map { LyricLine(0L, 0L, it.trim()) }
+            val plain = rawLines.mapNotNull { rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || OFFSET_TAG.matches(trimmed)) return@mapNotNull null
+                if (parseLeadingTimestampTag(trimmed, 0) != null) return@mapNotNull null
+                LyricLine(0L, 0L, trimmed)
+            }
             val tier = if (plain.isEmpty()) SyncTier.NONE else SyncTier.PLAIN
             return ParsedLyrics(tier, plain)
         }
@@ -156,6 +185,55 @@ object LrcParser {
             }
         }
         return ans
+    }
+
+    private fun scanLeadingTimestampTags(line: String, maxTags: Int): Pair<List<Long>, Int> {
+        var pos = 0
+        var matchedAny = false
+        val timestamps = ArrayList<Long>(minOf(maxTags, 4))
+        while (pos < line.length) {
+            val parsed = parseLeadingTimestampTag(line, pos) ?: break
+            matchedAny = true
+            if (timestamps.size < maxTags) {
+                timestamps.add(parsed.first)
+            }
+            pos = parsed.second
+        }
+        return if (matchedAny) timestamps to pos else emptyList<Long>() to -1
+    }
+
+    private fun parseLeadingTimestampTag(line: String, startPos: Int): Pair<Long, Int>? {
+        val len = line.length
+        if (startPos >= len || line[startPos] != '[') return null
+        var i = startPos + 1
+        val minStart = i
+        while (i < len && line[i] in '0'..'9' && (i - minStart) < 3) i++
+        val minLen = i - minStart
+        if (minLen == 0 || i >= len || line[i] != ':') return null
+        i++
+        if (i + 2 > len || line[i] !in '0'..'9' || line[i + 1] !in '0'..'9') return null
+        val secStart = i
+        i += 2
+        var fracStart = i
+        var fracEnd = i
+        if (i < len && (line[i] == '.' || line[i] == ':')) {
+            i++
+            fracStart = i
+            while (i < len && line[i] in '0'..'9' && (i - fracStart) < 3) i++
+            fracEnd = i
+            if (fracEnd == fracStart) return null
+        }
+        if (i >= len || line[i] != ']') return null
+        val mins = line.substring(minStart, minStart + minLen).toLongOrNull() ?: return null
+        val secs = line.substring(secStart, secStart + 2).toLongOrNull() ?: return null
+        val fracStr = if (fracEnd > fracStart) line.substring(fracStart, fracEnd) else ""
+        val fracMs = when (fracStr.length) {
+            0 -> 0L
+            1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+            2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+            else -> fracStr.take(3).toLongOrNull() ?: 0L
+        }
+        return (mins * 60_000L + secs * 1000L + fracMs) to (i + 1)
     }
 
     private fun toMs(minStr: String, secStr: String, fracStr: String): Long {
