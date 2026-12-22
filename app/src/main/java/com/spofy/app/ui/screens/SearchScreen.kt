@@ -186,7 +186,8 @@ fun SearchScreen(
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
     onOpenSaveToPlaylistRecent: (RecentSearchEntry) -> Unit = onToggleFavoriteRecent,
     hostDetailSheetExternally: Boolean = true,
-    browseArtworks: List<String> = emptyList()
+    browseArtworks: List<String> = emptyList(),
+    isTabActive: Boolean = true
 ) {
     val colors = LocalSpofyColors.current
     val verifiedBadgeColor = if (colors.background.luminance() < 0.5f) Color(0xFFC5F0C9) else Color(0xFF0F7B34)
@@ -261,8 +262,8 @@ fun SearchScreen(
             }
         }
     }
-    LaunchedEffect(wantImeFocus, isSearchFocused, isOverlayOpen) {
-        if (isOverlayOpen || !wantImeFocus || !isSearchFocused) {
+    LaunchedEffect(wantImeFocus, isSearchFocused, isOverlayOpen, isTabActive) {
+        if (!isTabActive || isOverlayOpen || !wantImeFocus || !isSearchFocused) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         } else {
@@ -272,7 +273,7 @@ fun SearchScreen(
     }
     LaunchedEffect(isDraggingSearchList) {
         if (isDraggingSearchList) {
-            dismissImeAndFocus()
+            wantImeFocus = false
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -290,15 +291,15 @@ fun SearchScreen(
 
     val activeQuery = fieldValue.text
 
-    BackHandler(enabled = categoryHubState != null) {
+    BackHandler(enabled = isTabActive && categoryHubState != null) {
         dismissImeAndFocus()
         onCloseCategoryHub()
     }
-    BackHandler(enabled = categoryHubState == null && state.detailTitle != null) {
+    BackHandler(enabled = isTabActive && categoryHubState == null && state.detailTitle != null) {
         dismissImeAndFocus()
         onCloseDetail()
     }
-    BackHandler(enabled = categoryHubState == null && state.detailTitle == null && (isSearchFocused || activeQuery.isNotBlank())) {
+    BackHandler(enabled = isTabActive && categoryHubState == null && state.detailTitle == null && (isSearchFocused || activeQuery.isNotBlank())) {
         dismissImeAndFocus()
         if (activeQuery.isNotBlank()) {
             lastSentQuery = ""
@@ -308,60 +309,32 @@ fun SearchScreen(
         isSearchFocused = false
     }
 
-    if (categoryHubState != null) {
-        CategoryHubOverlay(
-            hub = categoryHubState,
-            activeTrackId = activeTrackId,
-            reduceMotion = reduceMotion,
-            bottomReserve = bottomReserve,
-            onBack = onCloseCategoryHub,
-            onOpenAlbum = { album ->
-                onCloseCategoryHub()
-                onOpenAlbum(album)
-            },
-            onPlayTrack = onPlayTrack,
-            onOpenTrackActions = onOpenTrackActions,
-            onArtistClick = onOpenArtistByName
-        )
-        return
-    }
-
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
     ) {
-        val searchScrolled by remember {
-            derivedStateOf {
-                searchListState.firstVisibleItemIndex > 0 || searchListState.firstVisibleItemScrollOffset > 40
-            }
-        }
-        // Spotify-style header (STRICTLY NO CAMERA ICON) + pinned white search pill
+        // Spotify-style static header (zero LazyColumn viewport relayout on scroll, strictly no camera icon)
         if (!isSearchFocused && activeQuery.isBlank()) {
-            AnimatedVisibility(
-                visible = !searchScrolled,
-                enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(170)),
-                exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically(tween(150))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ProfileAvatarButton(
-                        onClick = onOpenDrawer,
-                        profileName = profileName,
-                        accentIndex = profileAvatarAccent,
-                        avatarPath = profileAvatarPath
-                    )
-                    Text(
-                        text = "Cari",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = colors.textPrimary
-                    )
-                }
+                ProfileAvatarButton(
+                    onClick = onOpenDrawer,
+                    profileName = profileName,
+                    accentIndex = profileAvatarAccent,
+                    avatarPath = profileAvatarPath
+                )
+                Text(
+                    text = "Cari",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.textPrimary
+                )
             }
             Surface(
                 color = Color.White,
@@ -764,7 +737,7 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .tactileClickable(reduceMotion = reduceMotion) {
+                                    .clickable {
                                         dismissImeAndFocus()
                                         lastSentQuery = suggestion
                                         fieldValue = TextFieldValue(suggestion, TextRange(suggestion.length))
@@ -1045,6 +1018,24 @@ fun SearchScreen(
         }
     }
 
+    if (categoryHubState != null) {
+        CategoryHubOverlay(
+            hub = categoryHubState,
+            activeTrackId = activeTrackId,
+            reduceMotion = reduceMotion,
+            bottomReserve = bottomReserve,
+            onBack = onCloseCategoryHub,
+            onOpenAlbum = { album ->
+                onCloseCategoryHub()
+                onOpenAlbum(album)
+            },
+            onPlayTrack = onPlayTrack,
+            onOpenTrackActions = onOpenTrackActions,
+            onArtistClick = onOpenArtistByName
+        )
+    }
+    }
+
     if (!hostDetailSheetExternally && state.detailTitle != null) {
         SearchDetailModalSheet(
             state = state,
@@ -1141,10 +1132,11 @@ fun SearchDetailModalSheet(
                             .background(colors.surfaceMuted)
                     ) {
                         if (!state.detailArtworkUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = state.detailArtworkUri,
+                            SpofyArtworkImage(
+                                uri = state.detailArtworkUri,
                                 contentDescription = detailTitle,
-                                contentScale = ContentScale.Crop,
+                                sizeDp = 308.dp,
+                                crossfade = false,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
@@ -1155,7 +1147,6 @@ fun SearchDetailModalSheet(
                                         translationY = off * 0.35f
                                         scaleX = 1f + p * 0.06f
                                         scaleY = 1f + p * 0.06f
-                                        alpha = 1f - p * 0.55f
                                     }
                             )
                         }
@@ -1426,10 +1417,11 @@ fun SearchDetailModalSheet(
                                 ) {
                                     Icon(Icons.Rounded.Album, null, tint = colors.textSecondary)
                                     if (!highlightRelease.artworkUri.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = highlightRelease.artworkUri,
+                                        SpofyArtworkImage(
+                                            uri = highlightRelease.artworkUri,
                                             contentDescription = highlightRelease.title,
-                                            contentScale = ContentScale.Crop,
+                                            sizeDp = 64.dp,
+                                            crossfade = false,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1659,10 +1651,11 @@ fun SearchDetailModalSheet(
                                                 .height(190.dp)
                                                 .background(colors.surfaceMuted)
                                         ) {
-                                            AsyncImage(
-                                                model = state.detailArtworkUri,
+                                            SpofyArtworkImage(
+                                                uri = state.detailArtworkUri,
                                                 contentDescription = detailTitle,
-                                                contentScale = ContentScale.Crop,
+                                                sizeDp = 240.dp,
+                                                crossfade = false,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                             Box(
@@ -1903,7 +1896,6 @@ fun SearchDetailModalSheet(
                                                 val s = 1f - p * 0.24f
                                                 scaleX = s
                                                 scaleY = s
-                                                alpha = 1f - p * 0.78f
                                                 translationY = off * 0.22f
                                             }
                                             .shadow(16.dp, RoundedCornerShape(6.dp), clip = false)
@@ -2353,36 +2345,32 @@ private fun ArtistDiscographyOverlay(
             )
         }
 
-        // Gliding filter chip strip matching Spotify with auto-scroll so edge pills never clip
-        AnimatedVisibility(
-            visible = !discogScrolled,
-            enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(170)),
-            exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically(tween(150))
+        // Gliding filter chip strip matching Spotify (fixed height prevents mid-scroll LazyColumn relayout)
+        val discogChipScroll = rememberScrollState()
+        val discogLabels = remember(tabs) { tabs.map { it.first } }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp)
+                .horizontalScroll(discogChipScroll)
         ) {
-            val discogChipScroll = rememberScrollState()
-            val discogLabels = remember(tabs) { tabs.map { it.first } }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-                    .horizontalScroll(discogChipScroll)
-            ) {
-                LiquidGlidingPillRow(
-                    labels = discogLabels,
-                    selectedIndex = selectedTabIdx,
-                    reduceMotion = reduceMotion,
-                    autoScrollState = discogChipScroll,
-                    pillHeight = 36.dp,
-                    horizontalSpacing = 8.dp,
-                    horizontalPadding = 16.dp,
-                    onSelect = { idx -> selectedTabIdx = idx },
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
+            LiquidGlidingPillRow(
+                labels = discogLabels,
+                selectedIndex = selectedTabIdx,
+                reduceMotion = reduceMotion,
+                autoScrollState = discogChipScroll,
+                pillHeight = 36.dp,
+                horizontalSpacing = 8.dp,
+                horizontalPadding = 16.dp,
+                onSelect = { idx -> selectedTabIdx = idx },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
         }
-        if (discogScrolled) {
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-        }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = colors.divider,
+            modifier = Modifier.graphicsLayer { alpha = if (discogScrolled) 1f else 0f }
+        )
 
         // Full list of ALL releases sorted newest year first (no cap/truncation)
         LazyColumn(
@@ -2465,11 +2453,13 @@ private fun ArtistDiscographyOverlay(
                                 rel.artist.isNotBlank() -> rel.artist
                                 else -> activeEntry.first
                             }
-                            val subtitle = rawSub
-                                .replace(Regex("""\s*[•·]\s*YouTube\s+Music""", RegexOption.IGNORE_CASE), "")
-                                .replace(Regex("""YouTube\s+Music""", RegexOption.IGNORE_CASE), "")
-                                .trim()
-                                .ifBlank { activeEntry.first }
+                            val subtitle = remember(rawSub, activeEntry.first) {
+                                rawSub
+                                    .replace(DISCOG_YT_BULLET_REGEX, "")
+                                    .replace(DISCOG_YT_REGEX, "")
+                                    .trim()
+                                    .ifBlank { activeEntry.first }
+                            }
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -2506,6 +2496,8 @@ private fun CategoryHubOverlay(
         }
     }
 
+    val uniqueAlbums = remember(hub.playlists) { hub.playlists.distinctBy { it.id } }
+    val uniqueTracks = remember(hub.tracks) { hub.tracks.distinctBy { it.id } }
     Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
     LazyColumn(
         state = hubListState,
@@ -2588,7 +2580,7 @@ private fun CategoryHubOverlay(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(hub.playlists.distinctBy { it.id }, key = { _, a -> "halb_${a.id}" }) { _, alb ->
+                        itemsIndexed(uniqueAlbums, key = { _, a -> "halb_${a.id}" }, contentType = { _, _ -> "album_card" }) { _, alb ->
                             Column(
                                 modifier = Modifier
                                     .width(138.dp)
@@ -2634,7 +2626,6 @@ private fun CategoryHubOverlay(
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 6.dp)
                     )
                 }
-                val uniqueTracks = hub.tracks.distinctBy { it.id }
                 itemsIndexed(
                     items = uniqueTracks,
                     key = { _, t -> "htr_${t.id}" },
@@ -2714,7 +2705,7 @@ private fun BrowseCategoryTile(
             .height(76.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(spec.bgColor)
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
+            .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 9.dp)
     ) {
         Text(
@@ -2738,18 +2729,18 @@ private fun BrowseCategoryTile(
                 .align(Alignment.BottomEnd)
                 .offset(x = 10.dp, y = 10.dp)
                 .graphicsLayer { rotationZ = 22f }
-                .shadow(elevation = 4.dp, shape = RoundedCornerShape(5.dp))
                 .clip(RoundedCornerShape(5.dp))
                 .background(Color(0x3D000000)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = spec.icon,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.90f),
-                modifier = Modifier.size(22.dp)
-            )
-            if (!artworkUri.isNullOrBlank()) {
+            if (artworkUri.isNullOrBlank()) {
+                Icon(
+                    imageVector = spec.icon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(22.dp)
+                )
+            } else {
                 SpofyArtworkImage(
                     uri = artworkUri,
                     contentDescription = null,
@@ -2761,3 +2752,6 @@ private fun BrowseCategoryTile(
         }
     }
 }
+
+private val DISCOG_YT_BULLET_REGEX = Regex("""\s*[•·]\s*YouTube\s+Music""", RegexOption.IGNORE_CASE)
+private val DISCOG_YT_REGEX = Regex("""YouTube\s+Music""", RegexOption.IGNORE_CASE)

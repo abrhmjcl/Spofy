@@ -116,6 +116,9 @@ interface SpofyDao {
     @Query("SELECT * FROM tracks WHERE source_type = :sourceType AND is_available = 1 ORDER BY updated_at_ms DESC")
     fun observeTracksBySource(sourceType: SourceType): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks WHERE source_type = :sourceType AND is_available = 1 ORDER BY updated_at_ms DESC LIMIT :limit")
+    suspend fun getRecentTracksBySource(sourceType: SourceType, limit: Int): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE is_available = 1 ORDER BY updated_at_ms DESC LIMIT 200")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 

@@ -1,5 +1,6 @@
 package com.spofy.app
 
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -44,8 +45,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,8 +102,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -117,6 +126,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +148,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -158,6 +169,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.spofy.app.core.design.LocalIsOverlayCoveringMainContent
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
@@ -228,9 +240,9 @@ class MainActivity : ComponentActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val spofyViewModel: SpofyViewModel = viewModel()
-            val prefs by spofyViewModel.userPrefs.collectAsStateWithLifecycle()
+            val darkTheme by spofyViewModel.darkTheme.collectAsStateWithLifecycle()
 
-            SpofyTheme(darkTheme = prefs.darkTheme) {
+            SpofyTheme(darkTheme = darkTheme) {
                 SpofyAppShell(viewModel = spofyViewModel)
             }
         }
@@ -284,40 +296,21 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val bluetoothOffsetMs by viewModel.bluetoothOffsetMs.collectAsStateWithLifecycle()
-    val signalPath by viewModel.signalPath.collectAsStateWithLifecycle()
-    val outputRoute by viewModel.outputRoute.collectAsStateWithLifecycle()
     val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val localScanRunning by viewModel.localScanRunning.collectAsStateWithLifecycle()
-    val mixRenderStatus by viewModel.mixRenderStatus.collectAsStateWithLifecycle()
-    val mixRenderError by viewModel.mixRenderError.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val selectedPlaylistId by viewModel.selectedPlaylistId.collectAsStateWithLifecycle()
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
     val allPlaylistTracksMap by viewModel.allPlaylistTracksMap.collectAsStateWithLifecycle()
-    val selectedPlaylistTransitions by viewModel.selectedPlaylistTransitions.collectAsStateWithLifecycle()
     val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
-    val statsRangeDays by viewModel.statsRangeDays.collectAsStateWithLifecycle()
-    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
-    val statsTopTracks by viewModel.statsTopTracks.collectAsStateWithLifecycle()
-    val topArtists by viewModel.topArtists.collectAsStateWithLifecycle()
-    val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
-    val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
     val activeTransitionCtx by viewModel.activePlaylistTransitionContext.collectAsStateWithLifecycle()
     val categoryHubState by viewModel.categoryHubState.collectAsStateWithLifecycle()
     val top50State by viewModel.top50State.collectAsStateWithLifecycle()
     val offlineAssets by viewModel.offlineAssets.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val mixExports by viewModel.mixExports.collectAsStateWithLifecycle()
-    val studioState by viewModel.studioState.collectAsStateWithLifecycle()
-    val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
-    val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
-    val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
-    val playlistRecommendationsLoading by viewModel.playlistRecommendationsLoading.collectAsStateWithLifecycle()
     val autoQueueLoading by viewModel.autoQueueLoading.collectAsStateWithLifecycle()
-    val artistPickerResults by viewModel.artistPickerResults.collectAsStateWithLifecycle()
-    val artistPickerLoading by viewModel.artistPickerLoading.collectAsStateWithLifecycle()
-    val artistPickerError by viewModel.artistPickerError.collectAsStateWithLifecycle()
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val homeListState = rememberLazyListState()
@@ -415,12 +408,16 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val dockHazeState = remember { HazeState() }
     val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
     val dockArtworkRotationState = rememberSaveable { mutableFloatStateOf(0f) }
+    val browseArtworks = remember(homeState.tracks, recentHistory, favoriteTracks) {
+        (favoriteTracks.mapNotNull { it.artworkUri } +
+            recentHistory.mapNotNull { it.track.artworkUri } +
+            homeState.tracks.mapNotNull { it.artworkUri })
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(22)
+    }
 
-    CompositionLocalProvider(
-        LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-        val hasFullOverlay = showNowPlayingSheet ||
+    val hasFullOverlay = showNowPlayingSheet ||
         showProfileOverlay ||
         showStatsOverlay ||
         showRecentsOverlay ||
@@ -434,6 +431,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         categoryHubState != null ||
         top50State != null ||
         selectedPlaylistId != null
+
+    CompositionLocalProvider(
+        LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING),
+        LocalIsOverlayCoveringMainContent provides hasFullOverlay
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = drawerState.isOpen || !hasFullOverlay,
@@ -467,15 +470,19 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
         }
     ) {
-        val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+        val cfg = LocalConfiguration.current
+        val screenWidthDp = cfg.screenWidthDp.dp
+        val isLandscapePhone = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            cfg.screenHeightDp < 600 &&
+            cfg.screenWidthDp >= 560
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.background)
         ) {
-            val isTabletRail = screenWidthDp >= 600.dp && screenWidthDp < 840.dp
-            val isDesktopTwoPane = screenWidthDp >= 840.dp
-            val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane
+            val isDesktopTwoPane = !isLandscapePhone && screenWidthDp >= 840.dp
+            val isTabletRail = !isLandscapePhone && !isDesktopTwoPane && screenWidthDp >= 600.dp
+            val hasMiniPlayer = activeTrack != null && !isDesktopTwoPane && !isLandscapePhone
             val navBarInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val density = LocalDensity.current
             // Video-matched Liquid Glass dock morph state:
@@ -490,11 +497,19 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 if (!hasMiniPlayer) {
                     settledDockExpanded = true
                 } else {
-                    delay(240L)
-                    settledDockExpanded = isDockExpanded
+                    // Wait until active Home scroll settles so contentPadding never re-measures mid-fling.
+                    while (true) {
+                        snapshotFlow { homeListState.isScrollInProgress }.first { !it }
+                        delay(260L)
+                        if (!homeListState.isScrollInProgress) {
+                            settledDockExpanded = isDockExpanded
+                            break
+                        }
+                    }
                 }
             }
             val bottomReserve = when {
+                isLandscapePhone -> navBarInsetDp + 18.dp
                 isDesktopTwoPane -> 24.dp
                 isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 112.dp else 24.dp)
                 hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 168.dp
@@ -546,7 +561,32 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
-                if (isTabletRail || isDesktopTwoPane) {
+                if (isLandscapePhone) {
+                    SpofyLandscapeSidebar(
+                        selectedTab = selectedTab,
+                        activeTrack = activeTrack,
+                        playbackState = playbackState,
+                        positionMsFlow = viewModel.playbackPositionMs,
+                        isSaved = activeTrack?.id in savedTrackIds,
+                        reduceMotion = reduceMotion,
+                        onSelectTab = { selectedTabIndex = it.ordinal },
+                        onCreatePlaylist = {
+                            createPlaylistInitialMixed = false
+                            showCreatePlaylistOverlay = true
+                        },
+                        onOpenSettings = { showFullSettingsOverlay = true },
+                        onOpenNowPlaying = { showNowPlayingSheet = true },
+                        onToggleSave = {
+                            activeTrack?.let { tr ->
+                                saveSheetTitle = "Tersimpan di"
+                                saveToPlaylistTargetTrack = tr
+                            }
+                        },
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSkipPrev = viewModel::skipPrevious,
+                        onSkipNext = viewModel::skipNext
+                    )
+                } else if (isTabletRail || isDesktopTwoPane) {
                     SpofyNavigationRail(
                         selectedTab = selectedTab,
                         reduceMotion = reduceMotion,
@@ -560,6 +600,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     modifier = Modifier
                         .weight(if (isDesktopTwoPane) 0.62f else 1f)
                         .fillMaxHeight()
+                        .then(
+                            if (isLandscapePhone) {
+                                Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                            } else {
+                                Modifier
+                            }
+                        )
                         .nestedScroll(dockScrollConnection)
                 ) {
                     Box(
@@ -570,30 +617,41 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         Column(modifier = Modifier.fillMaxSize()) {
                         Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
 
-                        // Warm tab container with short directional nav slide + SaveableStateHolder scroll preservation
+                        // Keep visited root tabs composed so tab switches never tear down & rebuild LazyColumns or double-blur Haze.
+                        val visitedTabs = remember { androidx.compose.runtime.mutableStateMapOf(0 to true) }
+                        LaunchedEffect(selectedTabIndex) {
+                            visitedTabs[selectedTabIndex] = true
+                        }
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            AnimatedContent(
-                                targetState = selectedTabIndex,
-                                transitionSpec = {
-                                    if (reduceMotion) {
-                                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                    } else {
-                                        val dir = if (targetState > initialState) 1 else -1
-                                        (slideInHorizontally(
-                                            animationSpec = tween(160, easing = FastOutSlowInEasing),
-                                            initialOffsetX = { (it * 0.06f * dir).toInt() }
-                                        ) + fadeIn(tween(150))) togetherWith (slideOutHorizontally(
-                                            animationSpec = tween(120, easing = FastOutSlowInEasing),
-                                            targetOffsetX = { -(it * 0.04f * dir).toInt() }
-                                        ) + fadeOut(tween(110)))
-                                    }
-                                },
-                                label = "NavTabDirectionalTransition",
-                                modifier = Modifier.fillMaxSize()
-                            ) { tabIdx ->
-                                val activeTab = SpofyTab.entries.getOrElse(tabIdx) { SpofyTab.HOME }
-                                saveableStateHolder.SaveableStateProvider(activeTab.name) {
-                                    when (activeTab) {
+                            SpofyTab.entries.forEach { tab ->
+                                val tabIdx = tab.ordinal
+                                if (visitedTabs[tabIdx] != true) return@forEach
+                                val isSelectedTab = tabIdx == selectedTabIndex
+                                val tabAlpha by animateFloatAsState(
+                                    targetValue = if (isSelectedTab) 1f else 0f,
+                                    animationSpec = if (reduceMotion) tween(1) else tween(110, easing = FastOutSlowInEasing),
+                                    label = "TabAlpha_$tabIdx"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .layout { measurable, constraints ->
+                                            if (!isSelectedTab && tabAlpha <= 0.01f) {
+                                                // Keep composition alive in memory with zero draw, zero Haze capture, zero hit-testing.
+                                                layout(constraints.maxWidth, constraints.maxHeight) {}
+                                            } else {
+                                                val placeable = measurable.measure(constraints)
+                                                layout(placeable.width, placeable.height) {
+                                                    placeable.place(0, 0)
+                                                }
+                                            }
+                                        }
+                                        .graphicsLayer {
+                                            alpha = tabAlpha
+                                        }
+                                ) {
+                                saveableStateHolder.SaveableStateProvider(tab.name) {
+                                    when (tab) {
                                     SpofyTab.HOME -> HomeScreen(
                                         homeState = homeState,
                                         chartRegion = prefs.chartRegion,
@@ -668,6 +726,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         profileAvatarAccent = prefs.profileAvatarAccent,
                                         profileAvatarPath = prefs.profileAvatarPath,
                                         categoryHubState = categoryHubState,
+                                        isTabActive = selectedTab == SpofyTab.SEARCH && !hasFullOverlay,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
                                         onOpenCategoryHub = viewModel::openSearchCategoryHub,
                                         onCloseCategoryHub = viewModel::closeSearchCategoryHub,
@@ -687,14 +746,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onToggleFavoriteTrack = viewModel::toggleFavorite,
                                         onSetFavoriteTracks = viewModel::setFavoritesBatch,
                                         savedTrackIds = savedTrackIds,
-                                        browseArtworks = remember(homeState.tracks, recentHistory, favoriteTracks) {
-                                            (favoriteTracks.mapNotNull { it.artworkUri } +
-                                                recentHistory.mapNotNull { it.track.artworkUri } +
-                                                homeState.tracks.mapNotNull { it.artworkUri })
-                                                .filter { it.isNotBlank() }
-                                                .distinct()
-                                                .take(22)
-                                        },
+                                        browseArtworks = browseArtworks,
                                         onOpenSaveToPlaylist = {
                                             saveSheetTitle = "Tersimpan di"
                                             saveToPlaylistTargetTrack = it
@@ -772,8 +824,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onOpenFavorites = {
                                             viewModel.selectPlaylist(null)
                                             showFavoritesView = true
-                                        }
+                                        },
+                                        isTabActive = selectedTab == SpofyTab.LIBRARY && !hasFullOverlay
                                     )
+                                }
                                 }
                                 }
                             }
@@ -858,6 +912,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         }
                         val renderPlaylistId = selectedPlaylistId ?: if (showPlaylistNow) lastOverlayPlaylistId else null
                         if (showPlaylistNow && renderPlaylistId != null) {
+                            val selectedPlaylistTransitions by viewModel.selectedPlaylistTransitions.collectAsStateWithLifecycle()
+                            val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
+                            val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
+                            val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
+                            val playlistRecommendationsLoading by viewModel.playlistRecommendationsLoading.collectAsStateWithLifecycle()
                             PlaylistDetailOverlay(
                                 playlistId = renderPlaylistId,
                                 playlists = playlists,
@@ -932,7 +991,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     }
                     }
 
-                    if (!isDesktopTwoPane && !isEditingPlaylistOverlay) {
+                    val overlayCoversDockNow = showNowPlayingSheet ||
+                        showProfileOverlay ||
+                        showStatsOverlay ||
+                        showRecentsOverlay ||
+                        showFullSettingsOverlay ||
+                        showCreatePlaylistOverlay ||
+                        showAddArtistOverlay ||
+                        isEditingPlaylistOverlay ||
+                        activeTransitionCtx != null ||
+                        searchState.detailTitle != null
+                    if (!isDesktopTwoPane && !isLandscapePhone && !overlayCoversDockNow) {
+                        val dockTickersActive = !overlayCoversDockNow && top50State == null && categoryHubState == null
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -951,7 +1021,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         lyricsState = lyricsState,
                                         bluetoothOffsetMs = bluetoothOffsetMs,
                                         reduceMotion = reduceMotion,
-                                        tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay && searchState.detailTitle == null && activeTransitionCtx == null,
+                                        tickersActive = dockTickersActive,
                                         hazeState = dockHazeState,
                                         onOpenNowPlaying = { showNowPlayingSheet = true },
                                         onTogglePlayPause = viewModel::togglePlayPause,
@@ -968,7 +1038,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     lyricsState = lyricsState,
                                     bluetoothOffsetMs = bluetoothOffsetMs,
                                     reduceMotion = reduceMotion,
-                                    tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay && searchState.detailTitle == null && activeTransitionCtx == null,
+                                    tickersActive = dockTickersActive,
                                     expandProgressState = dockExpandAnim.asState(),
                                     artworkRotationState = dockArtworkRotationState,
                                     hazeState = dockHazeState,
@@ -987,6 +1057,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 }
 
                 if (isDesktopTwoPane) {
+                    val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
+                    val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
                     Box(
                         modifier = Modifier
                             .width(0.5.dp)
@@ -1053,29 +1125,16 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         scope.launch { drawerState.close() }
     }
 
-    AnimatedVisibility(
-        visible = showNowPlayingSheet,
-        enter = if (reduceMotion) {
-            fadeIn(tween(1))
-        } else {
-            slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = 880f
-                ),
-                initialOffsetY = { it }
-            ) + fadeIn(tween(150))
-        },
-        exit = if (reduceMotion) {
-            fadeOut(tween(1))
-        } else {
-            slideOutVertically(
-                animationSpec = tween(180),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(140))
-        },
-        modifier = Modifier.fillMaxSize()
-    ) {
+    var keepNowPlayingMounted by remember { mutableStateOf(showNowPlayingSheet) }
+    LaunchedEffect(showNowPlayingSheet) {
+        if (showNowPlayingSheet) {
+            keepNowPlayingMounted = true
+        }
+    }
+
+    if (showNowPlayingSheet || keepNowPlayingMounted) {
+        val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
+        val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
         NowPlayingPane(
             track = activeTrack,
             playbackState = playbackState,
@@ -1086,6 +1145,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             reduceMotion = reduceMotion,
             showDismissHandle = true,
             onDismiss = { showNowPlayingSheet = false },
+            onExitComplete = {
+                if (!showNowPlayingSheet) {
+                    keepNowPlayingMounted = false
+                }
+            },
             onTogglePlayPause = viewModel::togglePlayPause,
             onSeek = viewModel::seekTo,
             onSkipNext = viewModel::skipNext,
@@ -1127,11 +1191,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 viewModel.openArtistByName(artist)
             },
             positionMsFlow = viewModel.playbackPositionMs,
+            isVisible = showNowPlayingSheet,
             modifier = Modifier.fillMaxSize()
         )
     }
 
     if (showDiagnosticsSheet) {
+        val signalPath by viewModel.signalPath.collectAsStateWithLifecycle()
+        val outputRoute by viewModel.outputRoute.collectAsStateWithLifecycle()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showDiagnosticsSheet = false },
@@ -1252,46 +1319,50 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     )
                 }
 
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(140.dp, 360.dp))
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(140.dp, 360.dp)),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Lagu yang Disukai row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { viewModel.toggleFavorite(target) }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        LikedGradientSquareBadge(size = 48.dp, cornerRadius = 6.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Lagu yang Disukai",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    item(key = "save-liked-row", contentType = "liked_row") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.toggleFavorite(target) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            LikedGradientSquareBadge(size = 48.dp, cornerRadius = 6.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Lagu yang Disukai",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                contentDescription = if (isLiked) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai",
+                                tint = if (isLiked) colors.accentPrimary else colors.textSecondary,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
-                        Icon(
-                            imageVector = if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                            contentDescription = if (isLiked) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai",
-                            tint = if (isLiked) colors.accentPrimary else colors.textSecondary,
-                            modifier = Modifier.size(24.dp)
-                        )
                     }
 
-                    playlists.forEach { pl ->
+                    items(
+                        items = playlists,
+                        key = { it.id },
+                        contentType = { "playlist_pick_row" }
+                    ) { pl ->
                         val plRows = allPlaylistTracksMap[pl.id].orEmpty()
                         val existingRow = plRows.firstOrNull { it.track.id == target.id }
                         val inPlaylist = existingRow != null
-                        val arts = remember(plRows) { plRows.mapNotNull { it.track.artworkUri } }
+                        val arts = remember(plRows) { plRows.asSequence().mapNotNull { it.track.artworkUri }.filter { it.isNotBlank() }.distinct().take(4).toList() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1405,6 +1476,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         modifier = Modifier.fillMaxSize()
     ) {
         BackHandler(enabled = showProfileOverlay) { showProfileOverlay = false }
+        val topArtists by viewModel.topArtists.collectAsStateWithLifecycle()
         ProfileOverlayScreen(
             prefs = prefs,
             playlists = playlists,
@@ -1448,6 +1520,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         modifier = Modifier.fillMaxSize()
     ) {
         BackHandler(enabled = showStatsOverlay) { showStatsOverlay = false }
+        val statsRangeDays by viewModel.statsRangeDays.collectAsStateWithLifecycle()
+        val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+        val statsTopTracks by viewModel.statsTopTracks.collectAsStateWithLifecycle()
+        val topArtists by viewModel.topArtists.collectAsStateWithLifecycle()
         val statsNavPad = 24.dp
         ListeningStatsOverlayScreen(
             rangeDays = statsRangeDays,
@@ -1527,6 +1603,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         ) + fadeOut(tween(140)),
         modifier = Modifier.fillMaxSize()
     ) {
+        val artistPickerResults by viewModel.artistPickerResults.collectAsStateWithLifecycle()
+        val artistPickerLoading by viewModel.artistPickerLoading.collectAsStateWithLifecycle()
+        val artistPickerError by viewModel.artistPickerError.collectAsStateWithLifecycle()
         AddArtistPickerOverlay(
             existingFollowed = prefs.followedArtists,
             candidates = artistPickerResults,
@@ -1576,6 +1655,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 
     // Step 4 Overlay: Playlist Transition Editor reusing StudioScreen in Save-to-Playlist mode
     if (activeTransitionCtx != null) {
+        val studioState by viewModel.studioState.collectAsStateWithLifecycle()
         BackHandler { viewModel.cancelPlaylistTransitionEdit() }
         Box(
             modifier = Modifier
@@ -1674,9 +1754,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         )
     }
 
-    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val isBannerDesktop = screenWidthDp >= 840
-    val isBannerTabletRail = screenWidthDp in 600..839
+    val bannerCfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val screenWidthDp = bannerCfg.screenWidthDp
+    val isBannerLandscapePhone = bannerCfg.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        bannerCfg.screenHeightDp < 600 &&
+        screenWidthDp >= 560
+    val isBannerDesktop = !isBannerLandscapePhone && screenWidthDp >= 840
+    val isBannerTabletRail = !isBannerLandscapePhone && screenWidthDp in 600..839
     val overlayCoversBottomDock = showNowPlayingSheet ||
         showProfileOverlay ||
         showStatsOverlay ||
@@ -1692,18 +1776,17 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val measuredDockHeightDp = with(bannerDensity) { dockHeightPx.toDp() }
     val bannerBottomPadding = when {
         overlayCoversBottomDock -> 18.dp
+        isBannerLandscapePhone -> 14.dp
         isBannerDesktop -> 18.dp
         isBannerTabletRail -> if (activeTrack != null) {
             (measuredDockHeightDp - navInsetBottomDp + 8.dp).coerceIn(76.dp, 120.dp)
         } else 18.dp
-        activeTrack != null -> {
-            // Follow the visual top of the morphing mini-player puck instead of the fixed 136dp Box height
-            val liftP = (dockExpandAnim.value.coerceIn(0f, 1f) / 0.45f).coerceIn(0f, 1f)
-            (80f + 72f * liftP).dp
-        }
+        activeTrack != null -> 80.dp
         else -> 80.dp
     }
-    val bannerHazeState = if (!overlayCoversBottomDock && !isBannerDesktop) dockHazeState else null
+    val bannerStartPadding = if (isBannerLandscapePhone && !overlayCoversBottomDock) 234.dp else 14.dp
+    val bannerHazeState = if (!overlayCoversBottomDock && !isBannerDesktop && !isBannerLandscapePhone) dockHazeState else null
+    val followMorphDock = !overlayCoversBottomDock && !isBannerLandscapePhone && !isBannerDesktop && !isBannerTabletRail && activeTrack != null
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = statusBanner != null,
@@ -1712,7 +1795,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 14.dp, end = 14.dp, bottom = bannerBottomPadding)
+                .graphicsLayer {
+                    // Read dockExpandAnim strictly in draw/layer phase so SpofyAppShell never recomposes per morph frame!
+                    translationY = if (followMorphDock) {
+                        val liftP = (dockExpandAnim.value.coerceIn(0f, 1f) / 0.45f).coerceIn(0f, 1f)
+                        -(72f * liftP).dp.toPx()
+                    } else 0f
+                }
+                .padding(start = bannerStartPadding, end = 14.dp, bottom = bannerBottomPadding)
         ) {
             statusBanner?.let { msg ->
                 StatusBannerPill(
@@ -1906,20 +1996,23 @@ private fun LiquidMorphingBottomDock(
     val isPuckCollapsed by remember {
         derivedStateOf { expandProgressState.value < 0.35f }
     }
-    LaunchedEffect(artworkRotationState, isPlaying, hasTrack, tickersActive, reduceMotion, isPuckCollapsed) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, artworkRotationState, isPlaying, hasTrack, tickersActive, reduceMotion, isPuckCollapsed) {
         val rotState = artworkRotationState ?: return@LaunchedEffect
         if (!isPlaying || !hasTrack || !tickersActive || reduceMotion || !isPuckCollapsed) {
             return@LaunchedEffect
         }
-        var lastNanos = 0L
-        val degreesPerSec = 24f // 15s per full revolution
-        while (true) {
-            val frameNanos = withFrameNanos { it }
-            if (lastNanos != 0L) {
-                val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                rotState.floatValue = (rotState.floatValue + degreesPerSec * dtSec) % 360f
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNanos = 0L
+            val degreesPerSec = 24f // 15s per full revolution
+            while (true) {
+                val frameNanos = withFrameNanos { it }
+                if (lastNanos != 0L) {
+                    val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    rotState.floatValue = (rotState.floatValue + degreesPerSec * dtSec) % 360f
+                }
+                lastNanos = frameNanos
             }
-            lastNanos = frameNanos
         }
     }
 
@@ -2012,7 +2105,7 @@ private fun LiquidMorphingBottomDock(
                         .then(
                             if (hazeState != null) {
                                 Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
-                                    inputScale = HazeInputScale.Fixed(0.5f)
+                                    inputScale = HazeInputScale.Fixed(0.25f)
                                 }
                             } else {
                                 Modifier.liquidGlassContainer(colors = colors, shape = capsuleCornerShape)
@@ -2021,7 +2114,15 @@ private fun LiquidMorphingBottomDock(
                         .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
                 ) {
                     // Balanced compact artwork inside 64dp capsule (12dp inset, 40dp square -> 20dp circle puck)
-                    val artClipCache = remember { object { var lastCornerDp = -1f; var lastShape: RoundedCornerShape = RoundedCornerShape(20.dp) } }
+                    val artShapes = remember {
+                        arrayOf(
+                            RoundedCornerShape(8.dp),
+                            RoundedCornerShape(11.dp),
+                            RoundedCornerShape(14.dp),
+                            RoundedCornerShape(17.dp),
+                            RoundedCornerShape(20.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -2030,12 +2131,8 @@ private fun LiquidMorphingBottomDock(
                             .graphicsLayer {
                                 val pNow = expandProgressState.value.coerceIn(0f, 1f)
                                 val widthP = ((pNow - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                                val cornerDp = 20f - 12f * widthP
-                                if (kotlin.math.abs(cornerDp - artClipCache.lastCornerDp) >= 2.5f) {
-                                    artClipCache.lastCornerDp = cornerDp
-                                    artClipCache.lastShape = RoundedCornerShape(cornerDp.dp)
-                                }
-                                shape = artClipCache.lastShape
+                                val shapeIdx = ((1f - widthP) * (artShapes.lastIndex)).roundToInt().coerceIn(0, artShapes.lastIndex)
+                                shape = artShapes[shapeIdx]
                                 clip = true
                                 val rotState = artworkRotationState
                                 if (rotState != null) {
@@ -2099,7 +2196,7 @@ private fun LiquidMorphingBottomDock(
                                     color = colors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = if (marqueeActive) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                                    modifier = if (marqueeActive && !reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                                 )
                                 if (tickersActive) {
                                     MiniPlayerLyricStrip(
@@ -2249,7 +2346,7 @@ private fun FloatingGlassBottomNavBar(
             .then(
                 if (hazeState != null) {
                     Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
-                        inputScale = HazeInputScale.Fixed(0.5f)
+                        inputScale = HazeInputScale.Fixed(0.25f)
                     }
                 } else {
                     Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
@@ -2343,7 +2440,7 @@ private fun FloatingMiniPlayerDock(
             .then(
                 if (hazeState != null) {
                     Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
-                        inputScale = HazeInputScale.Fixed(0.5f)
+                        inputScale = HazeInputScale.Fixed(0.25f)
                     }
                 } else {
                     Modifier.liquidGlassContainer(colors = colors, shape = shape)
@@ -2402,7 +2499,7 @@ private fun FloatingMiniPlayerDock(
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = if (tickersActive) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                        modifier = if (tickersActive && !reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                     )
                     if (tickersActive) {
                         MiniPlayerLyricStrip(
@@ -2531,7 +2628,7 @@ private fun MiniPlayerLyricStrip(
         isPlaying = isPlaying && isSynced && !isBuffering && !isError,
         trackOffsetMs = lyricsState.trackOffsetMs,
         bluetoothOffsetMs = bluetoothOffsetMs,
-        throttleMs = 75L
+        throttleMs = 140L
     )
     // Only recompose AnimatedContent when the active line index changes, not on every 75ms position tick
     val activeIdx by remember(effectivePosState, lyricsState) {
@@ -2597,7 +2694,7 @@ private fun MiniPlayerLyricStrip(
                 color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                modifier = if (!reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
             )
         }
     }
@@ -2627,9 +2724,12 @@ private fun MiniPlayerActiveLyricLine(
     val words = remember(rawLine) { rawLine.split(" ") }
     val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
     val partialFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
-    val panAnim = remember(rawLine) { Animatable(0f) }
-    LaunchedEffect(rawLine, activeIdx, isPlaying, isSynced, activeLineStartMs, activeLineEndMs) {
-        if (!isSynced || activeIdx < 0) {
+    val panAnim = remember { Animatable(0f) }
+    var textWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
+    var boxWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
+    val needsPan = textWidthPx > boxWidthPx + 2f
+    LaunchedEffect(rawLine, activeIdx, isPlaying, isSynced, activeLineStartMs, activeLineEndMs, needsPan) {
+        if (!isSynced || activeIdx < 0 || !needsPan) {
             panAnim.snapTo(0f)
             return@LaunchedEffect
         }
@@ -2645,13 +2745,11 @@ private fun MiniPlayerActiveLyricLine(
             )
         }
     }
-    var textWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
-    var boxWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
-    val partialStep = (partialFrac * 24f).toInt()
+    val partialStep = (partialFrac * 8f).toInt()
     val isDarkBg = colors.background.luminance() < 0.5f
     val baseAccent = if (isDarkBg) colors.accentTint else colors.accentPrimary
     val annotated = remember(rawLine, words, isSynced, activeIdx, litWordCount, partialStep, baseAccent) {
-        val stepFrac = partialStep / 24f
+        val stepFrac = partialStep / 8f
         buildAnnotatedString {
             words.forEachIndexed { wIdx, word ->
                 val a = when {
@@ -2720,7 +2818,7 @@ private fun MorphingPuckProgressRing(
         isPlaying = isPlaying,
         trackOffsetMs = 0,
         bluetoothOffsetMs = 0,
-        throttleMs = 200L
+        throttleMs = 250L
     )
     val safeDur = durationMs.coerceAtLeast(1L).toFloat()
     Box(
@@ -2771,7 +2869,7 @@ private fun MiniPlayerProgressBar(
         isPlaying = isPlaying,
         trackOffsetMs = 0,
         bluetoothOffsetMs = 0,
-        throttleMs = 200L
+        throttleMs = 250L
     )
     val safeDur = durationMs.coerceAtLeast(1L).toFloat()
     Box(
@@ -2786,6 +2884,283 @@ private fun MiniPlayerProgressBar(
                 }
             }
     )
+}
+
+@Composable
+private fun SpofyLandscapeSidebar(
+    selectedTab: SpofyTab,
+    activeTrack: TrackEntity?,
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>,
+    isSaved: Boolean,
+    reduceMotion: Boolean,
+    onSelectTab: (SpofyTab) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onToggleSave: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
+    val sidebarBg = if (isDark) Color(0xFF000000) else colors.surface
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
+    val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
+    val duration = if (activeTrack != null) {
+        playbackState.durationMs.coerceAtLeast(activeTrack.durationMs).coerceAtLeast(1L)
+    } else 1L
+
+    Row(modifier = Modifier.fillMaxHeight()) {
+        Column(
+            modifier = Modifier
+                .width(220.dp)
+                .fillMaxHeight()
+                .background(sidebarBg)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                SpofyTab.entries.forEach { tab ->
+                    val isSelected = tab == selectedTab
+                    val fg = if (isSelected) colors.textPrimary else colors.textSecondary
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .tactileClickable(reduceMotion = reduceMotion) { onSelectTab(tab) }
+                            .padding(horizontal = 10.dp)
+                            .semantics {
+                                role = Role.Tab
+                                selected = isSelected
+                            }
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = if (tab == SpofyTab.LIBRARY) "Koleksi Kamu" else tab.navLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 14.sp
+                            ),
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .tactileClickable(reduceMotion = reduceMotion, onClick = onCreatePlaylist)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Buat",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenSettings)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Pengaturan",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (activeTrack != null) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.surfaceMuted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!activeTrack.artworkUri.isNullOrBlank()) {
+                                    SpofyArtworkImage(
+                                        uri = activeTrack.artworkUri,
+                                        contentDescription = activeTrack.title,
+                                        sizeDp = 48.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = colors.accentPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeTrack.title,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = activeTrack.artist,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleSave,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                    contentDescription = if (isSaved) "Tersimpan" else "Simpan ke playlist",
+                                    tint = if (isSaved) colors.accentPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        MiniPlayerProgressBar(
+                            positionMsFlow = positionMsFlow,
+                            durationMs = duration,
+                            isPlaying = isPlaying,
+                            color = colors.accentPrimary,
+                            trackColor = colors.surfaceMuted
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onSkipPrev,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Lagu sebelumnya",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDark) Color.White else colors.textPrimary)
+                                    .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    isBuffering -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = if (isDark) Color.Black else Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                    isPlaying -> Icon(
+                                        imageVector = Icons.Rounded.Pause,
+                                        contentDescription = "Jeda",
+                                        tint = if (isDark) Color.Black else Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Putar",
+                                        tint = if (isDark) Color.Black else Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onSkipNext,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = "Lagu berikutnya",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .width(0.5.dp)
+                .fillMaxHeight()
+                .background(colors.divider)
+        )
+    }
 }
 
 @Composable
@@ -2924,7 +3299,7 @@ private fun StatusBannerPill(
             .then(
                 if (hazeState != null) {
                     Modifier.hazeEffect(state = hazeState, style = bannerHazeStyle) {
-                        inputScale = HazeInputScale.Fixed(0.5f)
+                        inputScale = HazeInputScale.Fixed(0.25f)
                     }
                 } else {
                     Modifier.background(

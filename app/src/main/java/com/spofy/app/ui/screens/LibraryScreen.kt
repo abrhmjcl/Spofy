@@ -229,7 +229,8 @@ fun LibraryScreen(
     initialSubTab: Int = 0,
     createDialogSignal: Int = 0,
     onConsumeCreateDialogSignal: () -> Unit = {},
-    onOpenFavorites: () -> Unit = {}
+    onOpenFavorites: () -> Unit = {},
+    isTabActive: Boolean = true
 ) {
     val colors = LocalSpofyColors.current
     val context = LocalContext.current
@@ -253,12 +254,12 @@ fun LibraryScreen(
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var permissionDeniedHint by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showImportSheet || playlistPendingDelete != null || showClearCacheConfirm) {
+    BackHandler(enabled = isTabActive && (showImportSheet || playlistPendingDelete != null || showClearCacheConfirm)) {
         showImportSheet = false
         playlistPendingDelete = null
         showClearCacheConfirm = false
     }
-    BackHandler(enabled = subTab != 0 && !showImportSheet && playlistPendingDelete == null && !showClearCacheConfirm) {
+    BackHandler(enabled = isTabActive && subTab != 0 && !showImportSheet && playlistPendingDelete == null && !showClearCacheConfirm) {
         subTab = 0
     }
 
@@ -381,61 +382,55 @@ fun LibraryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Spotify Your Library header (Avatar + Koleksi Kamu + Download + Search + '+')
-        AnimatedVisibility(
-            visible = !libraryScrolled || showInlineSearch,
-            enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(170)),
-            exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically(tween(150))
+        // Spotify Your Library header (static height eliminates mid-scroll LazyColumn viewport relayout jitter)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ProfileAvatarButton(
+                onClick = onOpenDrawer,
+                profileName = profileName,
+                accentIndex = profileAvatarAccent,
+                avatarPath = profileAvatarPath
+            )
+            Text(
+                text = "Koleksi Kamu",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 4.dp)
+            )
+            IconButton(
+                onClick = {
+                    subTab = if (subTab == 1) 0 else 1
+                    onlyMixedFilter = false
+                },
+                modifier = Modifier.size(44.dp)
             ) {
-                ProfileAvatarButton(
-                    onClick = onOpenDrawer,
-                    profileName = profileName,
-                    accentIndex = profileAvatarAccent,
-                    avatarPath = profileAvatarPath
+                Icon(
+                    imageVector = Icons.Outlined.ArrowCircleDown,
+                    contentDescription = "Lagu offline",
+                    tint = if (subTab == 1) colors.accentPrimary else colors.textPrimary
                 )
-                Text(
-                    text = "Koleksi Kamu",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 4.dp)
-                )
-                IconButton(
-                    onClick = {
-                        subTab = if (subTab == 1) 0 else 1
-                        onlyMixedFilter = false
-                    },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowCircleDown,
-                        contentDescription = "Lagu offline",
-                        tint = if (subTab == 1) colors.accentPrimary else colors.textPrimary
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        showInlineSearch = !showInlineSearch
-                        if (!showInlineSearch) libraryFilterQuery = ""
-                    },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(Icons.Rounded.Search, "Filter koleksi", tint = colors.textPrimary)
-                }
-                IconButton(
-                    onClick = { onOpenCreatePlaylistOverlay(onlyMixedFilter) },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, "Buat playlist", tint = colors.textPrimary)
-                }
+            }
+            IconButton(
+                onClick = {
+                    showInlineSearch = !showInlineSearch
+                    if (!showInlineSearch) libraryFilterQuery = ""
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(Icons.Rounded.Search, "Filter koleksi", tint = colors.textPrimary)
+            }
+            IconButton(
+                onClick = { onOpenCreatePlaylistOverlay(onlyMixedFilter) },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(Icons.Rounded.Add, "Buat playlist", tint = colors.textPrimary)
             }
         }
 
@@ -455,7 +450,7 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val chipLabels = listOf("Playlist", "Artis", "Mixed", "Offline", "Lokal")
+            val chipLabels = remember { listOf("Playlist", "Artis", "Mixed", "Offline", "Lokal") }
             val selectedChipIdx = when {
                 subTab == 0 && !onlyMixedFilter -> 0
                 subTab == 3 -> 1
@@ -505,6 +500,9 @@ fun LibraryScreen(
                     else list
                 }
         }
+        val gridPairs = remember(displayedPlaylists) { displayedPlaylists.chunked(2) }
+        val totalOfflineUsedBytes = remember(offlineAssets) { offlineAssets.sumOf { it.asset.fileSizeBytes } }
+        val combinedLocal = remember(mixExports, localTracks) { (mixExports + localTracks).distinctBy { it.id } }
 
         LazyColumn(
             state = libraryListState,
@@ -562,7 +560,6 @@ fun LibraryScreen(
                             )
                         }
                     } else if (isGridView) {
-                        val gridPairs = displayedPlaylists.chunked(2)
                         itemsIndexed(
                             items = gridPairs,
                             key = { _, pair -> "plgrid_${pair.joinToString("_") { it.id }}" },
@@ -576,7 +573,7 @@ fun LibraryScreen(
                             ) {
                                 pair.forEach { pl ->
                                     val plTracks = playlistTracksMap[pl.id].orEmpty()
-                                    val arts = remember(plTracks) { plTracks.mapNotNull { it.track.artworkUri } }
+                                    val arts = remember(plTracks) { plTracks.asSequence().mapNotNull { it.track.artworkUri }.filter { it.isNotBlank() }.distinct().take(4).toList() }
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -877,7 +874,7 @@ fun LibraryScreen(
                 }
 
                     1 -> {
-                        val totalUsed = offlineAssets.sumOf { it.asset.fileSizeBytes }
+                        val totalUsed = totalOfflineUsedBytes
                         val quotaSafe = cacheQuotaBytes.coerceAtLeast(1L)
                         val usageFraction = (totalUsed.toFloat() / quotaSafe.toFloat()).coerceIn(0f, 1f)
                         item(key = "cache-summary") {
@@ -978,7 +975,8 @@ fun LibraryScreen(
                                 val showDeleteBg by remember(dismissState) {
                                     derivedStateOf {
                                         draggedOfflineId == null &&
-                                            runCatching { dismissState.requireOffset() }.getOrDefault(0f) < -8f
+                                            dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart &&
+                                            dismissState.progress > 0.01f
                                     }
                                 }
                                 SwipeToDismissBox(
@@ -990,7 +988,22 @@ fun LibraryScreen(
                                         .zIndex(if (isDragged) 10f else 0f)
                                         .let { base ->
                                             if (isDragged) {
-                                                base
+                                                base.graphicsLayer {
+                                                    val layout = libraryListState.layoutInfo
+                                                    val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
+                                                    if (info != null) {
+                                                        val maxTop = (layout.viewportEndOffset - info.size)
+                                                            .coerceAtLeast(layout.viewportStartOffset)
+                                                        val clampedDesiredTop = (offDragInitialTopPx + offDragDeltaY)
+                                                            .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
+                                                        translationY = clampedDesiredTop - info.offset.toFloat()
+                                                    } else {
+                                                        translationY = offDragDeltaY
+                                                    }
+                                                    scaleX = 1.012f
+                                                    scaleY = 1.012f
+                                                    shadowElevation = 8.dp.toPx()
+                                                }
                                             } else {
                                                 base.animateItem(
                                                     fadeInSpec = null,
@@ -1000,29 +1013,6 @@ fun LibraryScreen(
                                                         stiffness = Spring.StiffnessMediumLow
                                                     )
                                                 )
-                                            }
-                                        }
-                                        .graphicsLayer {
-                                            if (isDragged) {
-                                                val layout = libraryListState.layoutInfo
-                                                val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
-                                                if (info != null) {
-                                                    val maxTop = (layout.viewportEndOffset - info.size)
-                                                        .coerceAtLeast(layout.viewportStartOffset)
-                                                    val clampedDesiredTop = (offDragInitialTopPx + offDragDeltaY)
-                                                        .coerceIn(layout.viewportStartOffset.toFloat(), maxTop.toFloat())
-                                                    translationY = clampedDesiredTop - info.offset.toFloat()
-                                                } else {
-                                                    translationY = offDragDeltaY
-                                                }
-                                                scaleX = 1.012f
-                                                scaleY = 1.012f
-                                                shadowElevation = 8.dp.toPx()
-                                            } else {
-                                                translationY = 0f
-                                                scaleX = 1f
-                                                scaleY = 1f
-                                                shadowElevation = 0f
                                             }
                                         },
                                     backgroundContent = {
@@ -1143,11 +1133,7 @@ fun LibraryScreen(
                                                     } else {
                                                         colors.textSecondary.copy(alpha = 0.42f)
                                                     },
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .graphicsLayer {
-                                                            rotationZ = if (row.asset.isPinned) 0f else 42f
-                                                        }
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                             }
 
@@ -1318,7 +1304,6 @@ fun LibraryScreen(
                             }
                         }
 
-                        val combinedLocal = (mixExports + localTracks).distinctBy { it.id }
                         if (combinedLocal.isEmpty()) {
                             item(key = "local-empty") {
                                 EmptyStateCard(
@@ -1328,10 +1313,12 @@ fun LibraryScreen(
                                 )
                             }
                         } else {
-                            items(combinedLocal, key = { it.id }) { track ->
-                                Surface(
-                                    color = colors.surface,
-                                    shape = RoundedCornerShape(16.dp)
+                            items(combinedLocal, key = { it.id }, contentType = { "track_row" }) { track ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.surface)
                                 ) {
                                     TrackRowItem(
                                         track = track,

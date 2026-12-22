@@ -130,6 +130,7 @@ class SpofyContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .dns(safeDns)
         .followRedirects(false)
         .followSslRedirects(false)
@@ -145,6 +146,7 @@ class SpofyContainer(context: Context) {
         okHttpClient.newBuilder()
             .dispatcher(imageDispatcher)
             .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 
@@ -294,11 +296,12 @@ class SpofyApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient(container.imageOkHttpClient)
         .allowHardware(true)
+        .allowRgb565(true)
         .crossfade(false)
         .respectCacheHeaders(false)
         .memoryCache {
             MemoryCache.Builder(this)
-                .maxSizePercent(0.25)
+                .maxSizePercent(0.20)
                 .build()
         }
         .diskCache {

@@ -92,4 +92,51 @@ class HomeTasteRotationTest {
         )
         assertEquals(listOf("ytm:2", "ytm:1", "ytm:3"), frequent.map { it.id })
     }
+
+    @Test
+    fun canonicalTrackKeyDeduplicatesVideoAndAudioVariantsWhilePreservingLive() {
+        val k1 = HomeTasteRotation.canonicalTrackKey("SPY", "Noriyuki Makihara")
+        val k2 = HomeTasteRotation.canonicalTrackKey("SPY (Official Music Video)", "Noriyuki Makihara")
+        val k3 = HomeTasteRotation.canonicalTrackKey("SPY [Audio]", "Noriyuki Makihara")
+        val kLive = HomeTasteRotation.canonicalTrackKey("SPY (Live)", "Noriyuki Makihara")
+        assertEquals(k1, k2)
+        assertEquals(k1, k3)
+        assertTrue(k1 != kLive)
+
+        val tAudio = track("ytm:spy_a", "SPY", "Noriyuki Makihara")
+        val tVideo = track("ytm:spy_v", "SPY (Official Video)", "Noriyuki Makihara")
+        val tOther = track("ytm:iqro", "iqro'", "Raim Laode")
+        val frequent = HomeTasteRotation.buildFrequentRecents(
+            personalTop = emptyList(),
+            recentHistory = listOf(
+                RecentHistoryRow("h1", 500L, 120_000L, true, tVideo),
+                RecentHistoryRow("h2", 400L, 120_000L, true, tAudio),
+                RecentHistoryRow("h3", 300L, 120_000L, true, tOther)
+            ),
+            tracksById = mapOf(tAudio.id to tAudio, tVideo.id to tVideo, tOther.id to tOther),
+            fallbackTracks = emptyList(),
+            limit = 3
+        )
+        assertEquals(listOf("ytm:spy_v", "ytm:iqro"), frequent.map { it.id })
+    }
+
+    @Test
+    fun buildPlayNowTracksPrioritizesTasteDeduplicatesAndRotatesOnRefreshSeed() {
+        val taste = listOf(
+            track("ytm:t1", "Serana", "for Revenge"),
+            track("ytm:t1_vid", "Serana (Official Video)", "for Revenge"),
+            track("ytm:t2", "Penjaga Hati", "Nadhif Basalamah"),
+            track("ytm:t3", "Bad Karaoke", "Unknown Artist"),
+            track("ytm:t4", "Lagu Karaoke Version", "Artist X")
+        )
+        val charts = (1..25).map { i -> track("ytm:c$i", "Chart $i", "Chart Artist $i") }
+        val first = HomeTasteRotation.buildPlayNowTracks(taste, emptyList(), charts, sessionSeed = 11L, limit = 10)
+        val refreshed = HomeTasteRotation.buildPlayNowTracks(taste, emptyList(), charts, sessionSeed = 999L, limit = 10)
+        assertEquals(10, first.size)
+        assertTrue(first.none { it.artist.equals("Unknown Artist", ignoreCase = true) })
+        assertTrue(first.none { it.title.contains("karaoke", ignoreCase = true) })
+        val seranaMatches = first.count { HomeTasteRotation.canonicalTrackKey(it.title, it.artist) == "serana|for revenge" }
+        assertEquals(1, seranaMatches)
+        assertTrue(first.map { it.id } != refreshed.map { it.id })
+    }
 }

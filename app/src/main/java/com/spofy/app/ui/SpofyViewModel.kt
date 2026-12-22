@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -190,6 +191,13 @@ internal object QueueReorderHelper {
 }
 
 internal object HomeTasteRotation {
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+    private val SAFE_VERSION_TAG_REGEX = Regex(
+        """\s*[\(\[]?\b(official\s+(music\s+)?video|official\s+audio|lyric(s)?(\s+video)?|visualizer|mv|audio|video)\b[\)\]]?\s*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
     private fun isKnownArtistName(raw: String): Boolean {
         val clean = raw.trim()
         return clean.isNotBlank() &&
@@ -200,6 +208,18 @@ internal object HomeTasteRotation {
 
     private fun hasKnownArtist(track: TrackEntity): Boolean = isKnownArtistName(track.artist)
 
+    fun canonicalTrackKey(title: String, artist: String): String {
+        val strippedTitle = title.replace(SAFE_VERSION_TAG_REGEX, " ").trim().ifBlank { title.trim() }
+        val normTitle = strippedTitle.lowercase().replace(NON_ALNUM_REGEX, " ").replace(MULTI_SPACE_REGEX, " ").trim()
+        if (normTitle.isBlank()) return ""
+        val normArtist = if (isKnownArtistName(artist)) {
+            artist.lowercase().replace(NON_ALNUM_REGEX, " ").replace(MULTI_SPACE_REGEX, " ").trim()
+        } else {
+            ""
+        }
+        return "$normTitle|$normArtist"
+    }
+
     fun buildFrequentRecents(
         personalTop: List<PersonalTopRow>,
         recentHistory: List<RecentHistoryRow>,
@@ -208,20 +228,27 @@ internal object HomeTasteRotation {
         limit: Int = 3
     ): List<TrackEntity> {
         val out = LinkedHashMap<String, TrackEntity>()
+        val seenSigs = HashSet<String>()
+        fun tryAdd(track: TrackEntity) {
+            if (out.size >= limit || !hasKnownArtist(track) || out.containsKey(track.id)) return
+            val sig = canonicalTrackKey(track.title, track.artist)
+            if (sig.isNotBlank() && !seenSigs.add(sig)) return
+            out[track.id] = track
+        }
         val recentById = recentHistory.associateBy({ it.track.id }, { it.track })
         for (row in personalTop) {
             if (out.size >= limit) break
             val resolved = tracksById[row.trackId]?.takeIf(::hasKnownArtist)
                 ?: recentById[row.trackId]?.takeIf(::hasKnownArtist)
-            if (resolved != null) out.putIfAbsent(resolved.id, resolved)
+            if (resolved != null) tryAdd(resolved)
         }
         for (row in recentHistory.sortedByDescending { it.playedAtMs }) {
             if (out.size >= limit) break
-            if (hasKnownArtist(row.track)) out.putIfAbsent(row.track.id, row.track)
+            tryAdd(row.track)
         }
         for (tr in fallbackTracks) {
             if (out.size >= limit) break
-            if (hasKnownArtist(tr)) out.putIfAbsent(tr.id, tr)
+            tryAdd(tr)
         }
         return out.values.toList()
     }
@@ -313,12 +340,64 @@ internal object HomeTasteRotation {
         }
         return interleaved
     }
+
+    fun buildPlayNowTracks(
+        tasteTracks: List<TrackEntity>,
+        recentOrFavTracks: List<TrackEntity>,
+        chartTracks: List<TrackEntity>,
+        sessionSeed: Long,
+        limit: Int = 20
+    ): List<TrackEntity> {
+        val rng = kotlin.random.Random(sessionSeed)
+        fun isPlayableQuality(tr: TrackEntity): Boolean {
+            return tr.title.isNotBlank() &&
+                hasKnownArtist(tr) &&
+                !tr.title.contains("karaoke", ignoreCase = true) &&
+                !tr.artist.contains("karaoke", ignoreCase = true) &&
+                !tr.title.contains("originally performed", ignoreCase = true)
+        }
+        val seenIds = HashSet<String>()
+        val seenSigs = HashSet<String>()
+        val out = mutableListOf<TrackEntity>()
+        fun addUnique(tr: TrackEntity): Boolean {
+            if (out.size >= limit || !isPlayableQuality(tr) || !seenIds.add(tr.id)) return false
+            val sig = canonicalTrackKey(tr.title, tr.artist)
+            if (sig.isNotBlank() && !seenSigs.add(sig)) return false
+            out.add(tr)
+            return true
+        }
+        val tasteShuffled = tasteTracks.shuffled(rng)
+        val personalShuffled = recentOrFavTracks.shuffled(rng)
+        val chartShuffled = chartTracks.shuffled(rng)
+        // Prioritize taste-matched discovery tracks (~70%), weave personal favorites/history (~15%), backfill from charts.
+        val tasteTarget = (limit * 7) / 10
+        var ti = 0
+        var pi = 0
+        while (out.size < tasteTarget && ti < tasteShuffled.size) {
+            addUnique(tasteShuffled[ti++])
+            if (out.size < tasteTarget && pi < personalShuffled.size && ti % 4 == 0) {
+                addUnique(personalShuffled[pi++])
+            }
+        }
+        while (out.size < limit && pi < personalShuffled.size) {
+            addUnique(personalShuffled[pi++])
+        }
+        while (out.size < limit && ti < tasteShuffled.size) {
+            addUnique(tasteShuffled[ti++])
+        }
+        for (tr in chartShuffled) {
+            if (out.size >= limit) break
+            addUnique(tr)
+        }
+        return out
+    }
 }
 
 @Immutable
 data class HomeUiState(
     val isLoading: Boolean = false,
     val tracks: List<TrackEntity> = emptyList(),
+    val playNowTracks: List<TrackEntity> = emptyList(),
     val personalTop: List<PersonalTopRow> = emptyList(),
     val filterMode: HomeFilterMode = HomeFilterMode.SONGS_ONLY,
     val isOfflineFallback: Boolean = false,
@@ -541,6 +620,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         UserPreferences()
     )
 
+    val darkTheme: StateFlow<Boolean> = userPrefs
+        .map { it.darkTheme }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, userPrefs.value.darkTheme)
+
     val outputRoute: StateFlow<OutputRouteInfo> = routeMonitor.currentRoute
 
     val localTracks: StateFlow<List<TrackEntity>> = dao.observeTracksBySource(SourceType.LOCAL_SAF)
@@ -563,6 +647,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     val allPlaylistTracksMap: StateFlow<Map<String, List<PlaylistTrackRow>>> = dao.observeAllPlaylistTracks()
         .map { rows -> rows.groupBy { it.playlistId } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
 
     private val _optimisticPlaylistTransitions = MutableStateFlow<Map<String, PlaylistTransitionEntity>>(emptyMap())
@@ -1081,7 +1167,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeSearchPipeline() {
         viewModelScope.launch {
             _searchQuery
-                .debounce(150L)
+                .debounce(280L)
                 .distinctUntilChanged()
                 .collectLatest { query ->
                     val trimmed = query.trim()
@@ -1205,13 +1291,26 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
             val localSeed = withContext(Dispatchers.IO) {
                 runCatching {
-                    dao.observeTracksBySource(SourceType.YT_MUSIC).first().take(40)
+                    dao.getRecentTracksBySource(SourceType.YT_MUSIC, 40)
                 }.getOrDefault(emptyList())
             }
             if (!isActive) return@launch
 
             if (localSeed.isNotEmpty() && !forceRefresh) {
-                _homeState.value = _homeState.value.copy(tracks = localSeed)
+                val seededPlayNow = if (_homeState.value.playNowTracks.isEmpty()) {
+                    HomeTasteRotation.buildPlayNowTracks(
+                        tasteTracks = emptyList(),
+                        recentOrFavTracks = localSeed,
+                        chartTracks = localSeed,
+                        sessionSeed = homeSessionSeed
+                    )
+                } else {
+                    _homeState.value.playNowTracks
+                }
+                _homeState.value = _homeState.value.copy(
+                    tracks = localSeed,
+                    playNowTracks = seededPlayNow
+                )
             }
 
             val fetchedResult = try {
@@ -1276,19 +1375,23 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         homeRecsJob?.cancel()
         homeRecsJob = viewModelScope.launch {
             if (ytClient.isTemporarilyRateLimited()) return@launch
-            // Wait gently so initial chart layout & artwork settle without frame drops
-            delay(380L)
+            // Brief settle delay so initial chart layout & artwork draw cleanly
+            delay(80L)
             val (topArtistPairs, recentTracks, favTracks) = withContext(Dispatchers.IO) {
                 val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 3600L * 1000L
-                val topArtistsRows = runCatching { dao.observeTopArtists(thirtyDaysAgo, 16).first() }.getOrDefault(emptyList())
-                val recRows = runCatching { dao.observeRecentHistory(40).first() }.getOrDefault(emptyList())
                 val favIds = _favoriteOrderIds.value.take(20)
-                val favs = if (favIds.isNotEmpty()) runCatching { dao.getTracksByIdsChunked(favIds) }.getOrDefault(emptyList()) else emptyList()
-                Triple(
-                    topArtistsRows.map { it.artist to it.sampleArtworkUri },
-                    recRows.map { it.track },
-                    favs
-                )
+                coroutineScope {
+                    val topDef = async { runCatching { dao.observeTopArtists(thirtyDaysAgo, 16).first() }.getOrDefault(emptyList()) }
+                    val recDef = async { runCatching { dao.observeRecentHistory(40).first() }.getOrDefault(emptyList()) }
+                    val favDef = async {
+                        if (favIds.isNotEmpty()) runCatching { dao.getTracksByIdsChunked(favIds) }.getOrDefault(emptyList()) else emptyList()
+                    }
+                    Triple(
+                        topDef.await().map { it.artist to it.sampleArtworkUri },
+                        recDef.await().map { it.track },
+                        favDef.await()
+                    )
+                }
             }
             val seedArtists = HomeTasteRotation.pickSeedArtists(
                 topArtistNames = topArtistPairs,
@@ -1362,8 +1465,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 return section to tracksRaw
             }
 
-            // Phase 1: Recommended for today + first "Lainnya seperti" section
-            val (recTracksRaw, recAlbumsRaw) = coroutineScope {
+            // Phase 1: Recommended for today + first "Lainnya seperti" section fetched in parallel
+            val (recTracksRaw, recAlbumsRaw, firstPair) = coroutineScope {
                 val relatedDef = async {
                     if (seedTrackForRelated != null) {
                         try {
@@ -1384,10 +1487,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         emptyList()
                     }
                 }
-                relatedDef.await() to albumsDef.await()
+                val firstSecDef = async { fetchMoreLikeSection(primaryMoreArtist, 29L) }
+                Triple(relatedDef.await(), albumsDef.await(), firstSecDef.await())
             }
             if (!isActive) return@launch
-            val (firstSection, firstMoreTracks) = fetchMoreLikeSection(primaryMoreArtist, 29L)
+            val (firstSection, firstMoreTracks) = firstPair
             val recItems = HomeTasteRotation.buildRecommendedItems(
                 albums = recAlbumsRaw,
                 tracks = recTracksRaw.ifEmpty { chartTracks.shuffled(kotlin.random.Random(effectiveSeed)) },
@@ -1399,10 +1503,19 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             if (phase1Tracks.isNotEmpty()) {
                 withContext(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(phase1Tracks) } }
             }
+            val personalPool = (recentTracks + favTracks).distinctBy { it.id }
+            val playNowPhase1 = HomeTasteRotation.buildPlayNowTracks(
+                tasteTracks = phase1Tracks,
+                recentOrFavTracks = personalPool,
+                chartTracks = chartTracks,
+                sessionSeed = effectiveSeed + 97L,
+                limit = 20
+            )
             val sections = mutableListOf<MoreLikeArtistSection>()
             if (firstSection != null) sections.add(firstSection)
             _homeState.value = _homeState.value.copy(
                 recommendedForToday = recItems,
+                playNowTracks = playNowPhase1,
                 moreLikeArtistName = firstSection?.artistName.orEmpty(),
                 moreLikeArtistArtwork = firstSection?.artistArtwork,
                 moreLikeItems = firstSection?.items.orEmpty(),
@@ -1410,34 +1523,46 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 recommendationsLoading = moreLikeCandidates.size > 1
             )
 
-            // Phase 2: Batch up to 2 additional "Lainnya seperti <Artis>" sections into ONE state emit to avoid mid-scroll jank
-            val extraSections = mutableListOf<MoreLikeArtistSection>()
-            val extraTracksToCache = mutableListOf<TrackEntity>()
-            moreLikeCandidates.drop(1).forEachIndexed { idx, extraArtist ->
-                if (ytClient.isTemporarilyRateLimited()) {
-                    return@forEachIndexed
-                }
-                delay(450L)
-                val (extraSection, extraTracks) = fetchMoreLikeSection(extraArtist, 53L + idx * 17L)
-                if (extraTracks.isNotEmpty()) {
-                    extraTracksToCache.addAll(extraTracks)
-                }
-                if (extraSection != null) {
-                    extraSections.add(extraSection)
+            // Phase 2: Fetch up to 2 additional "Lainnya seperti <Artis>" sections in parallel into ONE state emit
+            val extraResults = if (ytClient.isTemporarilyRateLimited()) {
+                emptyList()
+            } else {
+                coroutineScope {
+                    moreLikeCandidates.drop(1).mapIndexed { idx, extraArtist ->
+                        async { fetchMoreLikeSection(extraArtist, 53L + idx * 17L) }
+                    }.map { it.await() }
                 }
             }
+            val extraSections = extraResults.mapNotNull { it.first }
+            val extraTracksToCache = extraResults.flatMap { it.second }
             if (extraTracksToCache.isNotEmpty()) {
                 withContext(Dispatchers.IO) { runCatching { dao.upsertTracksPreservingMeta(extraTracksToCache.distinctBy { it.id }) } }
             }
             if (!isActive) return@launch
+            val combinedTasteTracks = (phase1Tracks + extraTracksToCache).distinctBy { it.id }
+            val playNowFinal = if (extraTracksToCache.isNotEmpty()) {
+                HomeTasteRotation.buildPlayNowTracks(
+                    tasteTracks = combinedTasteTracks,
+                    recentOrFavTracks = personalPool,
+                    chartTracks = chartTracks,
+                    sessionSeed = effectiveSeed + 97L,
+                    limit = 20
+                )
+            } else {
+                playNowPhase1
+            }
             if (extraSections.isNotEmpty()) {
                 sections.addAll(extraSections)
                 _homeState.value = _homeState.value.copy(
+                    playNowTracks = playNowFinal,
                     moreLikeSections = sections.toList(),
                     recommendationsLoading = false
                 )
             } else {
-                _homeState.value = _homeState.value.copy(recommendationsLoading = false)
+                _homeState.value = _homeState.value.copy(
+                    playNowTracks = playNowFinal,
+                    recommendationsLoading = false
+                )
             }
         }
     }
@@ -3502,19 +3627,26 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         )
         categoryHubJob = viewModelScope.launch {
             val region = userPrefs.value.chartRegion
-            val tracksRes = try {
-                ytClient.search(query, SearchFilterMode.SONGS, region)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            val albumsRes = try {
-                ytClient.search(query, SearchFilterMode.ALBUMS, region)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+            val (tracksRes, albumsRes) = coroutineScope {
+                val tracksDef = async {
+                    try {
+                        ytClient.search(query, SearchFilterMode.SONGS, region)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                val albumsDef = async {
+                    try {
+                        ytClient.search(query, SearchFilterMode.ALBUMS, region)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                tracksDef.await() to albumsDef.await()
             }
             val tracks = tracksRes?.tracks.orEmpty()
             val albums = albumsRes?.albums.orEmpty().distinctBy { it.id }
@@ -4544,10 +4676,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun normalizeRecentTrackSig(entry: RecentSearchEntry): String? {
         if (entry.isArtist) return null
-        val t = entry.title.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
         val artistPart = entry.subtitle.removePrefix("Lagu · ").removePrefix("Lagu").trim()
-        val a = if (isUnknownArtistLabel(artistPart)) "" else artistPart.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
-        return if (t.isNotBlank()) "tr:$t|$a" else null
+        val key = HomeTasteRotation.canonicalTrackKey(entry.title, artistPart)
+        return if (key.isNotBlank()) "tr:$key" else null
     }
 
     private fun recordRecentTrack(track: TrackEntity) {

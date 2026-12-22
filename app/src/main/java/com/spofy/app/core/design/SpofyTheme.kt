@@ -12,7 +12,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -130,6 +130,7 @@ object SpofyBrandAccents {
 val LocalSpofyColors = staticCompositionLocalOf { LightSpofyPalette }
 val LocalReduceMotion = staticCompositionLocalOf { false }
 val LocalIsPlaybackPlaying = compositionLocalOf { false }
+val LocalIsOverlayCoveringMainContent = compositionLocalOf { false }
 
 // Plus Jakarta Sans (SIL OFL geometric neo-grotesque) mirrors Spotify Mix / Circular Std
 val SpofySansFamily = FontFamily(
@@ -285,8 +286,8 @@ fun SpofyTheme(
     }
 
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
+        LaunchedEffect(view, darkTheme) {
+            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !darkTheme
                 isAppearanceLightNavigationBars = !darkTheme

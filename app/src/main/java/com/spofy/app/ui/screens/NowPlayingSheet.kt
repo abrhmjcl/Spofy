@@ -5,7 +5,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -40,6 +42,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -122,6 +125,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import android.content.res.Configuration
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
@@ -193,6 +201,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -240,7 +249,9 @@ fun NowPlayingPane(
     onCreatePlaylistAndAdd: (String, TrackEntity) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
     positionMsFlow: StateFlow<Long>? = null,
-    autoQueueLoading: Boolean = false
+    autoQueueLoading: Boolean = false,
+    isVisible: Boolean = true,
+    onExitComplete: () -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
     val upcomingCount = remember(queue, track?.id) {
@@ -254,7 +265,8 @@ fun NowPlayingPane(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.DisposableEffect(view) {
+    androidx.compose.runtime.DisposableEffect(view, isVisible) {
+        if (!isVisible) return@DisposableEffect onDispose {}
         val window = (view.context as? android.app.Activity)?.window
         val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
         val prevLight = controller?.isAppearanceLightStatusBars
@@ -266,10 +278,10 @@ fun NowPlayingPane(
         }
     }
 
-    BackHandler(enabled = showDismissHandle && innerTab != 0) {
+    BackHandler(enabled = showDismissHandle && isVisible && innerTab != 0) {
         innerTab = 0
     }
-    BackHandler(enabled = showDismissHandle && innerTab == 0) {
+    BackHandler(enabled = showDismissHandle && isVisible && innerTab == 0) {
         onDismiss()
     }
 
@@ -302,19 +314,20 @@ fun NowPlayingPane(
                 val result = loader.execute(req)
                 val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                     ?: return@runCatching null
-                var rSum = 0L; var gSum = 0L; var bSum = 0L; var count = 0L
-                for (y in 0 until bmp.height) {
-                    for (x in 0 until bmp.width) {
-                        val px = bmp.getPixel(x, y)
-                        rSum += AndroidColor.red(px)
-                        gSum += AndroidColor.green(px)
-                        bSum += AndroidColor.blue(px)
-                        count++
-                    }
+                val w = bmp.width
+                val h = bmp.height
+                val total = w * h
+                if (total == 0) return@runCatching null
+                val pixels = IntArray(total)
+                bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                var rSum = 0L; var gSum = 0L; var bSum = 0L
+                for (px in pixels) {
+                    rSum += AndroidColor.red(px)
+                    gSum += AndroidColor.green(px)
+                    bSum += AndroidColor.blue(px)
                 }
-                if (count == 0L) return@runCatching null
                 val hsv = FloatArray(3)
-                AndroidColor.RGBToHSV((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt(), hsv)
+                AndroidColor.RGBToHSV((rSum / total).toInt(), (gSum / total).toInt(), (bSum / total).toInt(), hsv)
                 val sat = hsv[1].coerceIn(0.28f, 0.65f)
                 val topColor = Color(AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, hsv[2].coerceIn(0.26f, 0.42f))))
                 val midColor = Color(AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 18f) % 360f, sat * 0.72f, 0.16f)))
@@ -340,42 +353,262 @@ fun NowPlayingPane(
         )
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A0B0E))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
+    // Single-owner sheet offset: synchronous 1:1 finger tracking during drag + single smooth open/close transition.
+    val dismissScope = rememberCoroutineScope()
+    val dismissDensity = LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val fallbackHeightPx = remember(dismissDensity, screenHeightDp) {
+        with(dismissDensity) { (screenHeightDp.dp + 120.dp).toPx() }
+    }
+    val dismissThresholdPx = remember(dismissDensity) { with(dismissDensity) { 120.dp.toPx() } }
+    val sheetPullCornerShape = remember { RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) }
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var sheetOffsetPx by remember {
+        mutableFloatStateOf(if (showDismissHandle) fallbackHeightPx else 0f)
+    }
+    var pendingExitVelocityY by remember { mutableFloatStateOf(0f) }
+    var dismissDispatched by remember { mutableStateOf(false) }
+    var sheetAnimJob by remember { mutableStateOf<Job?>(null) }
+    val latestIsVisible by rememberUpdatedState(isVisible)
+    val latestInnerTab by rememberUpdatedState(innerTab)
+    val latestMenuExpanded by rememberUpdatedState(menuExpanded)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnExitComplete by rememberUpdatedState(onExitComplete)
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+
+    val cancelSheetAnim: () -> Unit = remember {
+        {
+            sheetAnimJob?.cancel()
+            sheetAnimJob = null
+        }
+    }
+
+    LaunchedEffect(isVisible, showDismissHandle) {
+        if (!showDismissHandle) {
+            cancelSheetAnim()
+            sheetOffsetPx = 0f
+            return@LaunchedEffect
+        }
+        cancelSheetAnim()
+        if (isVisible) {
+            dismissDispatched = false
+            pendingExitVelocityY = 0f
+            val start = sheetOffsetPx.coerceIn(0f, sheetHeightPx.coerceAtLeast(fallbackHeightPx))
+            if (latestReduceMotion || start <= 0.5f) {
+                sheetOffsetPx = 0f
+            } else {
+                animate(
+                    initialValue = start,
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.90f,
+                        stiffness = 560f,
+                        visibilityThreshold = 0.5f
+                    )
+                ) { value, _ ->
+                    sheetOffsetPx = value.coerceAtLeast(0f)
+                }
+                sheetOffsetPx = 0f
+            }
+        } else {
+            val targetY = sheetHeightPx.coerceAtLeast(fallbackHeightPx)
+            val start = sheetOffsetPx.coerceIn(0f, targetY)
+            val exitVelocity = pendingExitVelocityY
+            pendingExitVelocityY = 0f
+            if (latestReduceMotion || start >= targetY - 1f) {
+                sheetOffsetPx = targetY
+            } else {
+                val remainingFrac = ((targetY - start) / targetY.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                val baseMs = (remainingFrac * 220f).roundToInt().coerceIn(110, 220)
+                val durationMs = if (exitVelocity > 1600f) (baseMs * 0.72f).roundToInt().coerceIn(90, 170) else baseMs
+                animate(
+                    initialValue = start,
+                    targetValue = targetY,
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+                ) { value, _ ->
+                    sheetOffsetPx = value.coerceIn(0f, targetY)
+                }
+                sheetOffsetPx = targetY
+            }
+            latestOnExitComplete()
+        }
+    }
+
+    val settleOrDismiss: (Float) -> Unit = remember(showDismissHandle, dismissThresholdPx) {
+        { velocityY: Float ->
+            if (showDismissHandle && latestIsVisible && !dismissDispatched) {
+                cancelSheetAnim()
+                val shouldClose = velocityY > 850f || (sheetOffsetPx > dismissThresholdPx && velocityY > -550f)
+                if (shouldClose) {
+                    dismissDispatched = true
+                    pendingExitVelocityY = velocityY
+                    latestOnDismiss()
+                } else if (sheetOffsetPx > 0f) {
+                    val start = sheetOffsetPx
+                    if (latestReduceMotion) {
+                        sheetOffsetPx = 0f
+                    } else {
+                        sheetAnimJob = dismissScope.launch {
+                            try {
+                                animate(
+                                    initialValue = start,
+                                    targetValue = 0f,
+                                    initialVelocity = velocityY.coerceIn(-2500f, 1500f),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.88f,
+                                        stiffness = 560f,
+                                        visibilityThreshold = 0.5f
+                                    )
+                                ) { value, _ ->
+                                    sheetOffsetPx = value.coerceAtLeast(0f)
+                                }
+                                sheetOffsetPx = 0f
+                            } finally {
+                                sheetAnimJob = null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val playerDismissNestedScroll = remember(showDismissHandle, fallbackHeightPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!showDismissHandle || !latestIsVisible || latestInnerTab != 0 || latestMenuExpanded) {
+                    return Offset.Zero
+                }
+                if (sheetOffsetPx > 0f && available.y < 0f) {
+                    cancelSheetAnim()
+                    val cur = sheetOffsetPx
+                    val next = (cur + available.y).coerceAtLeast(0f)
+                    sheetOffsetPx = next
+                    return Offset(0f, next - cur)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!showDismissHandle || !latestIsVisible || latestInnerTab != 0 || latestMenuExpanded) {
+                    return Offset.Zero
+                }
+                if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    cancelSheetAnim()
+                    val maxY = sheetHeightPx.coerceAtLeast(fallbackHeightPx)
+                    val next = (sheetOffsetPx + available.y).coerceIn(0f, maxY)
+                    sheetOffsetPx = next
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!showDismissHandle || !latestIsVisible || latestInnerTab != 0 || latestMenuExpanded) {
+                    return Velocity.Zero
+                }
+                if (sheetOffsetPx > 0f) {
+                    settleOrDismiss(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (showDismissHandle) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val h = sheetHeightPx.coerceAtLeast(fallbackHeightPx)
+                        val openFraction = (1f - (sheetOffsetPx / h)).coerceIn(0f, 1f)
+                        alpha = openFraction * 0.58f
+                    }
+                    .background(Color.Black)
             )
-    ) {
-        // Backdrop source layer: adds subtle album-art texture behind expanded lyrics for real hazy glass blur
+        }
+
+        val isSheetPulled by remember(showDismissHandle) {
+            derivedStateOf { showDismissHandle && sheetOffsetPx > 1f }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = lyricsHazeState)
+                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    translationY = if (showDismissHandle) sheetOffsetPx.coerceAtLeast(0f) else 0f
+                }
+                .nestedScroll(playerDismissNestedScroll)
+                .pointerInput(showDismissHandle) {
+                    if (!showDismissHandle) return@pointerInput
+                    awaitPointerEventScope {
+                        var wasPressed = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val anyPressed = event.changes.any { it.pressed }
+                            if (wasPressed && !anyPressed && latestIsVisible && !dismissDispatched && sheetOffsetPx > 0f && sheetAnimJob?.isActive != true) {
+                                settleOrDismiss(0f)
+                            }
+                            wasPressed = anyPressed
+                        }
+                    }
+                }
+                .then(
+                    if (isVisible) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isSheetPulled) Modifier.clip(sheetPullCornerShape) else Modifier)
+                .background(Color(0xFF0A0B0E))
+        ) {
+        // Backdrop source layer: attach hazeSource only while expanded lyrics are active so
+        // sheet drag/dismiss stays a single pure GPU translationY pass with zero layer-clip glitches.
+        var keepLyricsArtMounted by remember { mutableStateOf(innerTab == 1) }
+        LaunchedEffect(innerTab) {
+            if (innerTab == 1) {
+                keepLyricsArtMounted = true
+            } else {
+                delay(if (reduceMotion) 10L else 220L)
+                keepLyricsArtMounted = false
+            }
+        }
+        val lyricsBackdropActive = innerTab == 1 || keepLyricsArtMounted
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (lyricsBackdropActive) Modifier.hazeSource(state = lyricsHazeState) else Modifier)
         ) {
             AmbientBackdropLayer(
                 topColorState = ambientTopState,
                 midColorState = ambientMidState,
                 modifier = Modifier.fillMaxSize()
             )
-            var keepLyricsArtMounted by remember { mutableStateOf(innerTab == 1) }
-            LaunchedEffect(innerTab) {
-                if (innerTab == 1) {
-                    keepLyricsArtMounted = true
-                } else {
-                    delay(if (reduceMotion) 10L else 220L)
-                    keepLyricsArtMounted = false
-                }
-            }
-            if ((innerTab == 1 || keepLyricsArtMounted) && !artUrl.isNullOrBlank()) {
+            if (lyricsBackdropActive && !artUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(artUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = remember(artUrl) {
+                        ImageRequest.Builder(context)
+                            .data(artUrl)
+                            .size(192, 192)
+                            .precision(Precision.INEXACT)
+                            .crossfade(false)
+                            .build()
+                    },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -411,10 +644,33 @@ fun NowPlayingPane(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            // 1:1 Spotify Now Playing Top Bar (stays steady so artwork never jumps when opening Antrean)
+            // 1:1 Spotify Now Playing Top Bar (drag downward from header always dismisses player)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(showDismissHandle, isVisible, innerTab, menuExpanded, fallbackHeightPx) {
+                        if (!showDismissHandle || !isVisible || innerTab != 0 || menuExpanded) return@pointerInput
+                        val velocityTracker = VelocityTracker()
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                cancelSheetAnim()
+                                velocityTracker.resetTracking()
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val maxY = sheetHeightPx.coerceAtLeast(fallbackHeightPx)
+                                sheetOffsetPx = (sheetOffsetPx + dragAmount).coerceIn(0f, maxY)
+                            },
+                            onDragEnd = {
+                                val vy = velocityTracker.calculateVelocity().y
+                                settleOrDismiss(vy)
+                            },
+                            onDragCancel = {
+                                settleOrDismiss(0f)
+                            }
+                        )
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -771,6 +1027,8 @@ fun NowPlayingPane(
                 )
             }
         }
+        }
+        }
     }
 }
 
@@ -857,6 +1115,176 @@ private fun SpotifyLiquidPlayerContent(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "ArtBreathingScale"
     )
+
+    val cfg = LocalConfiguration.current
+    val isCompactLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE && cfg.screenHeightDp < 600
+
+    if (isCompactLandscape) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight(0.88f)
+                    .aspectRatio(1f)
+                    .graphicsLayer {
+                        scaleX = artScale
+                        scaleY = artScale
+                    }
+                    .shadow(10.dp, RoundedCornerShape(12.dp), clip = false)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1B20)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color(0xFF8C8C98),
+                    modifier = Modifier.size(56.dp)
+                )
+                if (!track.artworkUri.isNullOrBlank()) {
+                    SpofyArtworkImage(
+                        uri = track.artworkUri,
+                        contentDescription = "Artwork ${track.title}",
+                        sizeDp = 320.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+                            color = Color(0xFFB8B8C2),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .tactileClickable(reduceMotion = reduceMotion) { onOpenArtist(track.artist) }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenPlaylistPicker,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
+                            tint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                PlayerProgressSection(
+                    trackId = track.id,
+                    playbackState = playbackState,
+                    positionMsFlow = positionMsFlow,
+                    lyricsState = lyricsState,
+                    bluetoothOffsetMs = bluetoothOffsetMs,
+                    isPlaying = isPlaying,
+                    totalMs = totalMs,
+                    isDragging = isDragging,
+                    dragFraction = dragFraction,
+                    onDraggingChange = { isDragging = it },
+                    onDragFractionChange = { dragFraction = it },
+                    onSeek = onSeek
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                PlayerTransportControls(
+                    playbackState = playbackState,
+                    reduceMotion = reduceMotion,
+                    onToggleShuffle = onToggleShuffle,
+                    onSkipPrev = onSkipPrev,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onCycleRepeat = onCycleRepeat
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenDiagnostics)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SpeakerGroup,
+                            contentDescription = "Perangkat Audio & EQ",
+                            tint = Color(0xFF1ED760),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Audio & Equalizer",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFE0E0E6)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onOpenLyrics, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lyrics,
+                                contentDescription = "Lirik",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenQueue, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = "Antrean ($queueSize)",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -1830,8 +2258,11 @@ private fun QueueTabContent(
     val latestOnMoveById by rememberUpdatedState(onMoveById)
     val listState = rememberLazyListState()
     val sheetScope = rememberCoroutineScope()
-    val expandFraction = remember { Animatable(0f) } // 0f = half-screen, 1f = full-screen
-    var handleDragOffsetPx by remember { mutableFloatStateOf(0f) }
+    // Single synchronous offset relative to half-screen (0f = half, -travelPx = full, +collapsedPx = dismissed).
+    var sheetOffsetFromHalfPx by remember { mutableFloatStateOf(0f) }
+    var isQueueMostlyExpanded by remember { mutableStateOf(false) }
+    var queueAnimJob by remember { mutableStateOf<Job?>(null) }
+    var queueDismissDispatched by remember { mutableStateOf(false) }
     var lastSwapWallMs by remember { mutableLongStateOf(0L) }
     val maxAutoScrollEdgePx = remember(density) { with(density) { 22.dp.toPx() } }
     val collapsedAutoMinPxPerSec = remember(density) { with(density) { 22.dp.toPx() } }
@@ -1859,7 +2290,7 @@ private fun QueueTabContent(
             val desiredTop = (dragInitialTopPx + dragDeltaY).coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
             val topDist = (desiredTop - layout.viewportStartOffset).coerceAtLeast(0f)
             val bottomDist = (layout.viewportEndOffset - (desiredTop + itemH)).coerceAtLeast(0f)
-            val isExpanded = expandFraction.value >= 0.5f
+            val isExpanded = isQueueMostlyExpanded
             val minSpeed = if (isExpanded) expandedAutoMinPxPerSec else collapsedAutoMinPxPerSec
             val maxSpeed = if (isExpanded) expandedAutoMaxPxPerSec else collapsedAutoMaxPxPerSec
             val speedPxPerSec = when {
@@ -1890,57 +2321,126 @@ private fun QueueTabContent(
     }
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
     ) {
         val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val collapsedPx = maxHeightPx * 0.56f
+        val collapsedPx = maxHeightPx * 0.59f
         val expandedPx = (maxHeightPx - with(density) { 6.dp.toPx() }).coerceAtLeast(collapsedPx)
         val travelPx = (expandedPx - collapsedPx).coerceAtLeast(1f)
-        val currentSheetPx = (collapsedPx + expandFraction.value * travelPx - handleDragOffsetPx)
-            .coerceIn(0f, expandedPx)
 
-        val queueNestedScroll = remember(travelPx, reduceMotion) {
+        fun setQueueOffset(rawOffset: Float) {
+            val clamped = rawOffset.coerceIn(-travelPx, collapsedPx)
+            sheetOffsetFromHalfPx = clamped
+            isQueueMostlyExpanded = clamped <= -travelPx * 0.5f
+        }
+
+        fun cancelQueueAnim() {
+            queueAnimJob?.cancel()
+            queueAnimJob = null
+        }
+
+        fun animateQueueTo(targetOffset: Float, dismissAfter: Boolean = false, durationMs: Int = 200) {
+            cancelQueueAnim()
+            if (dismissAfter) {
+                if (queueDismissDispatched) return
+                queueDismissDispatched = true
+            }
+            val safeTarget = targetOffset.coerceIn(-travelPx, collapsedPx)
+            val start = sheetOffsetFromHalfPx
+            if (reduceMotion || kotlin.math.abs(safeTarget - start) < 1f) {
+                setQueueOffset(safeTarget)
+                if (dismissAfter) onDismissQueue()
+                return
+            }
+            queueAnimJob = sheetScope.launch {
+                val spec = if (dismissAfter) {
+                    tween<Float>(durationMillis = durationMs)
+                } else {
+                    spring<Float>(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
+                }
+                animate(
+                    initialValue = start,
+                    targetValue = safeTarget,
+                    animationSpec = spec
+                ) { value, _ ->
+                    setQueueOffset(value)
+                }
+                setQueueOffset(safeTarget)
+                if (dismissAfter) {
+                    onDismissQueue()
+                }
+            }
+        }
+
+        fun settleQueueSheet(velocityY: Float) {
+            if (queueDismissDispatched) return
+            val cur = sheetOffsetFromHalfPx
+            val dismissThreshold = collapsedPx * 0.24f
+            when {
+                cur > dismissThreshold || (cur >= 0f && velocityY > 750f) -> {
+                    animateQueueTo(targetOffset = collapsedPx, dismissAfter = true, durationMs = 170)
+                }
+                cur < 0f -> {
+                    val target = when {
+                        velocityY < -600f -> -travelPx
+                        velocityY > 600f -> 0f
+                        cur <= -travelPx * 0.35f -> -travelPx
+                        else -> 0f
+                    }
+                    animateQueueTo(targetOffset = target)
+                }
+                cur > 0f -> {
+                    animateQueueTo(targetOffset = 0f)
+                }
+            }
+        }
+
+        val queueNestedScroll = remember(travelPx, collapsedPx, reduceMotion) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (draggedTrackId != null) return Offset.Zero
-                    // Finger dragged UP (scrolling down through queue) -> expand half sheet to full first
-                    if (available.y < 0f && expandFraction.value < 1f) {
-                        val deltaFrac = -available.y / travelPx
-                        val next = (expandFraction.value + deltaFrac).coerceIn(0f, 1f)
-                        val consumedY = -((next - expandFraction.value) * travelPx)
-                        sheetScope.launch { expandFraction.snapTo(next) }
-                        return Offset(0f, consumedY)
+                    if (draggedTrackId != null || queueDismissDispatched) return Offset.Zero
+                    val cur = sheetOffsetFromHalfPx
+                    // Finger dragged UP while below full-screen -> pull dismissed/half sheet smoothly up to full first
+                    if (available.y < 0f && cur > -travelPx) {
+                        cancelQueueAnim()
+                        val next = (cur + available.y).coerceAtLeast(-travelPx)
+                        setQueueOffset(next)
+                        return Offset(0f, next - cur)
                     }
-                    // Finger dragged DOWN while at very top of queue -> collapse full sheet back to half
+                    // Finger dragged DOWN while at very top of queue and expanded -> collapse full sheet back to half
                     val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                    if (available.y > 0f && atTop && expandFraction.value > 0f) {
-                        val deltaFrac = available.y / travelPx
-                        val next = (expandFraction.value - deltaFrac).coerceIn(0f, 1f)
-                        val consumedY = (expandFraction.value - next) * travelPx
-                        sheetScope.launch { expandFraction.snapTo(next) }
-                        return Offset(0f, consumedY)
+                    if (available.y > 0f && atTop && cur < 0f) {
+                        cancelQueueAnim()
+                        val next = (cur + available.y).coerceAtMost(collapsedPx)
+                        setQueueOffset(next)
+                        return Offset(0f, next - cur)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset {
+                    if (draggedTrackId != null || queueDismissDispatched) return Offset.Zero
+                    // Unconsumed downward drag at top of half-sheet smoothly pulls it toward dismiss
+                    if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                        cancelQueueAnim()
+                        val next = (sheetOffsetFromHalfPx + available.y).coerceIn(-travelPx, collapsedPx)
+                        setQueueOffset(next)
+                        return Offset(0f, available.y)
                     }
                     return Offset.Zero
                 }
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
-                    if (draggedTrackId != null) return Velocity.Zero
-                    val cur = expandFraction.value
-                    if (cur > 0.01f && cur < 0.99f) {
-                        val target = when {
-                            available.y < -600f -> 1f
-                            available.y > 600f -> 0f
-                            cur >= 0.35f -> 1f
-                            else -> 0f
-                        }
-                        if (reduceMotion) {
-                            expandFraction.snapTo(target)
-                        } else {
-                            expandFraction.animateTo(
-                                targetValue = target,
-                                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
-                            )
-                        }
+                    if (draggedTrackId != null || queueDismissDispatched) return Velocity.Zero
+                    val cur = sheetOffsetFromHalfPx
+                    if (cur != -travelPx && cur != 0f) {
+                        settleQueueSheet(available.y)
                         return available
                     }
                     return Velocity.Zero
@@ -1948,98 +2448,89 @@ private fun QueueTabContent(
             }
         }
 
-        // Tapping the empty area above the half-sheet dismisses Antrean
+        // Tapping the empty area above the half-sheet dismisses Antrean smoothly
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismissQueue
+                    onClick = { animateQueueTo(collapsedPx, dismissAfter = true, durationMs = 170) }
                 )
         )
 
-        Surface(
-            color = Color(0xFF1A1A1A),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(with(density) { currentSheetPx.toDp() })
+                .height(with(density) { expandedPx.toDp() })
+                .graphicsLayer {
+                    translationY = (travelPx + sheetOffsetFromHalfPx).coerceIn(0f, expandedPx)
+                }
                 .nestedScroll(queueNestedScroll)
+                .pointerInput(travelPx, collapsedPx) {
+                    awaitPointerEventScope {
+                        var wasPressed = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val anyPressed = event.changes.any { it.pressed }
+                            if (wasPressed && !anyPressed && draggedTrackId == null && !queueDismissDispatched && queueAnimJob?.isActive != true) {
+                                val cur = sheetOffsetFromHalfPx
+                                if (cur != -travelPx && cur != 0f) {
+                                    settleQueueSheet(0f)
+                                }
+                            }
+                            wasPressed = anyPressed
+                        }
+                    }
+                }
+        ) {
+        Surface(
+            color = Color(0xFF1A1A1A),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Drag handle header: drag up expands to full, drag down collapses to half or dismisses
+                // Drag handle header: drag up expands to full, drag down collapses to half or dismisses smoothly
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(travelPx, reduceMotion) {
-                            var startFrac = 0f
+                        .pointerInput(travelPx, collapsedPx, reduceMotion) {
+                            var startOffset = 0f
                             var totalDy = 0f
+                            var lastUptimeMs = 0L
+                            var estVelocityY = 0f
                             detectVerticalDragGestures(
                                 onDragStart = {
-                                    startFrac = expandFraction.value
+                                    cancelQueueAnim()
+                                    startOffset = sheetOffsetFromHalfPx
                                     totalDy = 0f
-                                    handleDragOffsetPx = 0f
+                                    lastUptimeMs = android.os.SystemClock.uptimeMillis()
+                                    estVelocityY = 0f
                                 },
                                 onVerticalDrag = { _, dy ->
                                     totalDy += dy
-                                    val targetFrac = startFrac - (totalDy / travelPx)
-                                    if (targetFrac >= 0f) {
-                                        handleDragOffsetPx = 0f
-                                        sheetScope.launch { expandFraction.snapTo(targetFrac.coerceIn(0f, 1f)) }
-                                    } else {
-                                        sheetScope.launch { expandFraction.snapTo(0f) }
-                                        handleDragOffsetPx = (-targetFrac * travelPx).coerceAtLeast(0f)
-                                    }
+                                    val nowMs = android.os.SystemClock.uptimeMillis()
+                                    val dtSec = ((nowMs - lastUptimeMs) / 1000f).coerceIn(0.008f, 0.080f)
+                                    val instVel = dy / dtSec
+                                    estVelocityY = estVelocityY * 0.45f + instVel * 0.55f
+                                    lastUptimeMs = nowMs
+                                    setQueueOffset(startOffset + totalDy)
                                 },
                                 onDragEnd = {
-                                    val dismissThreshold = collapsedPx * 0.24f
-                                    if (handleDragOffsetPx > dismissThreshold) {
-                                        handleDragOffsetPx = 0f
-                                        onDismissQueue()
-                                    } else {
-                                        handleDragOffsetPx = 0f
-                                        val snapTarget = if (expandFraction.value >= 0.4f) 1f else 0f
-                                        sheetScope.launch {
-                                            if (reduceMotion) {
-                                                expandFraction.snapTo(snapTarget)
-                                            } else {
-                                                expandFraction.animateTo(
-                                                    snapTarget,
-                                                    spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
-                                                )
-                                            }
-                                        }
-                                    }
+                                    val stale = (android.os.SystemClock.uptimeMillis() - lastUptimeMs) > 100L
+                                    settleQueueSheet(if (stale) 0f else estVelocityY)
                                 },
                                 onDragCancel = {
-                                    handleDragOffsetPx = 0f
-                                    val snapTarget = if (expandFraction.value >= 0.4f) 1f else 0f
-                                    sheetScope.launch {
-                                        if (reduceMotion) {
-                                            expandFraction.snapTo(snapTarget)
-                                        } else {
-                                            expandFraction.animateTo(
-                                                snapTarget,
-                                                spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
-                                            )
-                                        }
-                                    }
+                                    settleQueueSheet(0f)
                                 }
                             )
                         }
                         .clickable {
-                            if (expandFraction.value < 0.5f) {
-                                sheetScope.launch {
-                                    if (reduceMotion) {
-                                        expandFraction.snapTo(1f)
-                                    } else {
-                                        expandFraction.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium))
-                                    }
-                                }
+                            if (sheetOffsetFromHalfPx > -travelPx * 0.5f) {
+                                animateQueueTo(targetOffset = -travelPx)
                             } else {
-                                onDismissQueue()
+                                animateQueueTo(targetOffset = collapsedPx, dismissAfter = true, durationMs = 170)
                             }
                         }
                         .padding(top = 10.dp, bottom = 12.dp),
@@ -2210,7 +2701,7 @@ private fun QueueTabContent(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 104.dp),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         EmptyStateCard(
@@ -2225,7 +2716,7 @@ private fun QueueTabContent(
                             .weight(1f)
                             .fillMaxWidth()
                             .clipToBounds(),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 104.dp)
                     ) {
                         // Stable non-draggable anchor prevents LazyColumn from re-anchoring scroll offset when swapping row 0
                         item(key = "q_top_anchor", contentType = "anchor") {
@@ -2511,77 +3002,97 @@ private fun QueueTabContent(
                         }
                     }
                 }
+            }
+        }
+        }
 
-                // Bottom 2-button bar matching Spotify ("Shuffle" & "Pengatur Waktu")
-                Row(
+        // Bottom 2-button bar pinned above the navigation bar in both half- and full-screen (matches Spotify)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationY = sheetOffsetFromHalfPx.coerceAtLeast(0f)
+                }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xFF1A1A1A))
+                        )
+                    )
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1A1A1A))
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val shuffleColor by animateColorAsState(
+                    targetValue = if (isShuffle) Color(0xFF1ED760) else Color.White,
+                    animationSpec = tween(160),
+                    label = "QueueShuffleTint"
+                )
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1A1A1A))
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .weight(1f)
+                        .height(66.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF2A2A2A))
+                        .tactileClickable(reduceMotion = reduceMotion, onClick = onToggleShuffle),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    val shuffleColor by animateColorAsState(
-                        targetValue = if (isShuffle) Color(0xFF1ED760) else Color.White,
-                        animationSpec = tween(160),
-                        label = "QueueShuffleTint"
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = shuffleColor,
+                        modifier = Modifier.size(24.dp)
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(66.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF2A2A2A))
-                            .tactileClickable(reduceMotion = reduceMotion, onClick = onToggleShuffle),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = shuffleColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Shuffle",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = shuffleColor
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Shuffle",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = shuffleColor
+                    )
+                }
 
-                    val timerColor by animateColorAsState(
-                        targetValue = if (isTimerActive) Color(0xFF1ED760) else Color.White,
-                        animationSpec = tween(160),
-                        label = "QueueTimerTint"
+                val timerColor by animateColorAsState(
+                    targetValue = if (isTimerActive) Color(0xFF1ED760) else Color.White,
+                    animationSpec = tween(160),
+                    label = "QueueTimerTint"
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(66.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF2A2A2A))
+                        .tactileClickable(reduceMotion = reduceMotion) { showTimerSheet = true },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "Pengatur Waktu",
+                        tint = timerColor,
+                        modifier = Modifier.size(24.dp)
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(66.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF2A2A2A))
-                            .tactileClickable(reduceMotion = reduceMotion) { showTimerSheet = true },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Timer,
-                            contentDescription = "Pengatur Waktu",
-                            tint = timerColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = timerLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = timerColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = timerLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = timerColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -2859,9 +3370,9 @@ private fun ActiveKaraokeLyricText(
     val lineProgress = ((effectivePosState.value - startMs).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
     val words = remember(text) { text.split(" ") }
     val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
-    val partialStep = (((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f) * 24f).toInt()
+    val partialStep = (((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f) * 8f).toInt()
     val annotated = remember(text, litWordCount, partialStep) {
-        val partialWordFrac = partialStep / 24f
+        val partialWordFrac = partialStep / 8f
         buildAnnotatedString {
             words.forEachIndexed { wIdx, word ->
                 val wordAlpha = when {

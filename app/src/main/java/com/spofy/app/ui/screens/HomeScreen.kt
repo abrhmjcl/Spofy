@@ -1,6 +1,7 @@
 package com.spofy.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -81,6 +82,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -173,9 +176,18 @@ fun HomeScreen(
             .take(12)
     }
     val uniqueRecents = remember(recentHistory) {
+        val seenIds = HashSet<String>()
+        val seenSigs = HashSet<String>()
         recentHistory
-            .distinctBy { it.track.id }
+            .asSequence()
+            .sortedByDescending { it.playedAtMs }
+            .filter { row ->
+                if (!seenIds.add(row.track.id)) return@filter false
+                val sig = HomeTasteRotation.canonicalTrackKey(row.track.title, row.track.artist)
+                sig.isBlank() || seenSigs.add(sig)
+            }
             .take(12)
+            .toList()
     }
     val savedTracks = remember(homeState.filterMode, favoriteTracks, localTracks, offlineAssets) {
         if (homeState.filterMode != HomeFilterMode.VIDEOS_REMIX) {
@@ -265,15 +277,18 @@ fun HomeScreen(
                 )
             }
             val addedTrackIds = mutableSetOf<String>()
+            val addedTrackSigs = mutableSetOf<String>()
             for (row in uniqueRecents) {
                 if (size >= 6) break
-                if (addedTrackIds.add(row.track.id)) {
+                val sig = HomeTasteRotation.canonicalTrackKey(row.track.title, row.track.artist)
+                if (addedTrackIds.add(row.track.id) && (sig.isBlank() || addedTrackSigs.add(sig))) {
                     add(QuickPickEntry.Track(row.track))
                 }
             }
             for (tr in uniqueTracks) {
                 if (size >= 6) break
-                if (addedTrackIds.add(tr.id)) {
+                val sig = HomeTasteRotation.canonicalTrackKey(tr.title, tr.artist)
+                if (addedTrackIds.add(tr.id) && (sig.isBlank() || addedTrackSigs.add(sig))) {
                     add(QuickPickEntry.Track(tr))
                 }
             }
@@ -289,7 +304,16 @@ fun HomeScreen(
             limit = 3
         )
     }
-    val remainderTracks = remember(uniqueTracks) { uniqueTracks.drop(5).ifEmpty { uniqueTracks } }
+    val remainderTracks = remember(homeState.playNowTracks, uniqueTracks) {
+        val base = homeState.playNowTracks.ifEmpty { uniqueTracks.drop(5).ifEmpty { uniqueTracks } }
+        val seenIds = HashSet<String>()
+        val seenSigs = HashSet<String>()
+        base.filter { tr ->
+            if (!seenIds.add(tr.id)) return@filter false
+            val sig = HomeTasteRotation.canonicalTrackKey(tr.title, tr.artist)
+            sig.isBlank() || seenSigs.add(sig)
+        }
+    }
 
     val homeScrolled by remember(listState) {
         androidx.compose.runtime.derivedStateOf {
@@ -343,9 +367,16 @@ fun HomeScreen(
                 )
             }
         }
-        AnimatedVisibility(visible = homeScrolled) {
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-        }
+        val dividerAlpha by animateFloatAsState(
+            targetValue = if (homeScrolled) 1f else 0f,
+            animationSpec = if (reduceMotion) tween(1) else tween(140),
+            label = "HomeHeaderDividerAlpha"
+        )
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = colors.divider,
+            modifier = Modifier.graphicsLayer { alpha = dividerAlpha }
+        )
 
         val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
         val showError = homeState.errorMessage != null && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
@@ -381,7 +412,9 @@ fun HomeScreen(
                         Surface(
                             color = colors.surfaceMuted,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -417,7 +450,8 @@ fun HomeScreen(
                                 Text(
                                     text = "Paling Sering Diputar (30 Hari)",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
                                 )
                             }
                             itemsIndexed(
@@ -431,6 +465,8 @@ fun HomeScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { onPlayTopTrack(row) }
                                 ) {
                                     Row(
@@ -439,9 +475,10 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         Text(
-                                            text = "%02d".format(idx + 1),
+                                            text = if (idx < 9) "0${idx + 1}" else "${idx + 1}",
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (isCurrent) colors.accentPrimary else colors.textSecondary
+                                            color = if (isCurrent) colors.accentPrimary else colors.textSecondary,
+                                            modifier = Modifier.width(24.dp)
                                         )
                                         Box(
                                             modifier = Modifier
@@ -450,8 +487,11 @@ fun HomeScreen(
                                                 .background(colors.surfaceMuted),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
-                                            SpofyArtworkImage(row.artworkUri, null, Modifier.fillMaxSize(), 48.dp)
+                                            if (row.artworkUri.isNullOrBlank()) {
+                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                                            } else {
+                                                SpofyArtworkImage(row.artworkUri, null, Modifier.fillMaxSize(), 48.dp)
+                                            }
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -560,15 +600,20 @@ fun HomeScreen(
                                 )
                             }
                         } else {
-                            // 1. Spotify 2x3 Quick-Pick Grid (Liked Songs + user playlists + recent tracks)
+                            // 1. Spotify Quick-Pick Grid (2x3 portrait, 3x2 landscape)
                             item(key = "home-quick-grid", contentType = "quick_grid") {
+                                val homeCfg = LocalConfiguration.current
+                                val quickCols = if (
+                                    homeCfg.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+                                    homeCfg.screenWidthDp >= 560
+                                ) 3 else 2
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    quickItems.chunked(2).forEach { pair ->
+                                    quickItems.chunked(quickCols).forEach { rowItems ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            pair.forEach { entry ->
+                                            rowItems.forEach { entry ->
                                                 when (entry) {
                                                     QuickPickEntry.Liked -> QuickShortcutCard(
                                                         title = "Lagu yang Disukai",
@@ -599,7 +644,7 @@ fun HomeScreen(
                                                     )
                                                 }
                                             }
-                                            if (pair.size == 1) {
+                                            repeat((quickCols - rowItems.size).coerceAtLeast(0)) {
                                                 Box(modifier = Modifier.weight(1f))
                                             }
                                         }
@@ -638,8 +683,11 @@ fun HomeScreen(
                                                         .background(colors.surfaceMuted),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
-                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 50.dp)
+                                                    if (tr.artworkUri.isNullOrBlank()) {
+                                                        Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                                                    } else {
+                                                        SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 50.dp)
+                                                    }
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
@@ -718,8 +766,11 @@ fun HomeScreen(
                                                         .background(colors.surfaceMuted),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
-                                                    SpofyArtworkImage(tr.artworkUri, tr.album, Modifier.fillMaxSize(), 158.dp)
+                                                    if (tr.artworkUri.isNullOrBlank()) {
+                                                        Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
+                                                    } else {
+                                                        SpofyArtworkImage(tr.artworkUri, tr.album, Modifier.fillMaxSize(), 158.dp)
+                                                    }
                                                 }
                                                 Text(
                                                     text = tr.album,
@@ -789,8 +840,11 @@ fun HomeScreen(
                                                         .background(colors.surfaceMuted),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(26.dp))
-                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 102.dp)
+                                                    if (tr.artworkUri.isNullOrBlank()) {
+                                                        Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(26.dp))
+                                                    } else {
+                                                        SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 102.dp)
+                                                    }
                                                 }
                                                 Text(
                                                     text = tr.title,
@@ -871,13 +925,16 @@ fun HomeScreen(
                                                 .background(colors.surfaceMuted),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                                            SpofyArtworkImage(
-                                                section.artistArtwork,
-                                                section.artistName,
-                                                Modifier.fillMaxSize(),
-                                                42.dp
-                                            )
+                                            if (section.artistArtwork.isNullOrBlank()) {
+                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                            } else {
+                                                SpofyArtworkImage(
+                                                    section.artistArtwork,
+                                                    section.artistName,
+                                                    Modifier.fillMaxSize(),
+                                                    42.dp
+                                                )
+                                            }
                                         }
                                         Column {
                                             Text(
@@ -1082,7 +1139,7 @@ fun HomeScreen(
                                     track = track,
                                     isActive = track.id == activeTrackId,
                                     reduceMotion = reduceMotion,
-                                    rankLabel = "%02d".format(idx + 1),
+                                    rankLabel = if (idx < 9) "0${idx + 1}" else "${idx + 1}",
                                     horizontalPadding = 0.dp,
                                     onPlay = { onPlayTrack(track, emptyList()) },
                                     onMore = { onOpenTrackActions(track) },
@@ -1136,19 +1193,22 @@ private fun QuickShortcutCard(
                         .background(colors.surface),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isMixed) Icons.Rounded.Tune else Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (isMixed) colors.accentPrimary else colors.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    SpofyArtworkImage(
-                        uri = artworkUri,
-                        contentDescription = null,
-                        sizeDp = 50.dp,
-                        crossfade = false,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (artworkUri.isNullOrBlank()) {
+                        Icon(
+                            imageVector = if (isMixed) Icons.Rounded.Tune else Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = if (isMixed) colors.accentPrimary else colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        SpofyArtworkImage(
+                            uri = artworkUri,
+                            contentDescription = null,
+                            sizeDp = 50.dp,
+                            crossfade = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
 
@@ -1171,7 +1231,7 @@ private fun QuickShortcutCard(
                     text = title,
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.Bold,
-                        lineHeight = androidx.compose.ui.unit.TextUnit(16f, androidx.compose.ui.unit.TextUnitType.Sp)
+                        lineHeight = 16.sp
                     ),
                     color = if (isActive) colors.accentPrimary else colors.textPrimary,
                     maxLines = 2,
@@ -1206,8 +1266,11 @@ private fun HomeRecommendationSquareCard(
                 .background(colors.surfaceMuted),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
-            SpofyArtworkImage(item.artworkUri, item.title, Modifier.fillMaxSize(), 130.dp)
+            if (item.artworkUri.isNullOrBlank()) {
+                Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
+            } else {
+                SpofyArtworkImage(item.artworkUri, item.title, Modifier.fillMaxSize(), 130.dp)
+            }
         }
         Text(
             text = item.typeLabel,
@@ -1495,7 +1558,6 @@ fun Top50ChartOverlay(
                                     val s = 1f - p * 0.24f
                                     scaleX = s
                                     scaleY = s
-                                    alpha = 1f - p * 0.78f
                                     translationY = off * 0.20f
                                 }
                                 .shadow(18.dp, RoundedCornerShape(6.dp))
@@ -1688,8 +1750,11 @@ fun Top50ChartOverlay(
                                     .background(colors.surfaceMuted),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 48.dp)
+                                if (tr.artworkUri.isNullOrBlank()) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                } else {
+                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 48.dp)
+                                }
                             }
                             Column(
                                 modifier = Modifier.weight(1f),

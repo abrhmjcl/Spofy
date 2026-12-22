@@ -1,5 +1,6 @@
 package com.spofy.app.data.remote
 
+import com.spofy.app.BuildConfig
 import com.spofy.app.data.db.LyricOrigin
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SyncTier
@@ -148,6 +149,12 @@ class YouTubeMusicClient(
     }
     private val lyricsTranslationCache = object : LinkedHashMap<String, CacheEntry<List<String>>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<List<String>>>?): Boolean = size > 20
+    }
+    private val artistProfileCache = object : LinkedHashMap<String, CacheEntry<ArtistProfile>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<ArtistProfile>>?): Boolean = size > 20
+    }
+    private val relatedTracksCache = object : LinkedHashMap<String, CacheEntry<List<TrackEntity>>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<List<TrackEntity>>>?): Boolean = size > 24
     }
 
     private fun <T> getCached(map: LinkedHashMap<String, CacheEntry<T>>, key: String): T? = synchronized(cacheLock) {
@@ -888,7 +895,7 @@ class YouTubeMusicClient(
         val pairEncoded = URLEncoder.encode(langPair, StandardCharsets.UTF_8.name())
         val req = Request.Builder()
             .url("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pairEncoded")
-            .header("User-Agent", "Spofy/1.11.4")
+            .header("User-Agent", "Spofy/${BuildConfig.VERSION_NAME}")
             .get()
             .build()
         val call = okHttpClient.newCall(req)
@@ -1226,6 +1233,8 @@ class YouTubeMusicClient(
         artistName: String,
         region: String = "ID"
     ): ArtistProfile = withContext(Dispatchers.IO) {
+        val profileCacheKey = "${region.uppercase()}|${channelUrl.trim()}|${artistName.trim().lowercase()}"
+        getCached(artistProfileCache, profileCacheKey)?.let { return@withContext it }
         if (isTemporarilyRateLimited()) {
             return@withContext ArtistProfile(
                 name = artistName,
@@ -1399,7 +1408,11 @@ class YouTubeMusicClient(
             popularTracks = uniqueTracks,
             releases = uniqueReleases,
             featuredPlaylists = uniqueFeatured
-        )
+        ).also { built ->
+            if (built.popularTracks.isNotEmpty() || built.releases.isNotEmpty()) {
+                putCached(artistProfileCache, profileCacheKey, built, 5 * 60_000L)
+            }
+        }
     }
 
     private fun fetchInnerTubeArtistProfile(
@@ -1631,7 +1644,7 @@ class YouTubeMusicClient(
         val seenTokens = HashSet<String>()
         var continuation: String? = null
         var page = 0
-        while (page < 12 && !isTemporarilyRateLimited() && !Thread.currentThread().isInterrupted) {
+        while (page < 4 && !isTemporarilyRateLimited() && !Thread.currentThread().isInterrupted) {
             val payload = buildWebRemixContext(countryCode).apply {
                 if (continuation == null) {
                     put("browseId", browseId)
@@ -2310,6 +2323,8 @@ class YouTubeMusicClient(
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
         if (videoId.isBlank() || isTemporarilyRateLimited()) return@withContext emptyList()
         val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+        val relCacheKey = "$country|$videoId"
+        getCached(relatedTracksCache, relCacheKey)?.let { return@withContext it }
         val payload = buildWebRemixContext(country).apply {
             put("videoId", videoId)
             put("playlistId", "RDAMVM$videoId")
@@ -2319,7 +2334,11 @@ class YouTubeMusicClient(
         val results = mutableListOf<TrackEntity>()
         val now = System.currentTimeMillis()
         collectPlaylistPanelTracksRecursively(nextJson, videoId, results, now)
-        results.distinctBy { it.externalId }.take(30)
+        results.distinctBy { it.externalId }.take(30).also { built ->
+            if (built.isNotEmpty()) {
+                putCached(relatedTracksCache, relCacheKey, built, 5 * 60_000L)
+            }
+        }
     }
 
     private fun collectPlaylistPanelTracksRecursively(

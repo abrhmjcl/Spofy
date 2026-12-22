@@ -1091,9 +1091,15 @@ private fun groupHistoryByDay(rows: List<RecentHistoryRow>): List<Pair<String, L
     val todayStart = todayCal.timeInMillis
     val yesterdayStart = todayStart - 86_400_000L
     val weekStart = todayStart - 6L * 86_400_000L
+    val seenIds = HashSet<String>()
+    val seenSigs = HashSet<String>()
     val dedupedRows = rows
         .sortedByDescending { it.playedAtMs }
-        .distinctBy { it.track.id }
+        .filter { row ->
+            if (!seenIds.add(row.track.id)) return@filter false
+            val sig = com.spofy.app.ui.HomeTasteRotation.canonicalTrackKey(row.track.title, row.track.artist)
+            sig.isBlank() || seenSigs.add(sig)
+        }
     val buckets = linkedMapOf<String, MutableList<RecentHistoryRow>>()
     dedupedRows.forEach { r ->
         val label = when {

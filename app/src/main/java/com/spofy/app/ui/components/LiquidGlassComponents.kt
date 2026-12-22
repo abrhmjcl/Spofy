@@ -121,6 +121,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.spofy.app.R
 import com.spofy.app.ui.lyrics.LrcParser
+import com.spofy.app.core.design.LocalIsOverlayCoveringMainContent
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
@@ -138,7 +139,7 @@ fun formatDurationClock(ms: Long): String {
     val totalSec = ms / 1000L
     val mins = totalSec / 60L
     val secs = totalSec % 60L
-    return "%d:%02d".format(mins, secs)
+    return if (secs < 10L) "$mins:0$secs" else "$mins:$secs"
 }
 
 fun formatBytesHuman(bytes: Long): String {
@@ -162,18 +163,18 @@ fun rememberLiquidGlassHazeStyle(colors: SpofyPalette): HazeStyle {
         if (isDark) {
             HazeStyle(
                 backgroundColor = colors.background,
-                tints = listOf(HazeTint(Color(0x4D0B0D10))),
-                blurRadius = 18.dp,
+                tints = listOf(HazeTint(Color(0x5A0B0D10))),
+                blurRadius = 22.dp,
                 noiseFactor = 0f,
-                fallbackTint = HazeTint(Color(0xCC121418))
+                fallbackTint = HazeTint(Color(0xF2121418))
             )
         } else {
             HazeStyle(
                 backgroundColor = colors.background,
-                tints = listOf(HazeTint(Color(0x6CF5F7FB))),
-                blurRadius = 18.dp,
+                tints = listOf(HazeTint(Color(0x7AF5F7FB))),
+                blurRadius = 22.dp,
                 noiseFactor = 0f,
-                fallbackTint = HazeTint(Color(0xE0F2F5FA))
+                fallbackTint = HazeTint(Color(0xF5F2F5FA))
             )
         }
     }
@@ -188,7 +189,7 @@ fun Modifier.liquidGlassContainer(
     elevation: Dp = 0.dp
 ): Modifier {
     val isDark = colors.background.luminance() < 0.5f
-    val fill = if (isDark) Color(0xCC121418) else Color(0xE0F2F5FA)
+    val fill = if (isDark) Color(0xF2121418) else Color(0xF5F2F5FA)
     val base = if (elevation > 0.dp) {
         this.shadow(
             elevation = elevation,
@@ -672,14 +673,16 @@ fun rememberSmoothPositionMs(
     val smoothPosMs = remember { mutableLongStateOf(positionMsFlow.value) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
+    LaunchedEffect(lifecycleOwner, positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
-        positionMsFlow.collect { rawPos ->
-            val target = (rawPos + adjust).coerceAtLeast(0L)
-            // Avoid tiny backward jitter when collector delivers a slightly older poll sample while playing forward.
-            val cur = smoothPosMs.longValue
-            if (!isPlaying || target >= cur || (cur - target) > 450L) {
-                smoothPosMs.longValue = target
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            positionMsFlow.collect { rawPos ->
+                val target = (rawPos + adjust).coerceAtLeast(0L)
+                // Avoid tiny backward jitter when collector delivers a slightly older poll sample while playing forward.
+                val cur = smoothPosMs.longValue
+                if (!isPlaying || target >= cur || (cur - target) > 450L) {
+                    smoothPosMs.longValue = target
+                }
             }
         }
     }
@@ -989,10 +992,13 @@ fun ProfileAvatarImageOrLogo(
         }
     }
     if (resolvedFile != null) {
+        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
         AsyncImage(
-            model = remember(resolvedFile, size) {
+            model = remember(resolvedFile, sizePx) {
                 ImageRequest.Builder(context)
                     .data(resolvedFile)
+                    .size(sizePx, sizePx)
+                    .precision(Precision.INEXACT)
                     .crossfade(false)
                     .build()
             },
@@ -1050,7 +1056,8 @@ fun MiniEqualizerBars(
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalReduceMotion.current
-    val activeAnim = isAnimating && !reduceMotion
+    val coveredByOverlay = LocalIsOverlayCoveringMainContent.current
+    val activeAnim = isAnimating && !reduceMotion && !coveredByOverlay
     val infinite = if (activeAnim) rememberInfiniteTransition(label = "MiniEqBars") else null
     val b1State = infinite?.animateFloat(
         initialValue = 0.25f,
@@ -1127,19 +1134,22 @@ fun TrackRowItem(
                     .background(colors.surfaceMuted),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(22.dp)
-                )
-                SpofyArtworkImage(
-                    uri = track.artworkUri,
-                    contentDescription = null,
-                    sizeDp = 52.dp,
-                    crossfade = false,
-                    modifier = Modifier.size(52.dp)
-                )
+                if (track.artworkUri.isNullOrBlank()) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    SpofyArtworkImage(
+                        uri = track.artworkUri,
+                        contentDescription = null,
+                        sizeDp = 52.dp,
+                        crossfade = false,
+                        modifier = Modifier.size(52.dp)
+                    )
+                }
             }
 
             Column(
