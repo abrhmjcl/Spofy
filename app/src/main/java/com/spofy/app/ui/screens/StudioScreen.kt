@@ -34,6 +34,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -59,7 +60,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -366,7 +366,7 @@ fun StudioScreen(
                 start = 12.dp,
                 end = 12.dp,
                 top = 2.dp,
-                bottom = bottomReserve
+                bottom = bottomReserve + 16.dp
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -377,51 +377,23 @@ fun StudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (focusedParamTab != null) {
-                        Surface(
-                            color = colors.surfaceMuted,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .height(40.dp)
-                                .tactileClickable(reduceMotion = reduceMotion) { focusedParamTab = null }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Kembali ke Preset",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Kembali",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary
-                                )
+                    IconButton(
+                        onClick = {
+                            if (playlistTransitionContext != null) {
+                                if (studioState.canUndo) showDiscardDialog = true
+                                else onCancelPlaylistTransition()
+                            } else {
+                                onResetTransition()
                             }
-                        }
-                    } else {
-                        IconButton(
-                            onClick = {
-                                if (playlistTransitionContext != null) {
-                                    if (studioState.canUndo) showDiscardDialog = true
-                                    else onCancelPlaylistTransition()
-                                } else {
-                                    onResetTransition()
-                                }
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = if (playlistTransitionContext != null) "Batal edit transisi" else "Reset transisi",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = if (playlistTransitionContext != null) "Batal edit transisi" else "Reset transisi",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
 
                     // Contextual Liquid Glass Undo/Redo Pill (only visible once edits exist)
@@ -490,7 +462,7 @@ fun StudioScreen(
 
                         val canSave = studioState.deckATrack != null && studioState.deckBTrack != null
                         val saveBg by animateColorAsState(
-                            targetValue = if (canSave) Color(0xFF1ED760) else Color(0xFF164A2B),
+                            targetValue = if (canSave) colors.accentPrimary else colors.surfaceMuted,
                             animationSpec = tween(220),
                             label = "savePillColor"
                         )
@@ -512,9 +484,9 @@ fun StudioScreen(
                                 modifier = Modifier.padding(horizontal = 18.dp)
                             ) {
                                 Text(
-                                    text = if (playlistTransitionContext != null) "Simpan" else "Save",
+                                    text = "Simpan",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (canSave) Color.Black else Color.White.copy(alpha = 0.65f)
+                                    color = if (canSave) colors.onAccent else colors.textSecondary
                                 )
                             }
                         }
@@ -644,7 +616,7 @@ fun StudioScreen(
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         Text(
-                            text = "Presets",
+                            text = "Preset",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.textSecondary
                         )
@@ -795,12 +767,13 @@ fun StudioScreen(
                         else -> studioState.loopingStyle.label
                     }
 
+                    val effectBarColor = if (colors.background.luminance() < 0.5f) EffectWhite else Color(0xFF475569)
                     val paramEntries = listOf(
                         Triple(TransitionParamTab.VOLUME, if (isNoTransition) "None" else studioState.volumeStyle.label, VolumeBlue),
                         Triple(TransitionParamTab.BASS, if (isNoTransition) "None" else studioState.bassStyle.label, BassCoral),
                         Triple(TransitionParamTab.EQ, if (isNoTransition) "None" else studioState.eqStyle.label, EqAmber),
                         Triple(TransitionParamTab.FILTER, if (isNoTransition) "None" else studioState.filterStyle.label, FilterViolet),
-                        Triple(TransitionParamTab.EFFECTS, if (isNoTransition) "None" else studioState.effectStyle.label, EffectWhite),
+                        Triple(TransitionParamTab.EFFECTS, if (isNoTransition) "None" else studioState.effectStyle.label, effectBarColor),
                         Triple(TransitionParamTab.LOOPING, loopOverviewLabel, LoopGold)
                     )
 
@@ -839,7 +812,7 @@ fun StudioScreen(
                                 )
                                 if (isNoTransition) {
                                     Text(
-                                        text = "Beatmatch unavailable",
+                                        text = "Beatmatch tidak tersedia",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary.copy(alpha = 0.7f)
                                     )
@@ -862,11 +835,11 @@ fun StudioScreen(
                             val canSavePair = studioState.deckATrack != null && studioState.deckBTrack != null
                             Spacer(modifier = Modifier.height(6.dp))
                             Surface(
-                                color = if (canSavePair) Color(0xFF1ED760).copy(alpha = 0.16f) else colors.surfaceMuted,
+                                color = if (canSavePair) colors.accentPrimary.copy(alpha = 0.16f) else colors.surfaceMuted,
                                 shape = CircleShape,
                                 border = BorderStroke(
                                     0.8.dp,
-                                    if (canSavePair) Color(0xFF1ED760).copy(alpha = 0.55f) else colors.divider
+                                    if (canSavePair) colors.accentPrimary.copy(alpha = 0.55f) else colors.divider
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -883,14 +856,14 @@ fun StudioScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = if (canSavePair) Color(0xFF1ED760) else colors.textSecondary,
+                                        tint = if (canSavePair) colors.accentPrimary else colors.textSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Simpan & Putar",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (canSavePair) Color(0xFF1ED760) else colors.textSecondary
+                                        color = if (canSavePair) colors.accentPrimary else colors.textSecondary
                                     )
                                 }
                             }
@@ -908,8 +881,8 @@ fun StudioScreen(
             initialPage = activeModalTab.ordinal,
             pageCount = { TransitionParamTab.entries.size }
         )
-        LaunchedEffect(modalPagerState.currentPage) {
-            val active = TransitionParamTab.entries.getOrNull(modalPagerState.currentPage)
+        LaunchedEffect(modalPagerState.settledPage) {
+            val active = TransitionParamTab.entries.getOrNull(modalPagerState.settledPage)
             if (active != null && active != focusedParamTab) {
                 focusedParamTab = active
             }
@@ -986,7 +959,7 @@ fun StudioScreen(
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     TransitionParamTab.entries.forEachIndexed { idx, tab ->
-                        val active = modalPagerState.currentPage == idx
+                        val active = modalPagerState.targetPage == idx
                         val dotSize by animateDpAsState(
                             targetValue = if (active) 9.dp else 6.dp,
                             animationSpec = spring(dampingRatio = 0.72f),
@@ -1025,12 +998,13 @@ fun StudioScreen(
         ModalBottomSheet(
             onDismissRequest = { showBarLengthSheet = false },
             sheetState = barSheetState,
-            containerColor = Color(0xFF1A1A1D),
+            containerColor = colors.surface,
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1061,24 +1035,24 @@ fun StudioScreen(
                             null
                         }
                         val cardBg = when {
-                            selected && isAllowed -> Color.White
-                            isAllowed -> Color(0xFF2B2B2E)
-                            else -> Color(0xFF202023)
+                            selected && isAllowed -> colors.textPrimary
+                            isAllowed -> colors.surfaceMuted
+                            else -> colors.surfaceMuted.copy(alpha = 0.55f)
                         }
                         val fgPrimary = when {
-                            selected && isAllowed -> Color.Black
-                            isAllowed -> Color.White
-                            else -> Color.White.copy(alpha = 0.36f)
+                            selected && isAllowed -> colors.surface
+                            isAllowed -> colors.textPrimary
+                            else -> colors.textPrimary.copy(alpha = 0.36f)
                         }
                         val fgSecondary = when {
-                            selected && isAllowed -> Color.Black.copy(alpha = 0.72f)
-                            isAllowed -> Color(0xFFB3B3B8)
-                            else -> Color(0xFFB3B3B8).copy(alpha = 0.35f)
+                            selected && isAllowed -> colors.surface.copy(alpha = 0.72f)
+                            isAllowed -> colors.textSecondary
+                            else -> colors.textSecondary.copy(alpha = 0.38f)
                         }
                         Surface(
                             color = cardBg,
                             shape = RoundedCornerShape(12.dp),
-                            border = if (!isAllowed) BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f)) else null,
+                            border = if (!isAllowed) BorderStroke(0.6.dp, colors.divider) else null,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(86.dp)
@@ -1152,7 +1126,7 @@ fun StudioScreen(
                         Text(
                             text = "Selisih BPM terlalu jauh atau beatgrid belum stabil",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFDE68A)
+                            color = if (colors.background.luminance() < 0.5f) Color(0xFFFDE68A) else Color(0xFF92400E)
                         )
                     }
                 }
@@ -1161,7 +1135,7 @@ fun StudioScreen(
                         studioState.transitionWindowMs / 1000f
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB3B3B8),
+                    color = colors.textSecondary,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
@@ -1180,12 +1154,13 @@ fun StudioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Edit transition options",
+                    text = "Opsi transisi",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.textPrimary
                 )
@@ -1199,8 +1174,8 @@ fun StudioScreen(
                         },
                         enabled = canSavePair,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF1ED760),
-                            contentColor = Color.Black
+                            containerColor = colors.accentPrimary,
+                            contentColor = colors.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1709,13 +1684,13 @@ private fun StudioEmptyWaveformCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1ED760).copy(alpha = 0.14f)),
+                    .background(colors.accentPrimary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = Color(0xFF1ED760),
+                    tint = colors.accentPrimary,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1740,7 +1715,7 @@ private fun StudioEmptyWaveformCard(
             ) {
                 val deckAMissing = !hasDeckA
                 Surface(
-                    color = if (deckAMissing) Color(0xFF1ED760) else colors.surfaceMuted,
+                    color = if (deckAMissing) colors.accentPrimary else colors.surfaceMuted,
                     shape = CircleShape,
                     modifier = Modifier
                         .height(40.dp)
@@ -1753,13 +1728,13 @@ private fun StudioEmptyWaveformCard(
                         Text(
                             text = if (deckAMissing) "Pilih Deck A" else "Ganti Deck A",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (deckAMissing) Color.Black else colors.textPrimary
+                            color = if (deckAMissing) colors.onAccent else colors.textPrimary
                         )
                     }
                 }
                 val deckBMissing = !hasDeckB
                 Surface(
-                    color = if (deckBMissing) Color(0xFF1ED760) else colors.surfaceMuted,
+                    color = if (deckBMissing) colors.accentPrimary else colors.surfaceMuted,
                     shape = CircleShape,
                     modifier = Modifier
                         .height(40.dp)
@@ -1772,7 +1747,7 @@ private fun StudioEmptyWaveformCard(
                         Text(
                             text = if (deckBMissing) "Pilih Deck B" else "Ganti Deck B",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (deckBMissing) Color.Black else colors.textPrimary
+                            color = if (deckBMissing) colors.onAccent else colors.textPrimary
                         )
                     }
                 }
@@ -1976,7 +1951,7 @@ private fun SpotifyDualWaveformWindow(
             )
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(boxHeight)
@@ -2102,6 +2077,7 @@ private fun SpotifyDualWaveformWindow(
                     }
                 }
         ) {
+            val badgeWinInset = maxWidth * 0.15f + 8.dp
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -2705,7 +2681,7 @@ private fun SpotifyDualWaveformWindow(
                     color = VolumeBlue.copy(alpha = 0.85f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 8.dp, top = 6.dp)
+                        .padding(start = badgeWinInset, top = 6.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xB3141518))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -2716,7 +2692,7 @@ private fun SpotifyDualWaveformWindow(
                     color = Color(0xFFF4B6C2).copy(alpha = 0.85f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 8.dp, bottom = 6.dp)
+                        .padding(end = badgeWinInset, bottom = 6.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xB3141518))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -2890,12 +2866,12 @@ private fun SpotifyDualWaveformWindow(
             // Bottom-Center "8 bars v" pill + "Loop" toggle pill + slip alignment readout in Overview mode
             val loopEnabled = studioState.previewLoopEnabled
             val loopBg by animateColorAsState(
-                targetValue = if (loopEnabled) Color(0xFF1ED760) else Color.Transparent,
+                targetValue = if (loopEnabled) colors.accentPrimary else Color.Transparent,
                 animationSpec = if (reduceMotion) tween(1) else tween(180),
                 label = "loopToggleBg"
             )
             val loopFg by animateColorAsState(
-                targetValue = if (loopEnabled) Color.Black else colors.textPrimary,
+                targetValue = if (loopEnabled) colors.onAccent else colors.textPrimary,
                 animationSpec = if (reduceMotion) tween(1) else tween(180),
                 label = "loopToggleFg"
             )
@@ -3259,7 +3235,7 @@ private fun TransitionParameterRow(
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (expanded) Color(0xFF1ED760) else colors.textSecondary,
+                color = if (expanded) colors.accentPrimary else colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = if (!badgeText.isNullOrBlank()) 164.dp else 200.dp)
@@ -3299,16 +3275,16 @@ private fun InlineParameterOptionPanel(
     val colors = LocalSpofyColors.current
     var showCustomise by remember(tab) { mutableStateOf(false) }
 
+    val isDarkCard = colors.background.luminance() < 0.5f
     val accentColor = when (tab) {
         TransitionParamTab.VOLUME -> VolumeBlue
         TransitionParamTab.BASS -> BassCoral
         TransitionParamTab.EQ -> EqAmber
         TransitionParamTab.FILTER -> FilterViolet
-        TransitionParamTab.EFFECTS -> EffectWhite
+        TransitionParamTab.EFFECTS -> if (isDarkCard) EffectWhite else Color(0xFF475569)
         TransitionParamTab.LOOPING -> LoopGold
     }
 
-    val isDarkCard = colors.background.luminance() < 0.5f
     val panelBg = if (inModalSheet) {
         if (isDarkCard) Color(0xFF202125) else colors.surfaceMuted.copy(alpha = 0.65f)
     } else {
@@ -3378,7 +3354,7 @@ private fun InlineParameterOptionPanel(
                 ) {
                     if (tab.hasCustomise) {
                         Text(
-                            text = if (showCustomise) "Presets" else "Customise",
+                            text = if (showCustomise) "Preset" else "Kustom",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = colors.accentPrimary,
                             modifier = Modifier
@@ -3616,8 +3592,8 @@ private fun InlineParameterOptionPanel(
                                 onValueChange = onCustomEffectMix,
                                 valueRange = 0.15f..1.0f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF1ED760),
-                                    activeTrackColor = Color(0xFF1ED760)
+                                    thumbColor = colors.accentPrimary,
+                                    activeTrackColor = colors.accentPrimary
                                 )
                             )
                         }

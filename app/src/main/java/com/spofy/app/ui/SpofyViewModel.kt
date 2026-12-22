@@ -73,6 +73,7 @@ import com.spofy.app.data.remote.SearchFilterMode
 import com.spofy.app.data.remote.YouTubeChunkedDownloader
 import com.spofy.app.ui.lyrics.LrcParser
 import com.spofy.app.ui.lyrics.ParsedLyrics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -95,6 +96,8 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -123,7 +126,69 @@ data class MoreLikeArtistSection(
     val items: List<HomeRecommendationItem>
 )
 
+internal object QueueReorderHelper {
+    fun moveQueueItem(
+        queue: List<TrackEntity>,
+        fromIndex: Int,
+        toIndex: Int,
+        activeTrackId: String?
+    ): List<TrackEntity> {
+        if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return queue
+        val movedId = queue[fromIndex].id
+        val targetId = queue[toIndex].id
+        if (movedId == activeTrackId || movedId == targetId) return queue
+        val current = queue.distinctBy { it.id }.toMutableList()
+        val resolvedFrom = current.indexOfFirst { it.id == movedId }
+        if (resolvedFrom < 0) return queue
+        val moved = current.removeAt(resolvedFrom)
+        val minAllowedIdx = if (activeTrackId != null) {
+            val activeIdx = current.indexOfFirst { it.id == activeTrackId }
+            if (activeIdx >= 0) activeIdx + 1 else 0
+        } else 0
+        val resolvedTarget = current.indexOfFirst { it.id == targetId }
+        val rawTargetIdx = when {
+            resolvedTarget < 0 -> current.size
+            fromIndex < toIndex -> resolvedTarget + 1
+            else -> resolvedTarget
+        }
+        current.add(rawTargetIdx.coerceIn(minAllowedIdx, current.size), moved)
+        return current
+    }
+
+    fun moveQueueItemById(
+        queue: List<TrackEntity>,
+        movedTrackId: String,
+        insertBeforeTrackId: String?,
+        activeTrackId: String?
+    ): List<TrackEntity> {
+        if (movedTrackId == insertBeforeTrackId || movedTrackId == activeTrackId) return queue
+        val current = queue.distinctBy { it.id }.toMutableList()
+        val fromIdx = current.indexOfFirst { it.id == movedTrackId }
+        if (fromIdx < 0) return queue
+        val moved = current.removeAt(fromIdx)
+        val minAllowedIdx = if (activeTrackId != null) {
+            val activeIdx = current.indexOfFirst { it.id == activeTrackId }
+            if (activeIdx >= 0) activeIdx + 1 else 0
+        } else 0
+        val targetIdx = if (insertBeforeTrackId != null) {
+            val beforeIdx = current.indexOfFirst { it.id == insertBeforeTrackId }
+            if (beforeIdx >= 0) beforeIdx.coerceAtLeast(minAllowedIdx) else current.size
+        } else {
+            current.size
+        }
+        current.add(targetIdx.coerceIn(minAllowedIdx.coerceAtMost(current.size), current.size), moved)
+        return current
+    }
+}
+
 internal object HomeTasteRotation {
+    private fun hasKnownArtist(track: TrackEntity): Boolean {
+        val clean = track.artist.trim()
+        return clean.isNotBlank() &&
+            !clean.equals("Unknown Artist", ignoreCase = true) &&
+            !clean.equals("<unknown>", ignoreCase = true)
+    }
+
     fun buildFrequentRecents(
         personalTop: List<PersonalTopRow>,
         recentHistory: List<RecentHistoryRow>,
@@ -135,16 +200,17 @@ internal object HomeTasteRotation {
         val recentById = recentHistory.associateBy({ it.track.id }, { it.track })
         for (row in personalTop) {
             if (out.size >= limit) break
-            val resolved = tracksById[row.trackId] ?: recentById[row.trackId]
+            val resolved = tracksById[row.trackId]?.takeIf(::hasKnownArtist)
+                ?: recentById[row.trackId]?.takeIf(::hasKnownArtist)
             if (resolved != null) out.putIfAbsent(resolved.id, resolved)
         }
         for (row in recentHistory.sortedByDescending { it.playedAtMs }) {
             if (out.size >= limit) break
-            out.putIfAbsent(row.track.id, row.track)
+            if (hasKnownArtist(row.track)) out.putIfAbsent(row.track.id, row.track)
         }
         for (tr in fallbackTracks) {
             if (out.size >= limit) break
-            out.putIfAbsent(tr.id, tr)
+            if (hasKnownArtist(tr)) out.putIfAbsent(tr.id, tr)
         }
         return out.values.toList()
     }
@@ -400,6 +466,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val recentPrefs by lazy {
         application.getSharedPreferences("spofy_recent_search", android.content.Context.MODE_PRIVATE)
     }
+    private val recentSearchWriteMutex = Mutex()
+    private var recentSearchWriteSeq = 0L
+    private var lastCommittedRecentSearchSeq = 0L
     private val _recentSearches = MutableStateFlow<List<RecentSearchEntry>>(loadRecentSearches())
     val recentSearches: StateFlow<List<RecentSearchEntry>> = _recentSearches.asStateFlow()
 
@@ -532,8 +601,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private var sleepTimerJob: Job? = null
     private var detailJob: Job? = null
+    private var detailRequestGen = 0L
     private var homeRecsJob: Job? = null
     private var translateJob: Job? = null
+    private var translateRequestGen = 0L
     private val homeSessionSeed: Long = System.currentTimeMillis() xor kotlin.random.Random.nextLong()
     private var homeRecsAttemptedSeed: Boolean = false
 
@@ -696,6 +767,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     init {
         connectMediaController()
         observeMediaNavCommands()
+        observeQueueNavAvailability()
         observePreferences()
         observeOutputRoute()
         observePersonalTop()
@@ -710,6 +782,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     MediaNavCommand.NEXT -> skipNext()
                     MediaNavCommand.PREVIOUS -> skipPrevious()
                 }
+            }
+        }
+    }
+
+    private fun observeQueueNavAvailability() {
+        viewModelScope.launch {
+            combine(_queue, _activeTrack) { queue, active ->
+                val hasTrack = active != null
+                val idx = queue.indexOfFirst { it.id == active?.id }
+                val canPrev = hasTrack && (idx > 0 || queue.size > 1)
+                val canNext = hasTrack && (idx in 0 until queue.lastIndex || queue.size > 1)
+                canPrev to canNext
+            }.distinctUntilChanged().collectLatest { (canPrev, canNext) ->
+                container.canSkipPrevious = canPrev
+                container.canSkipNext = canNext
             }
         }
     }
@@ -1306,6 +1393,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             detailBackStack.addLast(_searchState.value)
         }
         detailJob?.cancel()
+        val gen = ++detailRequestGen
         detailJob = viewModelScope.launch {
             _searchState.value = _searchState.value.copy(
                 detailTitle = album.title,
@@ -1318,9 +1406,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 detailFeaturedPlaylists = emptyList(),
                 detailLoading = true
             )
-            runCatching {
+            val tracksResult = runCatching {
                 ytClient.fetchAlbumOrPlaylistTracks(album.url, userPrefs.value.chartRegion)
-            }.onSuccess { tracks ->
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+            if (!isActive || gen != detailRequestGen) return@launch
+            tracksResult.onSuccess { tracks ->
                 if (tracks.isNotEmpty()) {
                     viewModelScope.launch(Dispatchers.IO) {
                         runCatching { dao.upsertTracksPreservingMeta(tracks) }
@@ -1330,8 +1422,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     detailTracks = tracks,
                     detailLoading = false
                 )
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
+            }.onFailure {
                 _searchState.value = _searchState.value.copy(detailLoading = false)
                 showBanner("Gagal memuat daftar lagu album.")
             }
@@ -1342,6 +1433,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         recordRecentArtist(artist)
         detailBackStack.clear()
         detailJob?.cancel()
+        val gen = ++detailRequestGen
         detailJob = viewModelScope.launch {
             val subText = formatSubscriberLabel(artist.subscriberCount)
             _searchState.value = _searchState.value.copy(
@@ -1355,9 +1447,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 detailFeaturedPlaylists = emptyList(),
                 detailLoading = true
             )
-            runCatching {
+            val profileResult = runCatching {
                 ytClient.fetchArtistProfile(artist.url, artist.name, userPrefs.value.chartRegion)
-            }.onSuccess { profile ->
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+            if (!isActive || gen != detailRequestGen) return@launch
+            profileResult.onSuccess { profile ->
                 if (profile.popularTracks.isNotEmpty()) {
                     viewModelScope.launch(Dispatchers.IO) {
                         runCatching { dao.upsertTracksPreservingMeta(profile.popularTracks) }
@@ -1375,8 +1471,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     detailFeaturedPlaylists = profile.featuredPlaylists,
                     detailLoading = false
                 )
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
+            }.onFailure {
                 _searchState.value = _searchState.value.copy(detailLoading = false)
                 showBanner("Gagal memuat halaman artis.")
             }
@@ -1408,6 +1503,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         detailJob?.cancel()
+        val gen = ++detailRequestGen
         detailJob = viewModelScope.launch {
             _searchState.value = _searchState.value.copy(
                 detailTitle = primaryName,
@@ -1428,7 +1524,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Throwable) {
                 null
             }
-            if (!isActive) return@launch
+
+            if (!isActive || gen != detailRequestGen) return@launch
 
             if (foundArtist != null) {
                 openArtistDetail(foundArtist)
@@ -1441,7 +1538,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (_: Throwable) {
                         emptyList()
                     }
-                    if (!isActive) return@launch
+                    if (!isActive || gen != detailRequestGen) return@launch
                     if (online.isNotEmpty()) online else {
                         val local = dao.searchLocalTracksRaw(escapeSqlLike(primaryName), false)
                         val homeMatches = _homeState.value.tracks.filter {
@@ -1454,7 +1551,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                if (!isActive) return@launch
+
+                if (!isActive || gen != detailRequestGen) return@launch
 
                 if (fallbackTracks.isNotEmpty()) {
                     viewModelScope.launch(Dispatchers.IO) {
@@ -1477,6 +1575,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSearchDetail() {
+        detailRequestGen++
         detailJob?.cancel()
         val prev = detailBackStack.removeLastOrNull()
         if (prev != null) {
@@ -1576,7 +1675,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }.getOrDefault(track)
             }
             if (playTrackSeq.get() != reqSeq) return@launch
-            if (mergedTrack.artist != track.artist && mergedTrack.artist.isNotBlank() && !mergedTrack.artist.equals("Unknown Artist", ignoreCase = true)) {
+            if (mergedTrack != track && _activeTrack.value?.id == mergedTrack.id) {
                 _activeTrack.value = mergedTrack
             }
             recordRecentTrack(mergedTrack)
@@ -1611,41 +1710,22 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        val current = _queue.value.distinctBy { it.id }.toMutableList()
-        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val raw = _queue.value
         val activeId = _activeTrack.value?.id
-        val activeIdx = if (activeId != null) current.indexOfFirst { it.id == activeId } else -1
-        val minAllowedIdx = if (activeIdx >= 0) activeIdx + 1 else 0
-        if (activeIdx >= 0 && fromIndex < minAllowedIdx) return
-        val clampedTo = toIndex.coerceIn(minAllowedIdx.coerceAtMost(current.lastIndex), current.lastIndex)
-        if (fromIndex == clampedTo) return
-        val item = current.removeAt(fromIndex)
-        autoQueuedIds.remove(item.id)
-        current.add(clampedTo, item)
-        _queue.value = current
+        val updated = QueueReorderHelper.moveQueueItem(raw, fromIndex, toIndex, activeId)
+        if (updated === raw) return
+        autoQueuedIds.remove(raw[fromIndex].id)
+        _queue.value = updated
         activeId?.let { warmNextTrackStream(it) }
     }
 
     fun moveQueueItemById(movedTrackId: String, insertBeforeTrackId: String?) {
+        val raw = _queue.value
         val activeId = _activeTrack.value?.id
-        if (movedTrackId == activeId || movedTrackId == insertBeforeTrackId) return
-        val current = _queue.value.distinctBy { it.id }.toMutableList()
-        val fromIdx = current.indexOfFirst { it.id == movedTrackId }
-        if (fromIdx < 0) return
-        val moved = current.removeAt(fromIdx)
-        autoQueuedIds.remove(moved.id)
-        val minAllowedIdx = if (activeId != null) {
-            val activeIdx = current.indexOfFirst { it.id == activeId }
-            if (activeIdx >= 0) activeIdx + 1 else 0
-        } else 0
-        val targetIdx = if (insertBeforeTrackId != null) {
-            val beforeIdx = current.indexOfFirst { it.id == insertBeforeTrackId }
-            if (beforeIdx >= 0) beforeIdx.coerceAtLeast(minAllowedIdx) else current.size
-        } else {
-            current.size
-        }
-        current.add(targetIdx.coerceIn(minAllowedIdx.coerceAtMost(current.size), current.size), moved)
-        _queue.value = current
+        val updated = QueueReorderHelper.moveQueueItemById(raw, movedTrackId, insertBeforeTrackId, activeId)
+        if (updated === raw) return
+        autoQueuedIds.remove(movedTrackId)
+        _queue.value = updated
         activeId?.let { warmNextTrackStream(it) }
     }
 
@@ -2399,6 +2479,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadLyricsForTrack(track: TrackEntity) {
         lyricJob?.cancel()
+        translateRequestGen++
         translateJob?.cancel()
         lyricJob = viewModelScope.launch {
             _lyricsState.value = LyricsUiState(isLoading = true)
@@ -2509,19 +2590,34 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         val lines = current.parsed.lines
         if (lines.isEmpty()) return
         if (current.showTranslation && current.translationError == null) {
+            translateRequestGen++
             translateJob?.cancel()
             _lyricsState.value = current.copy(showTranslation = false, isTranslating = false, translationError = null)
             return
         }
         if (current.translatedLines.size == lines.size && current.translatedLines.any { it.isNotBlank() }) {
+            translateRequestGen++
+            translateJob?.cancel()
             _lyricsState.value = current.copy(showTranslation = true, isTranslating = false, translationError = null)
             return
         }
+        val reqGen = ++translateRequestGen
         translateJob?.cancel()
         _lyricsState.value = current.copy(showTranslation = true, isTranslating = true, translationError = null)
         translateJob = viewModelScope.launch {
-            val res = ytClient.translateLyricsToIndonesian(track.id, lines.map { it.text })
-            if (_activeTrack.value?.id != track.id) return@launch
+            val res = try {
+                ytClient.translateLyricsToIndonesian(track.id, lines.map { it.text })
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+            res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            if (!isActive ||
+                reqGen != translateRequestGen ||
+                _activeTrack.value?.id != track.id ||
+                _lyricsState.value.parsed.lines.size != lines.size
+            ) {
+                return@launch
+            }
             res.onSuccess { translated ->
                 _lyricsState.value = _lyricsState.value.copy(
                     showTranslation = true,
@@ -2530,6 +2626,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     translationError = null
                 )
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _lyricsState.value = _lyricsState.value.copy(
                     showTranslation = true,
                     isTranslating = false,
@@ -3530,6 +3627,31 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setFavoritesBatch(tracks: List<TrackEntity>, liked: Boolean) {
+        val distinct = tracks.distinctBy { it.id }
+        if (distinct.isEmpty()) return
+        val current = _favoriteOrderIds.value
+        val currentSet = current.toSet()
+        if (liked) {
+            val toAdd = distinct.filterNot { it.id in currentSet }
+            if (toAdd.isEmpty()) return
+            val updated = toAdd.map { it.id } + current
+            _favoriteOrderIds.value = updated
+            saveFavoriteIds(updated)
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { dao.upsertTracksPreservingMeta(toAdd) }
+            }
+            showBanner("${distinct.size} lagu ditambahkan ke Lagu yang Disukai")
+        } else {
+            val removeIds = distinct.mapTo(HashSet()) { it.id }
+            val updated = current.filterNot { it in removeIds }
+            if (updated.size == current.size) return
+            _favoriteOrderIds.value = updated
+            saveFavoriteIds(updated)
+            showBanner("${distinct.size} lagu dihapus dari Lagu yang Disukai")
+        }
+    }
+
     fun resolveRecentTrack(entry: RecentSearchEntry, onResolved: (TrackEntity) -> Unit) {
         if (entry.isArtist) return
         val tid = entry.trackId ?: return
@@ -3763,23 +3885,28 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun saveRecentSearches(items: List<RecentSearchEntry>) {
         val snapshot = items.toList()
+        val seq = ++recentSearchWriteSeq
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val arr = org.json.JSONArray()
-                snapshot.forEach { e ->
-                    arr.put(
-                        org.json.JSONObject().apply {
-                            put("key", e.key)
-                            put("title", e.title)
-                            put("subtitle", e.subtitle)
-                            put("artworkUri", e.artworkUri.orEmpty())
-                            put("isArtist", e.isArtist)
-                            put("artistUrl", e.artistUrl.orEmpty())
-                            put("trackId", e.trackId.orEmpty())
-                        }
-                    )
+            recentSearchWriteMutex.withLock {
+                if (seq < lastCommittedRecentSearchSeq) return@withLock
+                runCatching {
+                    val arr = org.json.JSONArray()
+                    snapshot.forEach { e ->
+                        arr.put(
+                            org.json.JSONObject().apply {
+                                put("key", e.key)
+                                put("title", e.title)
+                                put("subtitle", e.subtitle)
+                                put("artworkUri", e.artworkUri.orEmpty())
+                                put("isArtist", e.isArtist)
+                                put("artistUrl", e.artistUrl.orEmpty())
+                                put("trackId", e.trackId.orEmpty())
+                            }
+                        )
+                    }
+                    recentPrefs.edit().putString("items_json", arr.toString()).apply()
+                    lastCommittedRecentSearchSeq = seq
                 }
-                recentPrefs.edit().putString("items_json", arr.toString()).apply()
             }
         }
     }
@@ -3799,6 +3926,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         prepareJob?.cancel()
         prewarmJob?.cancel()
         lyricJob?.cancel()
+        translateJob?.cancel()
+        homeRecsJob?.cancel()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         detailJob?.cancel()

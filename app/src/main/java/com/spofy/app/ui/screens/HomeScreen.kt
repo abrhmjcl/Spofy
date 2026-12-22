@@ -293,10 +293,11 @@ fun HomeScreen(
                 profileName = profileName,
                 accentIndex = profileAvatarAccent
             )
+            val chipScrollState = rememberScrollState()
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(chipScrollState),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -305,6 +306,7 @@ fun HomeScreen(
                     labels = filterLabels,
                     selectedIndex = selectedFilterIdx,
                     reduceMotion = reduceMotion,
+                    autoScrollState = chipScrollState,
                     onSelect = { idx -> onSelectFilter(filterModes[idx]) },
                     pillHeight = 36.dp,
                     horizontalSpacing = 7.dp

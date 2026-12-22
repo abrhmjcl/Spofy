@@ -126,7 +126,6 @@ import com.spofy.app.core.design.LocalReduceMotion
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.core.design.SpofyPalette
-import com.spofy.app.core.design.supportsNativeGlassBlur
 import com.spofy.app.core.state.PlaybackLifecycleState
 import com.spofy.app.core.state.PlaybackSessionModel
 import com.spofy.app.data.db.SourceType
@@ -164,7 +163,7 @@ fun rememberLiquidGlassHazeStyle(colors: SpofyPalette): HazeStyle {
             HazeStyle(
                 backgroundColor = colors.background,
                 tints = listOf(HazeTint(Color(0x4D0B0D10))),
-                blurRadius = 22.dp,
+                blurRadius = 18.dp,
                 noiseFactor = 0f,
                 fallbackTint = HazeTint(Color(0xCC121418))
             )
@@ -172,7 +171,7 @@ fun rememberLiquidGlassHazeStyle(colors: SpofyPalette): HazeStyle {
             HazeStyle(
                 backgroundColor = colors.background,
                 tints = listOf(HazeTint(Color(0x6CF5F7FB))),
-                blurRadius = 22.dp,
+                blurRadius = 18.dp,
                 noiseFactor = 0f,
                 fallbackTint = HazeTint(Color(0xE0F2F5FA))
             )

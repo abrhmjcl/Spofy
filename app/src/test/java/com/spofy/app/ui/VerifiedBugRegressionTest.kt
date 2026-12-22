@@ -1,0 +1,162 @@
+package com.spofy.app.ui
+
+import com.spofy.app.data.db.PersonalTopRow
+import com.spofy.app.data.db.RecentHistoryRow
+import com.spofy.app.data.db.SourceType
+import com.spofy.app.data.db.TrackEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VerifiedBugRegressionTest {
+
+    private fun track(id: String, title: String = "Title $id", artist: String = "Artist $id") = TrackEntity(
+        id = id,
+        sourceType = SourceType.YT_MUSIC,
+        externalId = id.removePrefix("ytm:"),
+        title = title,
+        artist = artist,
+        album = "",
+        durationMs = 200_000L,
+        codec = "OPUS",
+        sampleRateHz = 48_000,
+        bitDepth = 16,
+        bitrateKbps = 160,
+        isLossless = false,
+        streamOrUri = "https://music.youtube.com/watch?v=${id.removePrefix("ytm:")}",
+        artworkUri = "https://example.com/$id.jpg",
+        updatedAtMs = 0L
+    )
+
+    @Test
+    fun buildFrequentRecentsFiltersUnknownAndBlankArtistsAcrossAllSources() {
+        val unknownTop = track("ytm:u1", "Unknown Top", "Unknown Artist")
+        val blankTop = track("ytm:b1", "Blank Top", "   ")
+        val validTop = track("ytm:v1", "Valid Top", "Hindia")
+        val unknownRecent = track("ytm:u2", "Unknown Recent", "<unknown>")
+        val lowerUnknownRecent = track("ytm:u3", "Lower Unknown", "unknown artist")
+        val validRecent = track("ytm:v2", "Valid Recent", "Tulus")
+        val blankFallback = track("ytm:b2", "Blank Fallback", "")
+        val unknownFallback = track("ytm:u4", "Unknown Fallback", "Unknown Artist")
+        val validFallback = track("ytm:v3", "Valid Fallback", "Nadhif Basalamah")
+
+        val result = HomeTasteRotation.buildFrequentRecents(
+            personalTop = listOf(
+                PersonalTopRow(unknownTop.id, unknownTop.title, unknownTop.artist, 20, 200_000L),
+                PersonalTopRow(blankTop.id, blankTop.title, blankTop.artist, 15, 150_000L),
+                PersonalTopRow(validTop.id, validTop.title, validTop.artist, 10, 100_000L)
+            ),
+            recentHistory = listOf(
+                RecentHistoryRow("h1", 500L, 120_000L, true, unknownRecent),
+                RecentHistoryRow("h2", 400L, 120_000L, true, lowerUnknownRecent),
+                RecentHistoryRow("h3", 300L, 120_000L, true, validRecent)
+            ),
+            tracksById = mapOf(
+                unknownTop.id to unknownTop,
+                blankTop.id to blankTop,
+                validTop.id to validTop
+            ),
+            fallbackTracks = listOf(blankFallback, unknownFallback, validFallback),
+            limit = 3
+        )
+
+        assertEquals(listOf("ytm:v1", "ytm:v2", "ytm:v3"), result.map { it.id })
+        assertTrue(result.none { it.artist.isBlank() || it.artist.equals("Unknown Artist", ignoreCase = true) })
+    }
+
+    @Test
+    fun buildFrequentRecentsFallsBackToRecentHistoryWhenTracksByIdArtistIsUnknown() {
+        val staleUnknown = track("ytm:1", "Serana", "Unknown Artist")
+        val enrichedRecent = track("ytm:1", "Serana", "for Revenge")
+
+        val result = HomeTasteRotation.buildFrequentRecents(
+            personalTop = listOf(PersonalTopRow("ytm:1", "Serana", "Unknown Artist", 8, 120_000L)),
+            recentHistory = listOf(RecentHistoryRow("h1", 100L, 120_000L, true, enrichedRecent)),
+            tracksById = mapOf("ytm:1" to staleUnknown),
+            fallbackTracks = emptyList(),
+            limit = 3
+        )
+
+        assertEquals(1, result.size)
+        assertEquals("for Revenge", result.first().artist)
+    }
+
+    @Test
+    fun moveQueueItemByIdActiveTrackCannotMove() {
+        val queue = listOf(track("t1"), track("t2"), track("t3"))
+
+        val beforeTarget = QueueReorderHelper.moveQueueItemById(queue, "t1", "t3", activeTrackId = "t1")
+        val toEnd = QueueReorderHelper.moveQueueItemById(queue, "t1", null, activeTrackId = "t1")
+
+        assertSame(queue, beforeTarget)
+        assertSame(queue, toEnd)
+    }
+
+    @Test
+    fun moveQueueItemByIdSameMovedAndBeforeIdIsNoOp() {
+        val queue = listOf(track("t1"), track("t2"), track("t3"))
+
+        val result = QueueReorderHelper.moveQueueItemById(queue, "t2", "t2", activeTrackId = "t1")
+
+        assertSame(queue, result)
+    }
+
+    @Test
+    fun moveQueueItemByIdMissingMovedIdIsNoOp() {
+        val queue = listOf(track("t1"), track("t2"), track("t3"))
+
+        val result = QueueReorderHelper.moveQueueItemById(queue, "missing", "t3", activeTrackId = "t1")
+
+        assertSame(queue, result)
+    }
+
+    @Test
+    fun moveQueueItemByIdCannotInsertBeforeActiveTrack() {
+        val queue = listOf(track("t0"), track("t1"), track("t2"), track("t3"))
+
+        val result = QueueReorderHelper.moveQueueItemById(queue, "t3", "t0", activeTrackId = "t1")
+
+        assertEquals(listOf("t0", "t1", "t3", "t2"), result.map { it.id })
+    }
+
+    @Test
+    fun moveQueueItemByIdMovesToEndWhenInsertBeforeIsNull() {
+        val queue = listOf(track("t1"), track("t2"), track("t3"), track("t4"))
+
+        val result = QueueReorderHelper.moveQueueItemById(queue, "t2", null, activeTrackId = "t1")
+
+        assertEquals(listOf("t1", "t3", "t4", "t2"), result.map { it.id })
+    }
+
+    @Test
+    fun moveQueueItemActiveTrackCannotMoveOrBeDisplaced() {
+        val queue = listOf(track("t1"), track("t2"), track("t3"))
+
+        val dragActive = QueueReorderHelper.moveQueueItem(queue, fromIndex = 0, toIndex = 2, activeTrackId = "t1")
+        assertSame(queue, dragActive)
+
+        val dragOntoActive = QueueReorderHelper.moveQueueItem(queue, fromIndex = 2, toIndex = 0, activeTrackId = "t1")
+        assertEquals(listOf("t1", "t3", "t2"), dragOntoActive.map { it.id })
+    }
+
+    @Test
+    fun moveQueueItemResolvesRawCallerIndicesBeforeDistinctBy() {
+        val rawQueue = listOf(track("t1"), track("t1"), track("t2"), track("t3"), track("t4"))
+
+        val movedUp = QueueReorderHelper.moveQueueItem(rawQueue, fromIndex = 4, toIndex = 3, activeTrackId = "t2")
+        assertEquals(listOf("t1", "t2", "t4", "t3"), movedUp.map { it.id })
+
+        val movedDown = QueueReorderHelper.moveQueueItem(rawQueue, fromIndex = 3, toIndex = 4, activeTrackId = "t2")
+        assertEquals(listOf("t1", "t2", "t4", "t3"), movedDown.map { it.id })
+    }
+
+    @Test
+    fun moveQueueItemDuplicateSameTrackMoveIsNoOp() {
+        val rawQueue = listOf(track("t1"), track("t2"), track("t2"), track("t3"))
+
+        val result = QueueReorderHelper.moveQueueItem(rawQueue, fromIndex = 1, toIndex = 2, activeTrackId = "t1")
+
+        assertSame(rawQueue, result)
+    }
+}

@@ -19,6 +19,7 @@ import com.spofy.app.data.preferences.PreferencesRepository
 import com.spofy.app.data.remote.LrclibClient
 import com.spofy.app.data.remote.YouTubeMusicClient
 import com.spofy.app.core.security.SecurityGuard
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -34,7 +35,13 @@ enum class MediaNavCommand { NEXT, PREVIOUS }
 
 class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
-    val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(extraBufferCapacity = 4)
+    @Volatile var canSkipNext: Boolean = false
+    @Volatile var canSkipPrevious: Boolean = false
+    val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 
     private val safeDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {

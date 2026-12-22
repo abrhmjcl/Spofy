@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -353,6 +356,11 @@ private fun VerticalEqFaderPanel(
     onBandChange: (Int, Int) -> Unit
 ) {
     val latestOnBandChange by rememberUpdatedState(onBandChange)
+    val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
+    val railColor = if (isDark) Color(0xFF333338) else colors.textSecondary.copy(alpha = 0.24f)
+    val thumbOuterFill = if (isDark) Color.White else colors.surface
+    val thumbBorderColor = if (isDark) accentColor.copy(alpha = 0.15f) else accentColor
     val panelHeight = 168.dp
     val thumbRadiusDp = 9.dp
 
@@ -445,7 +453,7 @@ private fun VerticalEqFaderPanel(
 
                     pts.forEach { pt ->
                         drawRoundRect(
-                            color = Color(0xFF333338),
+                            color = railColor,
                             topLeft = Offset(pt.x - railW / 2f, vPad),
                             size = Size(railW, usableH),
                             cornerRadius = rRadius
@@ -460,7 +468,13 @@ private fun VerticalEqFaderPanel(
                                 cornerRadius = rRadius
                             )
                         }
-                        drawCircle(color = Color.White, radius = thumbR, center = pt)
+                        drawCircle(color = thumbOuterFill, radius = thumbR, center = pt)
+                        drawCircle(
+                            color = thumbBorderColor,
+                            radius = thumbR,
+                            center = pt,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
                         drawCircle(color = accentColor, radius = thumbR * 0.42f, center = pt)
                     }
                 }
@@ -483,13 +497,14 @@ private fun VerticalEqFaderPanel(
                                         val snapped = if (kotlin.math.abs(tenths) <= 4) 0 else tenths
                                         latestOnBandChange(idx, snapped)
                                     }
-                                    detectVerticalDragGestures(
-                                        onDragStart = { offset -> updateFromY(offset.y) },
-                                        onVerticalDrag = { change, _ ->
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        updateFromY(down.position.y)
+                                        verticalDrag(down.id) { change ->
                                             change.consume()
                                             updateFromY(change.position.y)
                                         }
-                                    )
+                                    }
                                 }
                         )
                     }
@@ -508,8 +523,8 @@ private fun VerticalEqFaderPanel(
                 val tenths = bandsTenthsDb.getOrElse(idx) { 0 }
                 val dbText = when {
                     tenths == 0 -> "0 dB"
-                    tenths > 0 -> "+${"%.1f".format(tenths / 10f)}"
-                    else -> "%.1f".format(tenths / 10f)
+                    tenths > 0 -> "+${"%.1f".format(tenths / 10f)} dB"
+                    else -> "${"%.1f".format(tenths / 10f)} dB"
                 }
                 Column(
                     modifier = Modifier.weight(1f),

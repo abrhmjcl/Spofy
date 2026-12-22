@@ -14,6 +14,11 @@ object SecurityGuard {
 
     private val IPV4_PATTERN = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
+    private val EXACT_REMOTE_HOSTS = setOf(
+        "lrclib.net",
+        "api.mymemory.translated.net"
+    )
+
     private val ALLOWED_REMOTE_DOMAINS = setOf(
         "googlevideo.com",
         "youtube.com",
@@ -21,9 +26,7 @@ object SecurityGuard {
         "ytimg.com",
         "ggpht.com",
         "googleusercontent.com",
-        "googleapis.com",
-        "lrclib.net",
-        "api.mymemory.translated.net"
+        "googleapis.com"
     )
 
     private val ALLOWED_CONTENT_AUTHORITIES = setOf(
@@ -43,7 +46,7 @@ object SecurityGuard {
         if (uri.port != -1 && uri.port != 443) return false
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
         if (host.isEmpty()) return false
-        val allowlisted = ALLOWED_REMOTE_DOMAINS.any { domain ->
+        val allowlisted = host in EXACT_REMOTE_HOSTS || ALLOWED_REMOTE_DOMAINS.any { domain ->
             host == domain || host.endsWith(".$domain")
         }
         if (host == "localhost" || isIpLiteralHost(host)) return false

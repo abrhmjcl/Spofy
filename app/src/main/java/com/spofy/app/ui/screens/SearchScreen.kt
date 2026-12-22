@@ -176,6 +176,7 @@ fun SearchScreen(
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onOpenTrackActions: (TrackEntity) -> Unit,
     onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
+    onSetFavoriteTracks: (List<TrackEntity>, Boolean) -> Unit = { _, _ -> },
     onToggleFavoriteRecent: (RecentSearchEntry) -> Unit = {},
     savedTrackIds: Set<String> = favoriteTrackIds,
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
@@ -1028,6 +1029,7 @@ fun SearchScreen(
             onPlayTrack = onPlayTrack,
             onOpenTrackActions = onOpenTrackActions,
             onToggleFavoriteTrack = onToggleFavoriteTrack,
+            onSetFavoriteTracks = onSetFavoriteTracks,
             onOpenSaveToPlaylist = onOpenSaveToPlaylist,
             onOpenAlbum = onOpenAlbum,
             onOpenArtistByName = onOpenArtistByName
@@ -1047,6 +1049,7 @@ fun SearchDetailModalSheet(
     favoriteTrackIds: Set<String> = emptySet(),
     savedTrackIds: Set<String> = favoriteTrackIds,
     onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
+    onSetFavoriteTracks: (List<TrackEntity>, Boolean) -> Unit = { _, _ -> },
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
     onOpenArtistByName: (String) -> Unit = {},
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit = {},
@@ -1929,13 +1932,7 @@ fun SearchDetailModalSheet(
                                         }
                                         IconButton(
                                             onClick = {
-                                                if (allLiked) {
-                                                    uniqueDetailTracks.forEach { onToggleFavoriteTrack(it) }
-                                                } else {
-                                                    uniqueDetailTracks
-                                                        .filter { it.id !in favoriteTrackIds }
-                                                        .forEach { onToggleFavoriteTrack(it) }
-                                                }
+                                                onSetFavoriteTracks(uniqueDetailTracks, !allLiked)
                                             },
                                             enabled = uniqueDetailTracks.isNotEmpty(),
                                             modifier = Modifier.size(44.dp)
@@ -1970,7 +1967,6 @@ fun SearchDetailModalSheet(
                                                 onClick = {
                                                     val shuffled = uniqueDetailTracks.shuffled()
                                                     onPlayTrack(shuffled.first(), shuffled)
-                                                    onCloseDetail()
                                                 },
                                                 modifier = Modifier.size(44.dp)
                                             ) {
@@ -1988,7 +1984,6 @@ fun SearchDetailModalSheet(
                                                     .background(colors.accentPrimary)
                                                     .tactileClickable(reduceMotion = reduceMotion) {
                                                         onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
-                                                        onCloseDetail()
                                                     },
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -2031,7 +2026,6 @@ fun SearchDetailModalSheet(
                                     .fillMaxWidth()
                                     .clickable {
                                         onPlayTrack(track, uniqueDetailTracks)
-                                        onCloseDetail()
                                     }
                                     .padding(start = 18.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2142,7 +2136,6 @@ fun SearchDetailModalSheet(
                                     .background(colors.accentPrimary)
                                     .tactileClickable(reduceMotion = reduceMotion) {
                                         onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
-                                        onCloseDetail()
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2281,8 +2274,8 @@ private fun ArtistDiscographyOverlay(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(vertical = 12.dp)
                 .horizontalScroll(discogChipScroll)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             LiquidGlidingPillRow(
                 labels = discogLabels,
@@ -2292,7 +2285,8 @@ private fun ArtistDiscographyOverlay(
                 pillHeight = 36.dp,
                 horizontalSpacing = 8.dp,
                 horizontalPadding = 16.dp,
-                onSelect = { idx -> selectedTabIdx = idx }
+                onSelect = { idx -> selectedTabIdx = idx },
+                modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
 
