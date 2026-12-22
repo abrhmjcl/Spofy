@@ -976,11 +976,51 @@ fun MixedPlayFab(
 }
 
 @Composable
+fun ProfileAvatarImageOrLogo(
+    avatarPath: String?,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val resolvedFile = remember(avatarPath, context) {
+        avatarPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val f = java.io.File(raw)
+            if (f.isFile && f.length() > 0L && com.spofy.app.core.security.SecurityGuard.isWithinDirectory(context.filesDir, f)) f else null
+        }
+    }
+    if (resolvedFile != null) {
+        AsyncImage(
+            model = remember(resolvedFile, size) {
+                ImageRequest.Builder(context)
+                    .data(resolvedFile)
+                    .crossfade(false)
+                    .build()
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+        )
+    } else {
+        Image(
+            painter = painterResource(id = R.drawable.spofy_logo),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+        )
+    }
+}
+
+@Composable
 fun ProfileAvatarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     profileName: String = "Spofy",
-    accentIndex: Int = 0
+    accentIndex: Int = 0,
+    avatarPath: String? = null
 ) {
     Box(
         modifier = modifier
@@ -993,13 +1033,9 @@ fun ProfileAvatarButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.spofy_logo),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
+        ProfileAvatarImageOrLogo(
+            avatarPath = avatarPath,
+            size = 34.dp
         )
     }
 }

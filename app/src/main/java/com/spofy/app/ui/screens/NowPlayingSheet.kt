@@ -858,8 +858,12 @@ private fun SpotifyLiquidPlayerContent(
                 .padding(vertical = if (hasPlaybackError) 4.dp else 8.dp)
                 .aspectRatio(1f)
                 .graphicsLayer {
-                    scaleX = artScale
-                    scaleY = artScale
+                    val p = (scrollState.value.toFloat() / stickyThresholdPx.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val scrollScale = 1f - p * 0.14f
+                    scaleX = artScale * scrollScale
+                    scaleY = artScale * scrollScale
+                    alpha = 1f - p * 0.45f
+                    translationY = p * 22.dp.toPx()
                 }
                 .shadow(10.dp, RoundedCornerShape(14.dp), clip = false)
                 .clip(RoundedCornerShape(14.dp))
@@ -1366,11 +1370,15 @@ private fun KaraokeLyricsTab(
         }
     }
     val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && lines.isNotEmpty()
-    // Keep intro or paused view gracefully lit on line 0 instead of flat dead grey
-    val visualFocusIdx = if (rawActiveIdx >= 0) rawActiveIdx else if (lines.isNotEmpty()) 0 else -1
+    // For synced lyrics, keep intro gracefully lit on line 0; for unsynced plain lyrics stay completely still.
+    val visualFocusIdx = if (isSynced) {
+        if (rawActiveIdx >= 0) rawActiveIdx else if (lines.isNotEmpty()) 0 else -1
+    } else {
+        -1
+    }
 
-    LaunchedEffect(rawActiveIdx, manualPauseAutoScroll) {
-        if (!manualPauseAutoScroll && rawActiveIdx >= 0 && rawActiveIdx < lines.size) {
+    LaunchedEffect(rawActiveIdx, manualPauseAutoScroll, isSynced) {
+        if (isSynced && !manualPauseAutoScroll && rawActiveIdx >= 0 && rawActiveIdx < lines.size) {
             val viewportH = listState.layoutInfo.viewportSize.height
             val centerOffset = if (viewportH > 0) -(viewportH / 3) else 0
             listState.animateScrollToItem(rawActiveIdx, scrollOffset = centerOffset)
@@ -1408,16 +1416,36 @@ private fun KaraokeLyricsTab(
                     contentPadding = PaddingValues(top = 56.dp, bottom = 140.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
+                    if (!isSynced) {
+                        item(key = "plain_lyrics_notice", contentType = "notice") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = "Lirik tidak tersinkronisasi",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     itemsIndexed(
                         items = lines,
                         key = { idx, line -> "lyr_${idx}_${line.startMs}" },
                         contentType = { _, _ -> "lyric_line" }
                     ) { idx, line ->
-                        val isActive = idx == rawActiveIdx
-                        val isIntroFocus = rawActiveIdx < 0 && idx == 0
+                        val isActive = isSynced && idx == rawActiveIdx
+                        val isIntroFocus = isSynced && rawActiveIdx < 0 && idx == 0
                         val dist = if (visualFocusIdx >= 0) kotlin.math.abs(idx - visualFocusIdx) else 3
                         val targetScale = when {
-                            reduceMotion -> 1.0f
+                            reduceMotion || !isSynced -> 1.0f
                             isActive -> 1.0f
                             isIntroFocus -> 0.98f
                             dist == 1 -> 0.94f
@@ -1425,6 +1453,7 @@ private fun KaraokeLyricsTab(
                             else -> 0.89f
                         }
                         val targetAlpha = when {
+                            !isSynced -> 0.90f
                             isActive -> 1.0f
                             isIntroFocus -> 0.82f
                             dist == 1 -> 0.54f
@@ -1469,9 +1498,9 @@ private fun KaraokeLyricsTab(
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
                             val lyricStyle = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = if (isActive || isIntroFocus) 27.sp else 24.sp,
-                                lineHeight = if (isActive || isIntroFocus) 35.sp else 32.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (!isSynced) 21.sp else if (isActive || isIntroFocus) 27.sp else 24.sp,
+                                lineHeight = if (!isSynced) 29.sp else if (isActive || isIntroFocus) 35.sp else 32.sp,
+                                fontWeight = if (!isSynced) FontWeight.SemiBold else FontWeight.ExtraBold,
                                 letterSpacing = (-0.3).sp
                             )
                             val translatedLine = if (lyricsState.showTranslation) {
@@ -1511,7 +1540,7 @@ private fun KaraokeLyricsTab(
                     }
                 }
 
-                if (manualPauseAutoScroll && rawActiveIdx >= 0) {
+                if (isSynced && manualPauseAutoScroll && rawActiveIdx >= 0) {
                     Surface(
                         color = Color.White,
                         shape = CircleShape,
@@ -2139,7 +2168,7 @@ private fun QueueTabContent(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Acak dari:",
+                            text = "Shuffling dari:",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFFB3B3B3)
                         )
@@ -2344,7 +2373,31 @@ private fun QueueTabContent(
                                                     },
                                                     onDragEnd = {
                                                         val startIdx = dragStartUpIdx
-                                                        val finalList = latestLocalUpcoming
+                                                        val layout = listState.layoutInfo
+                                                        val endInfo = layout.visibleItemsInfo.firstOrNull { it.key == itemKey }
+                                                        val endItemH = endInfo?.size?.toFloat() ?: dragItemHeightPx
+                                                        val endMaxTop = (layout.viewportEndOffset - endItemH)
+                                                            .coerceAtLeast(layout.viewportStartOffset.toFloat())
+                                                        val endClampedTop = (dragInitialTopPx + dragDeltaY)
+                                                            .coerceIn(layout.viewportStartOffset.toFloat(), endMaxTop)
+                                                        val baseList = latestLocalUpcoming
+                                                        val curEndIdx = baseList.indexOfFirst { it.id == item.id }
+                                                        // If user dropped right at the top/bottom edge, guarantee final swap with index 0 or lastIndex.
+                                                        val finalList = when {
+                                                            curEndIdx == 1 && endClampedTop <= layout.viewportStartOffset + 6f -> {
+                                                                baseList.toMutableList().apply {
+                                                                    val moved = removeAt(curEndIdx)
+                                                                    add(0, moved)
+                                                                }.also { localUpcoming = it }
+                                                            }
+                                                            curEndIdx == baseList.lastIndex - 1 && baseList.size > 1 && endClampedTop >= endMaxTop - 6f -> {
+                                                                baseList.toMutableList().apply {
+                                                                    val moved = removeAt(curEndIdx)
+                                                                    add(size, moved)
+                                                                }.also { localUpcoming = it }
+                                                            }
+                                                            else -> baseList
+                                                        }
                                                         val finalIdx = finalList.indexOfFirst { it.id == item.id }
                                                         if (startIdx >= 0 && finalIdx >= 0 && startIdx != finalIdx) {
                                                             val insertBeforeId = finalList.getOrNull(finalIdx + 1)?.id
@@ -2393,7 +2446,7 @@ private fun QueueTabContent(
                                                         dragDeltaY = (dragDeltaY + dragAmount).coerceIn(minDelta, maxDelta)
                                                         val clampedTop = (dragInitialTopPx + dragDeltaY)
                                                             .coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
-                                                        val desiredCenterY = clampedTop + itemH / 2f
+                                                        val clampedBottom = clampedTop + itemH
                                                         val curList = latestLocalUpcoming
                                                         val curIdx = curList.indexOfFirst { it.id == item.id }
                                                         if (curIdx == -1) return@detectVerticalDragGestures
@@ -2408,11 +2461,14 @@ private fun QueueTabContent(
                                                         }
 
                                                         val nowMs = android.os.SystemClock.uptimeMillis()
-                                                        if (nowMs - lastSwapWallMs < 120L) return@detectVerticalDragGestures
-                                                        // 40% / 60% hysteresis prevents midpoint oscillation while reordering
+                                                        // Edge-reachable thresholds avoid the viewportStartOffset clamp blocking swaps into row 0 / last row.
+                                                        val atTopEdge = prevInfo != null && clampedTop <= layout.viewportStartOffset + 4f
+                                                        val atBottomEdge = nextInfo != null && clampedTop >= maxTop - 4f
+                                                        val isEdgeSnap = atTopEdge || atBottomEdge
+                                                        if (!isEdgeSnap && nowMs - lastSwapWallMs < 80L) return@detectVerticalDragGestures
                                                         val swapTargetIdx = when {
-                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size * 0.40f -> curIdx - 1
-                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size * 0.60f -> curIdx + 1
+                                                            prevInfo != null && (atTopEdge || clampedTop < prevInfo.offset + prevInfo.size * 0.35f) -> curIdx - 1
+                                                            nextInfo != null && (atBottomEdge || clampedBottom > nextInfo.offset + nextInfo.size * 0.65f) -> curIdx + 1
                                                             else -> -1
                                                         }
                                                         if (swapTargetIdx in curList.indices && swapTargetIdx != curIdx) {
@@ -2472,7 +2528,7 @@ private fun QueueTabContent(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Acak",
+                            text = "Shuffle",
                             style = MaterialTheme.typography.labelLarge,
                             color = shuffleColor
                         )

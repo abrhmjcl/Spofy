@@ -16,7 +16,16 @@ import com.spofy.app.data.db.CrossfadeCurve
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
+
+@Immutable
+data class FollowedArtist(
+    val name: String,
+    val browseId: String = "",
+    val artworkUri: String? = null
+)
 
 private val Context.spofyDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "spofy_prefs",
@@ -37,7 +46,10 @@ data class UserPreferences(
     val vocalReductionLevel: Int = 0, // 0..100 integer percent
     val profileName: String = "Spofy User",
     val profileBio: String = "",
-    val profileAvatarAccent: Int = 0
+    val profileAvatarAccent: Int = 0,
+    val profileAvatarPath: String? = null,
+    val followedArtists: List<FollowedArtist> = emptyList(),
+    val offlineTrackOrder: List<String> = emptyList()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -59,6 +71,9 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val PROFILE_BIO = stringPreferencesKey("profile_bio")
         val PROFILE_AVATAR_ACCENT = intPreferencesKey("profile_avatar_accent")
+        val PROFILE_AVATAR_PATH = stringPreferencesKey("profile_avatar_path")
+        val FOLLOWED_ARTISTS = stringPreferencesKey("followed_artists_json")
+        val OFFLINE_TRACK_ORDER = stringPreferencesKey("offline_track_order_json")
     }
 
     val preferences: Flow<UserPreferences> = context.spofyDataStore.data
@@ -96,7 +111,10 @@ class PreferencesRepository(private val context: Context) {
             vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
             profileName = prefs[Keys.PROFILE_NAME]?.trim()?.takeIf { it.isNotBlank() }?.take(80) ?: "Spofy User",
             profileBio = prefs[Keys.PROFILE_BIO]?.trim()?.take(240).orEmpty(),
-            profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5)
+            profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5),
+            profileAvatarPath = prefs[Keys.PROFILE_AVATAR_PATH]?.trim()?.takeIf { it.isNotBlank() },
+            followedArtists = decodeFollowedArtists(prefs[Keys.FOLLOWED_ARTISTS]),
+            offlineTrackOrder = decodeStringList(prefs[Keys.OFFLINE_TRACK_ORDER])
         )
     }
 
@@ -184,5 +202,89 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.PROFILE_BIO] = bio.trim().take(80)
             it[Keys.PROFILE_AVATAR_ACCENT] = accentIndex.coerceIn(0, 5)
         }
+    }
+
+    suspend fun setProfileAvatarPath(absolutePath: String?) {
+        context.spofyDataStore.edit {
+            if (absolutePath.isNullOrBlank()) {
+                it.remove(Keys.PROFILE_AVATAR_PATH)
+            } else {
+                it[Keys.PROFILE_AVATAR_PATH] = absolutePath
+            }
+        }
+    }
+
+    suspend fun setFollowedArtists(artists: List<FollowedArtist>) {
+        val clean = artists
+            .mapNotNull { artist ->
+                val name = artist.name.trim()
+                if (name.isBlank()) null else artist.copy(
+                    name = name.take(100),
+                    browseId = artist.browseId.trim().take(120),
+                    artworkUri = artist.artworkUri?.trim()?.takeIf { it.isNotBlank() && it.length <= 1024 }
+                )
+            }
+            .distinctBy { it.name.lowercase(java.util.Locale.ROOT) }
+            .take(100)
+        val arr = JSONArray()
+        clean.forEach { artist ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", artist.name)
+                    if (artist.browseId.isNotBlank()) put("browseId", artist.browseId)
+                    if (!artist.artworkUri.isNullOrBlank()) put("artworkUri", artist.artworkUri)
+                }
+            )
+        }
+        context.spofyDataStore.edit { it[Keys.FOLLOWED_ARTISTS] = arr.toString() }
+    }
+
+    private fun decodeFollowedArtists(raw: String?): List<FollowedArtist> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<FollowedArtist>(minOf(arr.length(), 100))
+            val seen = HashSet<String>()
+            for (i in 0 until minOf(arr.length(), 100)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                if (name.isBlank()) continue
+                val key = name.lowercase(java.util.Locale.ROOT)
+                if (!seen.add(key)) continue
+                out.add(
+                    FollowedArtist(
+                        name = name.take(100),
+                        browseId = obj.optString("browseId", "").trim().take(120),
+                        artworkUri = obj.optString("artworkUri", "").trim().takeIf { it.isNotBlank() && it.length <= 1024 }
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun setOfflineTrackOrder(trackIds: List<String>) {
+        val clean = trackIds
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.length <= 200 }
+            .distinct()
+            .take(500)
+        val arr = JSONArray()
+        clean.forEach { arr.put(it) }
+        context.spofyDataStore.edit { it[Keys.OFFLINE_TRACK_ORDER] = arr.toString() }
+    }
+
+    private fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<String>(minOf(arr.length(), 500))
+            val seen = HashSet<String>()
+            for (i in 0 until minOf(arr.length(), 500)) {
+                val id = arr.optString(i, "").trim()
+                if (id.isNotBlank() && seen.add(id)) out.add(id)
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 }

@@ -1,5 +1,11 @@
 package com.spofy.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +67,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +79,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -118,6 +126,7 @@ fun HomeScreen(
     bottomReserve: Dp,
     profileName: String = "Spofy",
     profileAvatarAccent: Int = 0,
+    profileAvatarPath: String? = null,
     playlists: List<PlaylistEntity> = emptyList(),
     playlistTracksMap: Map<String, List<PlaylistTrackRow>> = emptyMap(),
     recentHistory: List<RecentHistoryRow> = emptyList(),
@@ -282,6 +291,12 @@ fun HomeScreen(
     }
     val remainderTracks = remember(uniqueTracks) { uniqueTracks.drop(5).ifEmpty { uniqueTracks } }
 
+    val homeScrolled by remember(listState) {
+        androidx.compose.runtime.derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 20
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Spotify-parity 1-row inline sticky header: Avatar + Filter Pills + compact EQ trigger
         Row(
@@ -294,7 +309,8 @@ fun HomeScreen(
             ProfileAvatarButton(
                 onClick = onOpenDrawer,
                 profileName = profileName,
-                accentIndex = profileAvatarAccent
+                accentIndex = profileAvatarAccent,
+                avatarPath = profileAvatarPath
             )
             val chipScrollState = rememberScrollState()
             Row(
@@ -326,6 +342,9 @@ fun HomeScreen(
                     modifier = Modifier.size(21.dp)
                 )
             }
+        }
+        AnimatedVisibility(visible = homeScrolled) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
         }
 
         val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
@@ -1335,6 +1354,13 @@ fun Top50ChartOverlay(
         }
     }
 
+    val top50ListState = rememberLazyListState()
+    val showTop50Sticky by remember {
+        derivedStateOf {
+            top50ListState.firstVisibleItemIndex > 0 || top50ListState.firstVisibleItemScrollOffset > 380
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1353,6 +1379,7 @@ fun Top50ChartOverlay(
             )
     ) {
         LazyColumn(
+            state = top50ListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomReserve + 12.dp)
         ) {
@@ -1460,6 +1487,17 @@ fun Top50ChartOverlay(
                         Box(
                             modifier = Modifier
                                 .size(196.dp)
+                                .graphicsLayer {
+                                    val off = if (top50ListState.firstVisibleItemIndex == 0) {
+                                        top50ListState.firstVisibleItemScrollOffset.toFloat()
+                                    } else 600f
+                                    val p = (off / 460f).coerceIn(0f, 1f)
+                                    val s = 1f - p * 0.24f
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = 1f - p * 0.78f
+                                    translationY = off * 0.20f
+                                }
                                 .shadow(18.dp, RoundedCornerShape(6.dp))
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(Brush.verticalGradient(cardGradient))
@@ -1569,7 +1607,7 @@ fun Top50ChartOverlay(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Shuffle,
-                                    contentDescription = "Putar acak",
+                                    contentDescription = "Putar shuffle",
                                     tint = colors.accentPrimary,
                                     modifier = Modifier.size(26.dp)
                                 )
@@ -1697,6 +1735,58 @@ fun Top50ChartOverlay(
             }
         }
 
+        AnimatedVisibility(
+            visible = showTop50Sticky,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(backdropTop.copy(alpha = 0.96f))
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = Color.White)
+                }
+                Text(
+                    text = sheetTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (displayedTracks.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentPrimary)
+                            .clickable {
+                                displayedTracks.firstOrNull()?.let { onPlayTrack(it, displayedTracks) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar Top 50",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         if (showMenuSheet) {
             ModalBottomSheet(
                 onDismissRequest = { showMenuSheet = false },
@@ -1783,7 +1873,7 @@ fun Top50ChartOverlay(
                     )
                     Top50SheetActionRow(
                         icon = Icons.Rounded.Shuffle,
-                        label = "Putar acak",
+                        label = "Putar shuffle",
                         onClick = {
                             showMenuSheet = false
                             if (displayedTracks.isNotEmpty()) {

@@ -66,6 +66,7 @@ import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.TopArtistRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.db.escapeSqlLike
+import com.spofy.app.data.preferences.FollowedArtist
 import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.data.remote.ArtistSummary
@@ -611,6 +612,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var homeRecsJob: Job? = null
     private var translateJob: Job? = null
     private var translateRequestGen = 0L
+    private var artistPickerJob: Job? = null
+    private val _artistPickerResults = MutableStateFlow<List<ArtistSummary>>(emptyList())
+    val artistPickerResults: StateFlow<List<ArtistSummary>> = _artistPickerResults.asStateFlow()
+    private val _artistPickerLoading = MutableStateFlow(false)
+    val artistPickerLoading: StateFlow<Boolean> = _artistPickerLoading.asStateFlow()
+    private val _artistPickerError = MutableStateFlow<String?>(null)
+    val artistPickerError: StateFlow<String?> = _artistPickerError.asStateFlow()
     private val homeSessionSeed: Long = System.currentTimeMillis() xor kotlin.random.Random.nextLong()
     private var homeRecsAttemptedSeed: Boolean = false
 
@@ -1532,17 +1540,40 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         return if (jt >= 1.0) "%.1f jt pelanggan".format(jt) else "${count / 1_000L} rb pelanggan"
     }
 
-    fun openArtistByName(rawArtistName: String) {
+    fun openArtistForTrack(track: TrackEntity) {
+        openArtistByName(rawArtistName = track.artist, seedTrack = track)
+    }
+
+    fun openArtistByName(rawArtistName: String, seedTrack: TrackEntity? = null) {
         val primaryName = AutoQueueRecommender.primaryArtist(rawArtistName)
         if (primaryName.isBlank()) return
 
-        // Reuse exact matching cached artist summary immediately when available
-        val cachedArtist = _searchState.value.artists.firstOrNull {
-            it.name.equals(primaryName, ignoreCase = true)
+        // Infer the originating track when clicking an artist label anywhere inside the app
+        // so same-name artists (e.g. "Citizen" vs "CITIZEN") resolve to the exact channel.
+        val effectiveSeed = seedTrack ?: sequenceOf(
+            _activeTrack.value,
+            _queue.value.firstOrNull { AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true) },
+            _searchState.value.onlineTracks.firstOrNull { AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true) },
+            _searchState.value.detailTracks.firstOrNull { AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true) },
+            _homeState.value.tracks.firstOrNull { AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true) },
+            favoriteTracks.value.firstOrNull { AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true) }
+        ).firstOrNull {
+            it != null && AutoQueueRecommender.primaryArtist(it.artist).equals(primaryName, ignoreCase = true)
         }
-        if (cachedArtist != null) {
-            openArtistDetail(cachedArtist)
-            return
+        val seedVideoId = effectiveSeed?.takeIf { it.sourceType == SourceType.YT_MUSIC }
+            ?.externalId
+            ?.trim()
+            ?.removePrefix("yt_")
+            ?.takeIf { it.isNotBlank() }
+
+        // Only reuse cached artist list immediately when there is no track context to disambiguate
+        // AND the artist name matches case-sensitively.
+        if (seedVideoId == null) {
+            val cachedArtist = _searchState.value.artists.firstOrNull { it.name == primaryName }
+            if (cachedArtist != null) {
+                openArtistDetail(cachedArtist)
+                return
+            }
         }
 
         detailJob?.cancel()
@@ -1561,7 +1592,12 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             )
             val region = userPrefs.value.chartRegion
             val foundArtist = try {
-                ytClient.search(primaryName, SearchFilterMode.ARTISTS, region).artists.firstOrNull()
+                ytClient.resolveArtistForTrack(
+                    trackId = seedVideoId,
+                    trackTitle = effectiveSeed?.title,
+                    artistName = primaryName,
+                    region = region
+                )
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -2832,10 +2868,39 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun unpinOrDeleteOffline(trackId: String) {
+    fun unpinOrDeleteOffline(trackId: String, title: String? = null) {
         viewModelScope.launch {
             offlineDownloads.deleteCachedAsset(trackId)
-            showBanner("Cache offline dihapus.")
+            val curOrder = userPrefs.value.offlineTrackOrder
+            if (trackId in curOrder) {
+                prefsRepo.setOfflineTrackOrder(curOrder.filterNot { it == trackId })
+            }
+            val msg = if (!title.isNullOrBlank()) "\"$title\" dihapus dari Offline." else "Lagu offline dihapus."
+            showBanner(msg)
+        }
+    }
+
+    fun saveOfflineTrackOrder(orderedTrackIds: List<String>) {
+        viewModelScope.launch {
+            prefsRepo.setOfflineTrackOrder(orderedTrackIds)
+        }
+    }
+
+    fun playOfflineTrack(trackId: String, orderedTrackIds: List<String>) {
+        viewModelScope.launch {
+            val lookupIds = (listOf(trackId) + orderedTrackIds).distinct()
+            val orderedTracks = withContext(Dispatchers.IO) {
+                val map = runCatching { dao.getTracksByIds(lookupIds) }
+                    .getOrDefault(emptyList())
+                    .associateBy { it.id }
+                lookupIds.mapNotNull { map[it] }
+            }
+            val target = orderedTracks.firstOrNull { it.id == trackId }
+            if (target != null) {
+                playTrack(target, orderedTracks)
+            } else {
+                showBanner("File lagu offline tidak ditemukan.")
+            }
         }
     }
 
@@ -2851,6 +2916,247 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setProfile(name, bio, accentIndex)
             showBanner("Profil diperbarui.")
+        }
+    }
+
+    fun updateProfileAvatar(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = app.contentResolver.getType(uri).orEmpty()
+                    if (mime.isNotBlank() && !mime.startsWith("image/")) {
+                        throw IllegalArgumentException("File harus berupa gambar.")
+                    }
+                    val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        val src = android.graphics.ImageDecoder.createSource(app.contentResolver, uri)
+                        android.graphics.ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                            val maxDim = maxOf(info.size.width, info.size.height)
+                            if (maxDim > 512) {
+                                val scale = 512f / maxDim.toFloat()
+                                decoder.setTargetSize(
+                                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                                    (info.size.height * scale).toInt().coerceAtLeast(1)
+                                )
+                            }
+                            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        }
+                    } else {
+                        val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        app.contentResolver.openInputStream(uri)?.use {
+                            android.graphics.BitmapFactory.decodeStream(it, null, boundsOpts)
+                        }
+                        var sample = 1
+                        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                        while (maxDim / sample > 1024) sample *= 2
+                        val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                        val raw = app.contentResolver.openInputStream(uri)?.use {
+                            android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts)
+                        } ?: throw IllegalStateException("Tidak dapat membaca gambar.")
+                        val curMax = maxOf(raw.width, raw.height)
+                        if (curMax > 512) {
+                            val scale = 512f / curMax.toFloat()
+                            val scaled = android.graphics.Bitmap.createScaledBitmap(
+                                raw,
+                                (raw.width * scale).toInt().coerceAtLeast(1),
+                                (raw.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                            if (scaled !== raw) raw.recycle()
+                            scaled
+                        } else {
+                            raw
+                        }
+                    }
+                    val dir = app.filesDir
+                    val target = java.io.File(dir, "profile_avatar_${System.currentTimeMillis()}.jpg")
+                    val tmp = java.io.File(dir, "${target.name}.tmp")
+                    try {
+                        java.io.FileOutputStream(tmp).use { out ->
+                            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)) {
+                                throw IllegalStateException("Gagal menyimpan gambar profil.")
+                            }
+                        }
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                        // Clean up previous internal avatar files after atomic swap
+                        dir.listFiles()?.forEach { f ->
+                            if (f.name.startsWith("profile_avatar_") && f.name.endsWith(".jpg") && f.name != target.name) {
+                                f.delete()
+                            }
+                        }
+                        target.absolutePath
+                    } finally {
+                        if (tmp.exists()) tmp.delete()
+                        bitmap.recycle()
+                    }
+                }
+            }
+            savedPath.onSuccess { path ->
+                prefsRepo.setProfileAvatarPath(path)
+                showBanner("Foto profil diperbarui.")
+            }.onFailure { err ->
+                showBanner(err.message ?: "Gagal memperbarui foto profil.")
+            }
+        }
+    }
+
+    fun clearProfileAvatar() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    app.filesDir.listFiles()?.forEach { f ->
+                        if (f.name.startsWith("profile_avatar_") && f.name.endsWith(".jpg")) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+            prefsRepo.setProfileAvatarPath(null)
+            showBanner("Foto profil dihapus.")
+        }
+    }
+
+    fun saveFollowedArtists(artists: List<FollowedArtist>) {
+        viewModelScope.launch {
+            prefsRepo.setFollowedArtists(artists)
+            showBanner(
+                if (artists.isEmpty()) "Daftar artis diperbarui."
+                else "${artists.size} artis tersimpan di Koleksi."
+            )
+        }
+    }
+
+    fun searchArtistsForPicker(rawQuery: String) {
+        artistPickerJob?.cancel()
+        val trimmed = rawQuery.trim()
+        artistPickerJob = viewModelScope.launch {
+            _artistPickerError.value = null
+            if (trimmed.isNotEmpty() && trimmed.length < 2) {
+                _artistPickerLoading.value = false
+                return@launch
+            }
+            if (trimmed.isNotEmpty()) delay(280L)
+            _artistPickerLoading.value = true
+            if (trimmed.isEmpty()) {
+                fun isValidArtist(raw: String): Boolean {
+                    val clean = raw.trim()
+                    return clean.isNotBlank() &&
+                        !clean.equals("Unknown Artist", ignoreCase = true) &&
+                        !clean.equals("<unknown>", ignoreCase = true) &&
+                        !clean.equals("Various Artists", ignoreCase = true)
+                }
+
+                // Always build taste candidates dynamically from current listening history, favorites, and top artists.
+                val seedMap = LinkedHashMap<String, ArtistSummary>()
+                fun addLocalSeed(rawName: String, art: String?) {
+                    val name = AutoQueueRecommender.primaryArtist(rawName).trim()
+                    if (!isValidArtist(name)) return
+                    val key = name.lowercase(java.util.Locale.ROOT)
+                    val prev = seedMap[key]
+                    if (prev == null) {
+                        seedMap[key] = ArtistSummary(id = name, name = name, url = "", artworkUri = art?.takeIf { it.isNotBlank() }, subscriberCount = 0L)
+                    } else if (prev.artworkUri.isNullOrBlank() && !art.isNullOrBlank()) {
+                        seedMap[key] = prev.copy(artworkUri = art)
+                    }
+                }
+                topArtists.value.forEach { addLocalSeed(it.artist, it.sampleArtworkUri) }
+                recentHistory.value.take(30).forEach { addLocalSeed(it.track.artist, it.track.artworkUri) }
+                favoriteTracks.value.take(25).forEach { addLocalSeed(it.artist, it.artworkUri) }
+                userPrefs.value.followedArtists.forEach { addLocalSeed(it.name, it.artworkUri) }
+
+                val seedNames = seedMap.values.map { it.name }.take(3)
+                val locale = inferRecentHistoryLocale()
+                val regionalQuery = when {
+                    locale == QueueLocale.INDONESIAN -> "artis indonesia populer terbaru"
+                    locale == QueueLocale.NON_INDONESIAN -> "popular indie pop rock artists"
+                    userPrefs.value.chartRegion.equals("ID", ignoreCase = true) -> "artis populer indonesia"
+                    else -> "popular artists"
+                }
+                val queries = buildList {
+                    seedNames.take(2).forEach { add(it) }
+                    add(regionalQuery)
+                }.distinct()
+
+                val onlineMap = LinkedHashMap<String, ArtistSummary>()
+                for (q in queries) {
+                    if (!isActive) return@launch
+                    val res = try {
+                        ytClient.search(q, SearchFilterMode.ARTISTS, userPrefs.value.chartRegion)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    res?.artists.orEmpty()
+                        .filter { isValidArtist(it.name) }
+                        .forEach { art ->
+                            val key = art.name.trim().lowercase(java.util.Locale.ROOT)
+                            val prev = onlineMap[key]
+                            if (prev == null || (prev.artworkUri.isNullOrBlank() && !art.artworkUri.isNullOrBlank())) {
+                                onlineMap[key] = art
+                            }
+                        }
+                }
+                if (!isActive) return@launch
+
+                // Enrich local taste seeds with crisp online artist portraits when available, then append related online artists.
+                val prioritizedTaste = seedMap.values.map { local ->
+                    val online = onlineMap[local.name.lowercase(java.util.Locale.ROOT)]
+                    if (online != null) {
+                        local.copy(
+                            id = online.id.ifBlank { local.id },
+                            url = online.url.ifBlank { local.url },
+                            artworkUri = online.artworkUri?.takeIf { it.isNotBlank() } ?: local.artworkUri,
+                            subscriberCount = online.subscriberCount
+                        )
+                    } else {
+                        local
+                    }
+                }
+                val homeFallback = _homeState.value.tracks.mapNotNull { tr ->
+                    val primary = AutoQueueRecommender.primaryArtist(tr.artist).trim()
+                    if (!isValidArtist(primary)) null
+                    else ArtistSummary(id = primary, name = primary, url = "", artworkUri = tr.artworkUri, subscriberCount = 0L)
+                }
+                val relatedExtras = onlineMap.values
+                    .filterNot { seedMap.containsKey(it.name.trim().lowercase(java.util.Locale.ROOT)) }
+                    .shuffled()
+                val merged = (prioritizedTaste + relatedExtras + homeFallback)
+                    .distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+                    .take(42)
+
+                _artistPickerResults.value = merged
+                _artistPickerLoading.value = false
+                _artistPickerError.value = if (merged.isEmpty()) {
+                    "Tidak dapat memuat daftar artis. Periksa koneksi lalu coba lagi."
+                } else {
+                    null
+                }
+                return@launch
+            }
+
+            val bundle = try {
+                ytClient.search(trimmed, SearchFilterMode.ARTISTS, userPrefs.value.chartRegion)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (!isActive) return@launch
+            val fetched = bundle?.artists.orEmpty()
+                .filter { it.name.isNotBlank() && !it.name.equals("Unknown Artist", ignoreCase = true) }
+                .distinctBy { it.name.lowercase(java.util.Locale.ROOT) }
+            _artistPickerResults.value = fetched
+            _artistPickerLoading.value = false
+            _artistPickerError.value = if (fetched.isEmpty()) {
+                "Artis \"$trimmed\" tidak ditemukan."
+            } else {
+                null
+            }
         }
     }
 
@@ -2930,7 +3236,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             title = title,
             query = queryKey,
             accentHex = accentHex,
-            isLoading = seedTracks.isEmpty(),
+            isLoading = seedTracks.size < 50,
             tracks = seedTracks
         )
         top50Job = viewModelScope.launch {
@@ -4022,6 +4328,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         autoQueueJob?.cancel()
         studioSearchJob?.cancel()
         transitionOpenJob?.cancel()
+        artistPickerJob?.cancel()
         studioEngine.disposePreview("viewmodel_cleared")
         val ctrl = mediaController
         val listener = playerListener
