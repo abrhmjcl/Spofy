@@ -165,6 +165,7 @@ import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.core.design.SpofyTheme
 import com.spofy.app.core.state.PlaybackLifecycleState
 import com.spofy.app.core.state.PlaybackSessionModel
+import com.spofy.app.data.db.OfflineStatus
 import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.ui.HomeFilterMode
@@ -366,10 +367,16 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     var actionTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
     var saveToPlaylistTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var saveSheetTitle by remember { mutableStateOf("Tersimpan di") }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistDraftName by remember { mutableStateOf("") }
     var actionPlaylistContext by remember { mutableStateOf<Triple<String, String, String>?>(null) } // entryId, trackTitle, playlistName
     var lastRemoveActionMs by remember { mutableLongStateOf(0L) }
+    val cachedOfflineTrackIds = remember(offlineAssets) {
+        offlineAssets
+            .filter { it.asset.status == OfflineStatus.CACHED_VERIFIED }
+            .mapTo(mutableSetOf()) { it.asset.trackId }
+    }
     val savedTrackIds = remember(favoriteTrackIds, allPlaylistTracksMap) {
         buildSet {
             addAll(favoriteTrackIds)
@@ -623,7 +630,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             actionPlaylistContext = null
                                             actionTargetTrack = it
                                         },
-                                        onToggleFavoriteTrack = { saveToPlaylistTargetTrack = it },
+                                        onToggleFavoriteTrack = {
+                                            saveSheetTitle = "Tersimpan di"
+                                            saveToPlaylistTargetTrack = it
+                                        },
                                         onOpenAlbum = viewModel::openAlbumDetail,
                                         onOpenPlaylist = { plId ->
                                             libraryInitialSubTab = 0
@@ -685,9 +695,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                                 .distinct()
                                                 .take(22)
                                         },
-                                        onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+                                        onOpenSaveToPlaylist = {
+                                            saveSheetTitle = "Tersimpan di"
+                                            saveToPlaylistTargetTrack = it
+                                        },
                                         onOpenSaveToPlaylistRecent = { entry ->
-                                            viewModel.resolveRecentTrack(entry) { saveToPlaylistTargetTrack = it }
+                                            viewModel.resolveRecentTrack(entry) {
+                                                saveSheetTitle = "Tersimpan di"
+                                                saveToPlaylistTargetTrack = it
+                                            }
                                         },
                                         onToggleFavoriteRecent = viewModel::toggleFavoriteRecentEntry,
                                         hostDetailSheetExternally = true
@@ -736,6 +752,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             val title = offlineAssets.firstOrNull { it.asset.trackId == id }?.title
                                             viewModel.unpinOrDeleteOffline(id, title)
                                         },
+                                        onToggleOfflinePin = viewModel::toggleOfflinePin,
                                         onMoveOfflineOrder = viewModel::saveOfflineTrackOrder,
                                         onPlayOfflineTrack = viewModel::playOfflineTrack,
                                         onClearUnpinnedCache = viewModel::clearUnpinnedCache,
@@ -999,6 +1016,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
                         onCancelSleepTimer = viewModel::cancelSleepTimer,
                         onPinOffline = viewModel::pinTrackOffline,
+                        isOfflineCached = activeTrack?.id in cachedOfflineTrackIds,
+                        onRemoveOffline = { tr -> viewModel.unpinOrDeleteOffline(tr.id, tr.title) },
                         onOpenDiagnostics = { showDiagnosticsSheet = true },
                         onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
                         onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
@@ -1012,7 +1031,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         isFavorite = activeTrack?.id in favoriteTrackIds,
                         isSaved = activeTrack?.id in savedTrackIds,
                         onToggleFavorite = viewModel::toggleFavorite,
-                        onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+                        onOpenSaveToPlaylist = {
+                            saveSheetTitle = "Simpan di"
+                            saveToPlaylistTargetTrack = it
+                        },
                         onAddToPlaylist = viewModel::addTrackToPlaylist,
                         onCreatePlaylistAndAdd = viewModel::createPlaylistAndAddTrack,
                         onOpenArtist = viewModel::openArtistByName,
@@ -1077,6 +1099,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
             onCancelSleepTimer = viewModel::cancelSleepTimer,
             onPinOffline = viewModel::pinTrackOffline,
+            isOfflineCached = activeTrack?.id in cachedOfflineTrackIds,
+            onRemoveOffline = { tr -> viewModel.unpinOrDeleteOffline(tr.id, tr.title) },
             onOpenDiagnostics = {
                 showNowPlayingSheet = false
                 showDiagnosticsSheet = true
@@ -1093,7 +1117,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             isFavorite = activeTrack?.id in favoriteTrackIds,
             isSaved = activeTrack?.id in savedTrackIds,
             onToggleFavorite = viewModel::toggleFavorite,
-            onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+            onOpenSaveToPlaylist = {
+                saveSheetTitle = "Simpan di"
+                saveToPlaylistTargetTrack = it
+            },
             onAddToPlaylist = viewModel::addTrackToPlaylist,
             onCreatePlaylistAndAdd = viewModel::createPlaylistAndAddTrack,
             onOpenArtist = { artist ->
@@ -1146,6 +1173,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 onAddToQueue = { viewModel.addToQueue(target) },
                 onAddToPlaylist = { playlistId -> viewModel.addTrackToPlaylist(playlistId, target) },
                 onPinOffline = { viewModel.pinTrackOffline(target) },
+                isOfflineCached = target.id in cachedOfflineTrackIds,
+                onRemoveOffline = { viewModel.unpinOrDeleteOffline(target.id, target.title) },
+                onOpenSaveToPlaylist = {
+                    saveSheetTitle = "Simpan di"
+                    saveToPlaylistTargetTrack = target
+                },
                 onLoadToDeckA = {
                     viewModel.loadStudioDeck(isDeckA = true, track = target)
                     viewModel.showBanner("\"${target.title}\" dimuat ke Studio Deck A")
@@ -1201,7 +1234,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Tersimpan di",
+                        text = saveSheetTitle,
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.textPrimary
                     )
@@ -1631,7 +1664,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             },
             onToggleFavoriteTrack = viewModel::toggleFavorite,
             onSetFavoriteTracks = viewModel::setFavoritesBatch,
-            onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
+            onOpenSaveToPlaylist = {
+                saveSheetTitle = "Tersimpan di"
+                saveToPlaylistTargetTrack = it
+            },
             onOpenAlbum = viewModel::openAlbumDetail,
             onOpenArtistByName = viewModel::openArtistByName,
             onDownloadTracksOffline = viewModel::pinTracksOffline

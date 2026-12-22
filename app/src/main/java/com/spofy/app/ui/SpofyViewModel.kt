@@ -3190,6 +3190,19 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleOfflinePin(trackId: String, currentlyPinned: Boolean, title: String? = null) {
+        val nextPinned = !currentlyPinned
+        viewModelScope.launch {
+            offlineDownloads.setPinned(trackId, nextPinned)
+            val label = title?.takeIf { it.isNotBlank() } ?: "Lagu"
+            if (nextPinned) {
+                showBanner("\"$label\" di-pin (tidak ikut terhapus).")
+            } else {
+                showBanner("Pin dilepas dari \"$label\".")
+            }
+        }
+    }
+
     fun saveOfflineTrackOrder(orderedTrackIds: List<String>) {
         viewModelScope.launch {
             prefsRepo.setOfflineTrackOrder(orderedTrackIds)

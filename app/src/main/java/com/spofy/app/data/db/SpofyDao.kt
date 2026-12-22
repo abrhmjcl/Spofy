@@ -520,6 +520,9 @@ interface SpofyDao {
     @Query("DELETE FROM offline_assets WHERE is_pinned = 0 AND status NOT IN ('DOWNLOADING', 'QUEUED')")
     suspend fun deleteUnpinnedOfflineAssets()
 
+    @Query("UPDATE offline_assets SET is_pinned = :isPinned WHERE track_id = :trackId")
+    suspend fun setOfflineAssetPinned(trackId: String, isPinned: Boolean)
+
     @Upsert
     suspend fun upsertMixProject(project: MixProjectEntity)
 

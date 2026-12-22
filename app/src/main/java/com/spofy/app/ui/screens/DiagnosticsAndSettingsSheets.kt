@@ -732,6 +732,9 @@ fun TrackActionsSheetContent(
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onOpenArtist: () -> Unit = {},
+    onOpenSaveToPlaylist: (() -> Unit)? = null,
+    isOfflineCached: Boolean = false,
+    onRemoveOffline: (() -> Unit)? = null,
     removeFromPlaylistLabel: String? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onClose: () -> Unit
@@ -789,7 +792,12 @@ fun TrackActionsSheetContent(
                 onClose()
             }
             ActionSheetRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Tambahkan ke Playlist") {
-                showPlaylistPick = true
+                if (onOpenSaveToPlaylist != null) {
+                    onOpenSaveToPlaylist()
+                    onClose()
+                } else {
+                    showPlaylistPick = true
+                }
             }
             if (!removeFromPlaylistLabel.isNullOrBlank() && onRemoveFromPlaylist != null) {
                 ActionSheetRow(
@@ -801,9 +809,20 @@ fun TrackActionsSheetContent(
                     onClose()
                 }
             }
-            ActionSheetRow(Icons.Rounded.DownloadForOffline, "Simpan Offline") {
-                onPinOffline()
-                onClose()
+            if (isOfflineCached && onRemoveOffline != null) {
+                ActionSheetRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Hapus dari Offline",
+                    tint = colors.errorPrimary
+                ) {
+                    onRemoveOffline()
+                    onClose()
+                }
+            } else {
+                ActionSheetRow(Icons.Rounded.DownloadForOffline, "Simpan Offline") {
+                    onPinOffline()
+                    onClose()
+                }
             }
             ActionSheetRow(Icons.Rounded.Equalizer, "Muat ke Studio Deck A") {
                 onLoadToDeckA()

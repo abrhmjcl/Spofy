@@ -216,6 +216,8 @@ fun NowPlayingPane(
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
     onPinOffline: (TrackEntity) -> Unit,
+    isOfflineCached: Boolean = false,
+    onRemoveOffline: (TrackEntity) -> Unit = {},
     onOpenDiagnostics: () -> Unit,
     onAdjustLyricOffset: (Int) -> Unit,
     onPlayQueueTrack: (TrackEntity) -> Unit,
@@ -616,9 +618,21 @@ fun NowPlayingPane(
                                 menuExpanded = false
                                 onOpenSaveToPlaylist(track)
                             }
-                            PlayerMenuSheetRow(Icons.Rounded.DownloadForOffline, "Simpan offline") {
-                                menuExpanded = false
-                                onPinOffline(track)
+                            if (isOfflineCached) {
+                                PlayerMenuSheetRow(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    label = "Hapus dari offline",
+                                    iconTint = colors.errorPrimary,
+                                    labelColor = colors.errorPrimary
+                                ) {
+                                    menuExpanded = false
+                                    onRemoveOffline(track)
+                                }
+                            } else {
+                                PlayerMenuSheetRow(Icons.Rounded.DownloadForOffline, "Simpan offline") {
+                                    menuExpanded = false
+                                    onPinOffline(track)
+                                }
                             }
                         }
                     }
@@ -765,6 +779,7 @@ private fun PlayerMenuSheetRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     iconTint: Color = Color.White.copy(alpha = 0.88f),
+    labelColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     Row(
@@ -779,7 +794,7 @@ private fun PlayerMenuSheetRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-            color = Color.White,
+            color = labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

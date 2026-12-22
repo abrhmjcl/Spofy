@@ -303,6 +303,13 @@ class OfflineDownloadManager(
         }
     }
 
+    suspend fun setPinned(trackId: String, isPinned: Boolean) = withContext(Dispatchers.IO) {
+        val mutex = trackLocks.computeIfAbsent(trackId) { Mutex() }
+        mutex.withLock {
+            dao.setOfflineAssetPinned(trackId, isPinned)
+        }
+    }
+
     suspend fun clearUnpinnedCache() = withContext(Dispatchers.IO) {
         val candidates = dao.getNonPinnedRemovableAssets()
         candidates.forEach { entry ->

@@ -215,6 +215,7 @@ fun LibraryScreen(
     onRemovePlaylistTrack: (String) -> Unit,
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit = {},
     onDeleteOfflineAsset: (String) -> Unit,
+    onToggleOfflinePin: (String, Boolean, String) -> Unit = { _, _, _ -> },
     onMoveOfflineOrder: (List<String>) -> Unit = {},
     onPlayOfflineTrack: (String, List<String>) -> Unit = { _, _ -> },
     onClearUnpinnedCache: () -> Unit,
@@ -933,7 +934,7 @@ fun LibraryScreen(
                                 }
                                 if (localOfflineRows.isNotEmpty()) {
                                     Text(
-                                        text = "Geser kiri untuk hapus · Tarik ikon urutan untuk mengatur antrean",
+                                        text = "Pin agar tidak ikut terhapus saat bersihkan · Geser kiri hapus",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary.copy(alpha = 0.78f)
                                     )
@@ -1124,10 +1125,36 @@ fun LibraryScreen(
                                             )
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .pointerInput(trackId) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onToggleOfflinePin(trackId, row.asset.isPinned, row.title) },
+                                                enabled = draggedOfflineId == null,
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PushPin,
+                                                    contentDescription = if (row.asset.isPinned) {
+                                                        "Lepas pin ${row.title}"
+                                                    } else {
+                                                        "Pin ${row.title}"
+                                                    },
+                                                    tint = if (row.asset.isPinned) {
+                                                        colors.accentPrimary
+                                                    } else {
+                                                        colors.textSecondary.copy(alpha = 0.42f)
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .graphicsLayer {
+                                                            rotationZ = if (row.asset.isPinned) 0f else 42f
+                                                        }
+                                                )
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .pointerInput(trackId) {
                                                     detectVerticalDragGestures(
                                                         onDragStart = {
                                                             val startInfo = libraryListState.layoutInfo.visibleItemsInfo
@@ -1236,6 +1263,7 @@ fun LibraryScreen(
                                                 tint = if (isDragged) colors.textPrimary else colors.textSecondary.copy(alpha = 0.72f),
                                                 modifier = Modifier.size(22.dp)
                                             )
+                                        }
                                         }
                                     }
                                 }
@@ -1422,6 +1450,18 @@ fun LibraryScreen(
     }
 
     if (showClearCacheConfirm) {
+        val uniqueAssets = offlineAssets.distinctBy { it.asset.trackId }
+        val pinnedCount = uniqueAssets.count { it.asset.isPinned }
+        val unpinnedCount = uniqueAssets.count {
+            !it.asset.isPinned &&
+                it.asset.status != OfflineStatus.DOWNLOADING &&
+                it.asset.status != OfflineStatus.QUEUED
+        }
+        val confirmBody = if (unpinnedCount == 0) {
+            "Tidak ada cache otomatis (non-pinned) untuk dihapus. $pinnedCount lagu yang di-pin tetap tersimpan."
+        } else {
+            "$unpinnedCount lagu cache otomatis (non-pinned) akan dihapus. $pinnedCount lagu yang di-pin tetap tersimpan."
+        }
         SpofyConfirmDialog(
             title = "Bersihkan cache?",
             confirmLabel = "Bersihkan",
@@ -1433,7 +1473,7 @@ fun LibraryScreen(
             }
         ) {
             Text(
-                "Semua cache otomatis (non-pinned) akan dihapus. Lagu yang di-pin tetap tersimpan.",
+                confirmBody,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
             )
