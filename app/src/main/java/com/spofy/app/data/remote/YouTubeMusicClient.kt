@@ -7,12 +7,15 @@ import com.spofy.app.data.db.TrackEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
@@ -30,9 +33,12 @@ import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQu
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import kotlin.math.roundToLong
 
 enum class SearchFilterMode {
     SONGS, ALBUMS, ARTISTS, VIDEOS_REMIX
@@ -360,7 +366,8 @@ class YouTubeMusicClient(
         val cNorm = normalizeSearchToken(candidateRaw)
         if (qNorm.isBlank() || cNorm.isBlank()) return 0
         if (cNorm == qNorm) return 100
-        if (cNorm.startsWith("$qNorm ") || cNorm.startsWith(qNorm)) return 82
+        if (cNorm.startsWith("$qNorm ")) return 86
+        if (cNorm.startsWith(qNorm)) return 82
         val qTokens = qNorm.split(" ").filter { it.isNotBlank() }
         val cTokens = cNorm.split(" ").filter { it.isNotBlank() }.toSet()
         if ((" $cNorm ").contains(" $qNorm ")) return 70
@@ -539,8 +546,8 @@ class YouTubeMusicClient(
         if (pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") return false
         val sub = subtitle.trim()
         if (sub.startsWith("Profile", ignoreCase = true) || sub.startsWith("Profil", ignoreCase = true)) return false
-        if (sub.contains("@")) return false
         if (pageType == "MUSIC_PAGE_TYPE_ARTIST") return true
+        if (sub.contains("@")) return false
         return browseId.startsWith("UC") && (
             sub.startsWith("Artist", ignoreCase = true) ||
                 sub.startsWith("Artis", ignoreCase = true)
@@ -561,52 +568,173 @@ class YouTubeMusicClient(
         )
     }
 
+    internal data class TranslationSegment(
+        val lineIndex: Int,
+        val text: String
+    )
+
+    internal fun buildTranslationChunks(
+        lines: List<String>,
+        maxEncodedChars: Int = MAX_TRANSLATION_QUERY_CHARS
+    ): List<List<TranslationSegment>> {
+        val segments = mutableListOf<TranslationSegment>()
+        for (idx in lines.indices) {
+            val trimmed = lines[idx].trim()
+            if (trimmed.isEmpty()) continue
+            for (part in splitOversizedTranslationLine(trimmed, maxEncodedChars)) {
+                segments.add(TranslationSegment(idx, part))
+            }
+        }
+        if (segments.isEmpty()) return emptyList()
+        val chunks = mutableListOf<List<TranslationSegment>>()
+        var current = mutableListOf<TranslationSegment>()
+        var currentEncodedLen = 0
+        for (seg in segments) {
+            val segEncodedLen = encodedQueryLength(seg.text)
+            val sepLen = if (current.isEmpty()) 0 else ENCODED_NEWLINE_LEN
+            if (current.isNotEmpty() && currentEncodedLen + sepLen + segEncodedLen > maxEncodedChars) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentEncodedLen = 0
+            }
+            val addedSep = if (current.isEmpty()) 0 else ENCODED_NEWLINE_LEN
+            current.add(seg)
+            currentEncodedLen += addedSep + segEncodedLen
+        }
+        if (current.isNotEmpty()) chunks.add(current)
+        return chunks
+    }
+
+    internal fun splitOversizedTranslationLine(
+        text: String,
+        maxEncodedChars: Int = MAX_TRANSLATION_QUERY_CHARS
+    ): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (encodedQueryLength(trimmed) <= maxEncodedChars) return listOf(trimmed)
+
+        val parts = mutableListOf<String>()
+        val buf = StringBuilder()
+        var bufEncodedLen = 0
+
+        fun flush() {
+            if (buf.isNotEmpty()) {
+                parts.add(buf.toString())
+                buf.setLength(0)
+                bufEncodedLen = 0
+            }
+        }
+
+        val words = trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        for (word in words) {
+            val wordEncodedLen = encodedQueryLength(word)
+            if (wordEncodedLen <= maxEncodedChars) {
+                val sepLen = if (buf.isEmpty()) 0 else 1
+                if (buf.isNotEmpty() && bufEncodedLen + sepLen + wordEncodedLen > maxEncodedChars) {
+                    flush()
+                }
+                if (buf.isNotEmpty()) {
+                    buf.append(' ')
+                    bufEncodedLen += 1
+                }
+                buf.append(word)
+                bufEncodedLen += wordEncodedLen
+            } else {
+                flush()
+                var i = 0
+                while (i < word.length) {
+                    val cp = word.codePointAt(i)
+                    val charCount = Character.charCount(cp)
+                    val ch = word.substring(i, i + charCount)
+                    val chEncodedLen = encodedQueryLength(ch)
+                    if (buf.isNotEmpty() && bufEncodedLen + chEncodedLen > maxEncodedChars) {
+                        flush()
+                    }
+                    buf.append(ch)
+                    bufEncodedLen += chEncodedLen
+                    i += charCount
+                }
+                flush()
+            }
+        }
+        flush()
+        return parts
+    }
+
+    private fun encodedQueryLength(text: String): Int =
+        URLEncoder.encode(text, StandardCharsets.UTF_8.name()).length
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(StandardCharsets.UTF_8))
+        val hex = "0123456789abcdef"
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = hex[v ushr 4]
+            chars[i * 2 + 1] = hex[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    private fun readBoundedBodyString(body: ResponseBody?, maxBytes: Int): String {
+        if (body == null) return ""
+        val declaredLen = body.contentLength()
+        if (declaredLen > maxBytes.toLong()) {
+            throw IllegalStateException("Respons terlalu besar (>$maxBytes byte)")
+        }
+        val charset = body.contentType()?.charset(StandardCharsets.UTF_8) ?: StandardCharsets.UTF_8
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        body.byteStream().use { input ->
+            while (true) {
+                val maxRead = minOf(buf.size, maxBytes - total + 1)
+                val read = input.read(buf, 0, maxRead)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("Respons terlalu besar (>$maxBytes byte)")
+                }
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toString(charset.name())
+    }
+
     suspend fun translateLyricsToIndonesian(
         trackId: String,
         lines: List<String>
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         if (lines.isEmpty()) return@withContext Result.success(emptyList())
-        val cacheKey = "$trackId|${lines.size}|${lines.hashCode()}"
+        val cacheKey = "$trackId|${lines.size}|${sha256Hex(lines.joinToString("\u0000"))}"
         getCached(lyricsTranslationCache, cacheKey)?.let { return@withContext Result.success(it) }
 
-        val out = MutableList(lines.size) { "" }
-        val nonBlankIndices = lines.indices.filter { lines[it].isNotBlank() }
-        if (nonBlankIndices.isEmpty()) return@withContext Result.success(out)
-
-        // Chunk non-blank lines under 380 UTF-8 bytes to stay safely within MyMemory's 500-byte query limit
-        val chunks = mutableListOf<List<Int>>()
-        var current = mutableListOf<Int>()
-        var currentBytes = 0
-        for (idx in nonBlankIndices) {
-            val lineBytes = lines[idx].trim().toByteArray(StandardCharsets.UTF_8).size
-            val separatorBytes = if (current.isEmpty()) 0 else 1
-            if (current.isNotEmpty() && currentBytes + separatorBytes + lineBytes > 380) {
-                chunks.add(current)
-                current = mutableListOf()
-                currentBytes = 0
-            }
-            current.add(idx)
-            currentBytes += (if (current.size == 1) 0 else 1) + lineBytes
-        }
-        if (current.isNotEmpty()) chunks.add(current)
+        val partsByLine = List(lines.size) { mutableListOf<String>() }
+        val chunks = buildTranslationChunks(lines, MAX_TRANSLATION_QUERY_CHARS)
+        if (chunks.isEmpty()) return@withContext Result.success(List(lines.size) { "" })
 
         for (chunk in chunks) {
-            val joined = chunk.joinToString("\n") { lines[it].trim() }
+            currentCoroutineContext().ensureActive()
+            val joined = chunk.joinToString("\n") { it.text }
             val translatedChunk = requestMyMemoryTranslation(joined)
                 .getOrElse { return@withContext Result.failure(it) }
             val splitLines = translatedChunk.split("\n")
             if (splitLines.size == chunk.size) {
-                chunk.forEachIndexed { pos, origIdx ->
-                    out[origIdx] = splitLines[pos].trim()
+                chunk.forEachIndexed { pos, seg ->
+                    partsByLine[seg.lineIndex].add(splitLines[pos].trim())
                 }
             } else {
-                for (origIdx in chunk) {
-                    val single = requestMyMemoryTranslation(lines[origIdx].trim())
+                for (seg in chunk) {
+                    currentCoroutineContext().ensureActive()
+                    val single = requestMyMemoryTranslation(seg.text)
                         .getOrElse { return@withContext Result.failure(it) }
-                    out[origIdx] = single.trim()
+                    partsByLine[seg.lineIndex].add(single.trim())
                 }
             }
         }
+        currentCoroutineContext().ensureActive()
+        val out = partsByLine.map { parts -> parts.filter { it.isNotBlank() }.joinToString(" ").trim() }
         putCached(lyricsTranslationCache, cacheKey, out, LYRICS_TRANSLATION_CACHE_TTL_MS)
         Result.success(out)
     }
@@ -625,7 +753,7 @@ class YouTubeMusicClient(
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("Terjemahan gagal (HTTP ${resp.code})")
                 }
-                val body = resp.body?.string().orEmpty()
+                val body = readBoundedBodyString(resp.body, MAX_TRANSLATION_BODY_BYTES)
                 val json = JSONObject(body)
                 val status = json.optInt("responseStatus", 200)
                 if (status != 200) {
@@ -822,7 +950,7 @@ class YouTubeMusicClient(
                 val rawChannelName = channel.name.orEmpty().trim()
                 if (rawChannelName.isNotBlank() && resolvedName == artistName) {
                     resolvedName = rawChannelName
-                        .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+                        .replace(TOPIC_SUFFIX_REGEX, "")
                         .trim()
                         .ifBlank { artistName }
                 }
@@ -837,7 +965,8 @@ class YouTubeMusicClient(
                 if (description.isBlank()) {
                     description = stripBioSourceAttribution(
                         channel.description.orEmpty()
-                            .replace(Regex("""[ \t]+"""), " ")
+                            .take(MAX_BIO_LENGTH * 2)
+                            .replace(HORIZONTAL_WHITESPACE_REGEX, " ")
                             .trim()
                     ).take(2200)
                 }
@@ -965,12 +1094,13 @@ class YouTubeMusicClient(
         val header = json.optJSONObject("header")?.optJSONObject("musicImmersiveHeaderRenderer")
             ?: json.optJSONObject("header")?.optJSONObject("musicVisualHeaderRenderer")
         val resolvedName = extractRunsText(header?.optJSONObject("title"))
-            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .replace(TOPIC_SUFFIX_REGEX, "")
             .trim()
             .ifBlank { fallbackName }
         val description = stripBioSourceAttribution(
             extractRunsText(header?.optJSONObject("description"))
-                .replace(Regex("""[ \t]+"""), " ")
+                .take(MAX_BIO_LENGTH * 2)
+                .replace(HORIZONTAL_WHITESPACE_REGEX, " ")
                 .trim()
         ).take(2200)
         val artworkUri = upgradeArtworkUrl(
@@ -1178,9 +1308,10 @@ class YouTubeMusicClient(
         countryCode: String
     ): List<AlbumSummary> {
         val collected = LinkedHashMap<String, AlbumSummary>()
+        val seenTokens = HashSet<String>()
         var continuation: String? = null
         var page = 0
-        while (page < 12 && !isTemporarilyRateLimited()) {
+        while (page < 12 && !isTemporarilyRateLimited() && !Thread.currentThread().isInterrupted) {
             val payload = buildWebRemixContext(countryCode).apply {
                 if (continuation == null) {
                     put("browseId", browseId)
@@ -1189,16 +1320,10 @@ class YouTubeMusicClient(
                     put("continuation", continuation)
                 }
             }
-            val endpoint = if (continuation == null) {
-                "browse"
-            } else {
-                val enc = java.net.URLEncoder.encode(continuation, "UTF-8")
-                "browse?continuation=$enc&ctoken=$enc"
-            }
-            val json = postInnerTube(endpoint, payload) ?: break
+            val json = postInnerTube("browse", payload) ?: break
             collectTwoRowReleasesRecursively(json, defaultCategory, fallbackArtist, collected)
             val nextToken = findNextContinuationToken(json)
-            if (nextToken.isNullOrBlank() || nextToken == continuation) break
+            if (nextToken.isNullOrBlank() || !seenTokens.add(nextToken)) break
             continuation = nextToken
             page++
         }
@@ -1278,48 +1403,54 @@ class YouTubeMusicClient(
     private fun extractYearFromText(text: String): Int =
         Regex("""\b(19\d{2}|20\d{2})\b""").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
-    private fun stripBioSourceAttribution(raw: String): String {
+    internal fun stripBioSourceAttribution(raw: String): String {
         if (raw.isBlank()) return ""
-        return raw
-            .replace(
-                Regex(
-                    """(?is)\s*(?:\r?\n)+\s*(?:from|dari)\s+wikipedia\b.*$""",
-                ),
-                ""
-            )
-            .replace(
-                Regex(
-                    """(?is)\s*\b(?:from|dari)\s+wikipedia\s*(?:\([^)]*\)|,[^.]*)?\s*under\s+creative\s+commons\b.*$"""
-                ),
-                ""
-            )
-            .replace(
-                Regex(
-                    """(?is)\s*\bcreative\s+commons\s+attribution\b.*$"""
-                ),
-                ""
-            )
+        val bounded = if (raw.length > MAX_BIO_LENGTH) raw.substring(0, MAX_BIO_LENGTH) else raw
+        return bounded
+            .replace(BIO_WIKIPEDIA_LINE_REGEX, "")
+            .replace(BIO_WIKIPEDIA_CC_REGEX, "")
+            .replace(BIO_CC_ATTRIBUTION_REGEX, "")
             .trim()
     }
 
-    private fun parseCompactCount(raw: String): Long {
+    internal fun parseCompactCount(raw: String): Long {
         if (raw.isBlank()) return 0L
-        val match = Regex("""([\d.,]+)\s*([KMBJjtRb]*)""").find(raw) ?: return 0L
+        val match = COMPACT_COUNT_REGEX.find(raw) ?: return 0L
         val rawNum = match.groupValues[1]
         val unit = match.groupValues[2].lowercase()
-        val numStr = if (unit.isBlank() && Regex("""^\d{1,3}(?:[.,]\d{3})+$""").matches(rawNum)) {
+        val numStr = if (unit.isBlank() && THOUSANDS_GROUP_REGEX.matches(rawNum)) {
             rawNum.replace(",", "").replace(".", "")
         } else {
             rawNum.replace(",", ".")
         }
         val num = numStr.toDoubleOrNull() ?: return 0L
-        val mult = when {
-            unit.startsWith("b") -> 1_000_000_000.0
-            unit.startsWith("m") || unit.startsWith("jt") -> 1_000_000.0
-            unit.startsWith("k") || unit.startsWith("rb") -> 1_000.0
+        val mult = when (unit) {
+            "b" -> 1_000_000_000.0
+            "m", "jt" -> 1_000_000.0
+            "k", "rb" -> 1_000.0
             else -> 1.0
         }
-        return (num * mult).toLong().coerceAtLeast(0L)
+        val scaled = num * mult
+        if (!scaled.isFinite()) return 0L
+        return scaled.roundToLong().coerceAtLeast(0L)
+    }
+
+    internal fun invalidateResolvedStream(videoIdOrUrl: String) {
+        synchronized(cacheLock) {
+            resolvedStreamCache.remove("$videoIdOrUrl|false")
+            resolvedStreamCache.remove("$videoIdOrUrl|true")
+        }
+    }
+
+    internal fun putResolvedStreamForTest(key: String, value: ResolvedAudioStream, ttlMs: Long) {
+        putCached(resolvedStreamCache, key, value, ttlMs)
+    }
+
+    internal fun getResolvedStreamForTest(key: String): ResolvedAudioStream? =
+        getCached(resolvedStreamCache, key)
+
+    internal fun resolvedStreamCacheSizeForTest(): Int = synchronized(cacheLock) {
+        resolvedStreamCache.size
     }
 
     suspend fun resolveAudioStream(
@@ -1331,8 +1462,7 @@ class YouTubeMusicClient(
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         val streamKey = "$videoIdOrUrl|$preferM4a"
         if (forceRefresh || !excludeUrl.isNullOrBlank()) {
-            resolvedStreamCache.remove("$videoIdOrUrl|false")
-            resolvedStreamCache.remove("$videoIdOrUrl|true")
+            invalidateResolvedStream(videoIdOrUrl)
         }
         if (!forceRefresh) {
             getCached(resolvedStreamCache, streamKey)?.let { cached ->
@@ -1834,7 +1964,8 @@ class YouTubeMusicClient(
                     return@use null
                 }
                 if (!resp.isSuccessful) return@use null
-                val raw = resp.body?.string() ?: return@use null
+                val raw = readBoundedBodyString(resp.body, MAX_INNERTUBE_BODY_BYTES)
+                if (raw.isEmpty()) return@use null
                 val parsed = JSONObject(raw)
                 val playStatusObj = parsed.optJSONObject("playabilityStatus")
                 val playStatus = playStatusObj?.optString("status").orEmpty()
@@ -1965,6 +2096,11 @@ class YouTubeMusicClient(
         const val RATE_LIMIT_COOLDOWN_MS = 45L * 1000L
         const val LYRICS_TRANSLATION_CACHE_TTL_MS = 6L * 3_600_000L
         const val MAX_JSON_DEPTH = 48
+        const val MAX_BIO_LENGTH = 4096
+        const val MAX_TRANSLATION_QUERY_CHARS = 460
+        const val MAX_TRANSLATION_BODY_BYTES = 512 * 1024
+        const val MAX_INNERTUBE_BODY_BYTES = 4 * 1024 * 1024
+        const val ENCODED_NEWLINE_LEN = 3
         val CLOCK_DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
         val PLAY_COUNT_REGEX = Regex(
             """^\d+(?:[.,]\d+)*\s*(?:[KMB]|rb|jt)?\s+(?:(?:x|kali)\s+)?(?:plays?|views?|monthly\s+(?:listeners?|audience)|listeners?|ditonton|diputar|pendengar(?:\s+bulanan)?)$""",
@@ -1972,6 +2108,14 @@ class YouTubeMusicClient(
         )
         val YEAR_TOKEN_REGEX = Regex("""^(?:19|20)\d{2}$""")
         val BULLET_SEPARATOR_REGEX = Regex("""\s*[•·]\s*""")
+        val WHITESPACE_REGEX = Regex("""\s+""")
+        val HORIZONTAL_WHITESPACE_REGEX = Regex("""[ \t]+""")
+        val TOPIC_SUFFIX_REGEX = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
+        val BIO_WIKIPEDIA_LINE_REGEX = Regex("""(?im)^[ \t]*(?:from|dari)[ \t]+wikipedia\b[\s\S]*$""")
+        val BIO_WIKIPEDIA_CC_REGEX = Regex("""(?i)\b(?:from|dari)[ \t]+wikipedia(?:\s*\([^)]{0,120}\)|\s*,[^.\n]{0,120})?\s+under[ \t]+creative[ \t]+commons\b[\s\S]*$""")
+        val BIO_CC_ATTRIBUTION_REGEX = Regex("""(?i)\bcreative[ \t]+commons[ \t]+attribution\b[\s\S]*$""")
+        val COMPACT_COUNT_REGEX = Regex("""(\d[\d.,]*)(?:\s*(jt|rb|[kmb])\b)?""", RegexOption.IGNORE_CASE)
+        val THOUSANDS_GROUP_REGEX = Regex("""^\d{1,3}(?:[.,]\d{3})+$""")
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
     }

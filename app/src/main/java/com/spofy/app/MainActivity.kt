@@ -36,6 +36,7 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,7 +49,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -451,9 +454,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
             val bottomReserve = when {
                 isDesktopTwoPane -> 24.dp
-                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 96.dp else 24.dp)
-                hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 148.dp
-                else -> navBarInsetDp + 84.dp
+                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 112.dp else 24.dp)
+                hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 168.dp
+                else -> navBarInsetDp + 104.dp
             }
             val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
             LaunchedEffect(isDockExpanded, hasMiniPlayer, reduceMotion) {
@@ -519,11 +522,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         .fillMaxHeight()
                         .nestedScroll(dockScrollConnection)
                 ) {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .hazeSource(state = dockHazeState)
                     ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
                         if (selectedTab == SpofyTab.STUDIO) {
                             SpofyTopHeader(
                                 selectedTab = selectedTab,
@@ -644,6 +648,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             actionTargetTrack = it
                                         },
                                         onToggleFavoriteTrack = viewModel::toggleFavorite,
+                                        onSetFavoriteTracks = viewModel::setFavoritesBatch,
                                         savedTrackIds = savedTrackIds,
                                         onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
                                         onOpenSaveToPlaylistRecent = { entry ->
@@ -854,6 +859,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onOpenArtist = viewModel::openArtistByName
                             )
                         }
+                    }
                     }
 
                     if (!isDesktopTwoPane && !isEditingPlaylistOverlay) {
@@ -1125,6 +1131,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1153,104 +1160,84 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     )
                 }
 
-                // Lagu yang Disukai row
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { viewModel.toggleFavorite(target) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    LikedGradientSquareBadge(size = 48.dp, cornerRadius = 6.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Lagu yang Disukai",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                        contentDescription = if (isLiked) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai",
-                        tint = if (isLiked) colors.accentPrimary else colors.textSecondary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                playlists.forEach { pl ->
-                    val plRows = allPlaylistTracksMap[pl.id].orEmpty()
-                    val existingRow = plRows.firstOrNull { it.track.id == target.id }
-                    val inPlaylist = existingRow != null
-                    val arts = remember(plRows) { plRows.mapNotNull { it.track.artworkUri } }
+                    // Lagu yang Disukai row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                if (existingRow != null) {
-                                    viewModel.removePlaylistEntry(existingRow.entryId, target.title, pl.name)
-                                } else {
-                                    viewModel.addTrackToPlaylist(pl.id, target)
-                                }
-                            }
+                            .clickable { viewModel.toggleFavorite(target) }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        PlaylistCollageArtwork(artworkUris = arts, size = 48.dp, cornerRadius = 6.dp, isMixed = pl.automixEnabled)
+                        LikedGradientSquareBadge(size = 48.dp, cornerRadius = 6.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = pl.name,
+                                text = "Lagu yang Disukai",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "${plRows.size} lagu",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
                         }
                         Icon(
-                            imageVector = if (inPlaylist) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                            contentDescription = if (inPlaylist) "Hapus dari ${pl.name}" else "Tambahkan ke ${pl.name}",
-                            tint = if (inPlaylist) colors.accentPrimary else colors.textSecondary,
+                            imageVector = if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (isLiked) "Hapus dari Lagu yang Disukai" else "Tambahkan ke Lagu yang Disukai",
+                            tint = if (isLiked) colors.accentPrimary else colors.textSecondary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
-                }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            newPlaylistDraftName = ""
-                            showNewPlaylistDialog = true
+                    playlists.forEach { pl ->
+                        val plRows = allPlaylistTracksMap[pl.id].orEmpty()
+                        val existingRow = plRows.firstOrNull { it.track.id == target.id }
+                        val inPlaylist = existingRow != null
+                        val arts = remember(plRows) { plRows.mapNotNull { it.track.artworkUri } }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (existingRow != null) {
+                                        viewModel.removePlaylistEntry(existingRow.entryId, target.title, pl.name)
+                                    } else {
+                                        viewModel.addTrackToPlaylist(pl.id, target)
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            PlaylistCollageArtwork(artworkUris = arts, size = 48.dp, cornerRadius = 6.dp, isMixed = pl.automixEnabled)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${plRows.size} lagu",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = if (inPlaylist) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                contentDescription = if (inPlaylist) "Hapus dari ${pl.name}" else "Tambahkan ke ${pl.name}",
+                                tint = if (inPlaylist) colors.accentPrimary else colors.textSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.surfaceMuted),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(26.dp))
                     }
-                    Text(
-                        text = "Playlist baru",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
                 }
             }
         }
@@ -1258,19 +1245,29 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 
     if (showNewPlaylistDialog) {
         val targetForNewPl = saveToPlaylistTargetTrack
+        val canCreate = newPlaylistDraftName.trim().isNotEmpty()
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false },
             containerColor = colors.surface,
             title = { Text("Playlist baru", color = colors.textPrimary) },
             text = {
-                SpofyInputField(
-                    value = newPlaylistDraftName,
-                    onValueChange = { newPlaylistDraftName = it },
-                    placeholder = "Nama playlist baru..."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SpofyInputField(
+                        value = newPlaylistDraftName,
+                        onValueChange = { newPlaylistDraftName = it.take(80) },
+                        placeholder = "Nama playlist baru..."
+                    )
+                    Text(
+                        text = "${newPlaylistDraftName.trim().length}/80",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.align(Alignment.End)
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
+                    enabled = canCreate,
                     onClick = {
                         val trimmed = newPlaylistDraftName.trim()
                         if (trimmed.isNotEmpty() && targetForNewPl != null) {
@@ -1279,7 +1276,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         showNewPlaylistDialog = false
                     }
                 ) {
-                    Text("Buat", color = colors.accentPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Buat",
+                        color = if (canCreate) colors.accentPrimary else colors.textSecondary.copy(alpha = 0.45f),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
@@ -1522,6 +1523,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 actionTargetTrack = it
             },
             onToggleFavoriteTrack = viewModel::toggleFavorite,
+            onSetFavoriteTracks = viewModel::setFavoritesBatch,
             onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
             onOpenAlbum = viewModel::openAlbumDetail,
             onOpenArtistByName = viewModel::openArtistByName,
@@ -1824,7 +1826,7 @@ private fun LiquidMorphingBottomDock(
                 .align(Alignment.BottomStart)
                 .layout { measurable, constraints ->
                     val p = if (hasTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
-                    val navP = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                    val navP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
                     val reserveRight = ((puckSizePx + gapPx) * (1f - navP)).roundToInt()
                     val navW = (constraints.maxWidth - reserveRight).coerceAtLeast(puckSizePx * 2)
                     val placeable = measurable.measure(
@@ -1850,8 +1852,8 @@ private fun LiquidMorphingBottomDock(
                     .fillMaxWidth()
                     .layout { measurable, constraints ->
                         val p = expandProgressState.value.coerceIn(0f, 1f)
-                        val liftP = (p / 0.58f).coerceIn(0f, 1f)
-                        val widthP = ((p - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        val liftP = (p / 0.45f).coerceIn(0f, 1f)
+                        val widthP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
                         val safeMaxW = constraints.maxWidth.coerceAtLeast(1)
                         val minW = puckSizePx.coerceAtMost(safeMaxW)
                         val curW = (minW + (safeMaxW - minW) * widthP).roundToInt()
@@ -1869,7 +1871,7 @@ private fun LiquidMorphingBottomDock(
                 val capsuleCornerShape = remember { RoundedCornerShape(32.dp) }
                 val showExpandedRow by remember {
                     derivedStateOf {
-                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
                         widthP > 0.22f
                     }
                 }
@@ -1884,7 +1886,7 @@ private fun LiquidMorphingBottomDock(
                 }
                 val showRing by remember {
                     derivedStateOf {
-                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
                         (1f - widthP * 3.0f) > 0.01f
                     }
                 }
@@ -1914,7 +1916,7 @@ private fun LiquidMorphingBottomDock(
                             .size(40.dp)
                             .graphicsLayer {
                                 val pNow = expandProgressState.value.coerceIn(0f, 1f)
-                                val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                val widthP = ((pNow - 0.45f) / 0.55f).coerceIn(0f, 1f)
                                 val cornerDp = 20f - 12f * widthP
                                 if (kotlin.math.abs(cornerDp - artClipCache.lastCornerDp) >= 2.5f) {
                                     artClipCache.lastCornerDp = cornerDp
@@ -1960,7 +1962,7 @@ private fun LiquidMorphingBottomDock(
                                 .padding(start = 62.dp, end = 6.dp)
                                 .graphicsLayer {
                                     val pNow = expandProgressState.value.coerceIn(0f, 1f)
-                                    val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                    val widthP = ((pNow - 0.45f) / 0.55f).coerceIn(0f, 1f)
                                     val contentAlpha = ((widthP - 0.22f) / 0.55f).coerceIn(0f, 1f)
                                     alpha = contentAlpha
                                     translationX = (1f - contentAlpha) * 14.dp.toPx()
@@ -2076,7 +2078,7 @@ private fun LiquidMorphingBottomDock(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                    val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
                                     alpha = (1f - widthP * 3.0f).coerceIn(0f, 1f)
                                 }
                         ) {

@@ -1948,11 +1948,11 @@ private fun QueueTabContent(
             val minSpeed = if (isExpanded) expandedAutoMinPxPerSec else collapsedAutoMinPxPerSec
             val maxSpeed = if (isExpanded) expandedAutoMaxPxPerSec else collapsedAutoMaxPxPerSec
             val speedPxPerSec = when {
-                topDist < edgeZone && listState.canScrollBackward -> {
+                topDist < edgeZone && dragDeltaY < 0f && listState.canScrollBackward -> {
                     val t = (1f - topDist / edgeZone).coerceIn(0f, 1f)
                     -(minSpeed + (maxSpeed - minSpeed) * t * t)
                 }
-                bottomDist < edgeZone && listState.canScrollForward -> {
+                bottomDist < edgeZone && dragDeltaY > 0f && listState.canScrollForward -> {
                     val t = (1f - bottomDist / edgeZone).coerceIn(0f, 1f)
                     minSpeed + (maxSpeed - minSpeed) * t * t
                 }

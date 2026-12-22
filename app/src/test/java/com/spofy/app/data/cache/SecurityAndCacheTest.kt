@@ -4,6 +4,8 @@ import com.spofy.app.audio.network.ChunkedRangeDataSource
 import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.escapeSqlLike
+import com.spofy.app.data.remote.ResolvedAudioStream
+import com.spofy.app.data.remote.YouTubeMusicClient
 import com.spofy.app.ui.lyrics.LrcParser
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -15,7 +17,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.InetAddress
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class SecurityAndCacheTest {
     @Test
@@ -243,5 +251,164 @@ class SecurityAndCacheTest {
         for (ip in allowed) {
             assertFalse("Expected allowed IP: $ip", SecurityGuard.isPrivateOrReservedAddress(InetAddress.getByName(ip)))
         }
+    }
+
+    @Test
+    fun `exact remote hosts reject arbitrary subdomains while allowing exact hosts`() {
+        assertTrue(SecurityGuard.isSafeRemoteHttpsUrl("https://lrclib.net/api/get?track_name=Test"))
+        assertTrue(SecurityGuard.isSafeRemoteHttpsUrl("https://api.mymemory.translated.net/get?q=hi&langpair=Autodetect%7Cid"))
+        assertFalse(SecurityGuard.isSafeRemoteHttpsUrl("https://evil.lrclib.net/api/get?track_name=Test"))
+        assertFalse(SecurityGuard.isSafeRemoteHttpsUrl("https://evil.api.mymemory.translated.net/get?q=hi"))
+        assertFalse(SecurityGuard.isSafeRemoteHttpsUrl("https://sub.mymemory.translated.net/get?q=hi"))
+        assertTrue(SecurityGuard.isSafeRemoteHttpsUrl("https://music.youtube.com/youtubei/v1/browse"))
+    }
+
+    @Test
+    fun `parseCompactCount parses compact lowercase uppercase and Indonesian suffixes`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        assertEquals(1_200_000L, client.parseCompactCount("1.2m"))
+        assertEquals(1_200_000L, client.parseCompactCount("1.2M"))
+        assertEquals(5_000L, client.parseCompactCount("5k"))
+        assertEquals(5_000L, client.parseCompactCount("5K"))
+        assertEquals(45_000L, client.parseCompactCount("45 rb"))
+        assertEquals(1_200_000L, client.parseCompactCount("1,2 jt"))
+        assertEquals(3_400_000L, client.parseCompactCount("3.4m subscribers"))
+        assertEquals(3_400_000L, client.parseCompactCount("3.4M subscribers"))
+        assertEquals(900_000L, client.parseCompactCount("900k views"))
+        assertEquals(900_000L, client.parseCompactCount("900K views"))
+        assertEquals(2_500_000_000L, client.parseCompactCount("2.5b"))
+        assertEquals(2_500_000_000L, client.parseCompactCount("2.5B"))
+        assertEquals(12_345L, client.parseCompactCount("12,345"))
+        assertEquals(5_000L, client.parseCompactCount("Dr. Who • 5k"))
+    }
+
+    @Test
+    fun `stripBioSourceAttribution resists ReDoS and removes attribution lines`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        client.stripBioSourceAttribution("warmup")
+        val adversarial = " \n".repeat(1200) + "x"
+        val startNs = System.nanoTime()
+        val result = client.stripBioSourceAttribution(adversarial)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertEquals("x", result)
+        assertTrue("Expected <50ms, got ${elapsedMs}ms", elapsedMs < 50L)
+
+        assertEquals(
+            "Artist bio.",
+            client.stripBioSourceAttribution("Artist bio.\nFrom Wikipedia, the free encyclopedia")
+        )
+        assertEquals(
+            "Band from Jakarta.",
+            client.stripBioSourceAttribution("Band from Jakarta. From Wikipedia (ID) under Creative Commons Attribution")
+        )
+        assertEquals(
+            "Singer.",
+            client.stripBioSourceAttribution("Singer. Creative Commons Attribution-ShareAlike")
+        )
+    }
+
+    @Test
+    fun `isLikelyArtistChannel accepts MUSIC_PAGE_TYPE_ARTIST with handle subtitle`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        assertTrue(client.isLikelyArtistChannel("MUSIC_PAGE_TYPE_ARTIST", "UC123", "@official"))
+        assertTrue(client.isLikelyArtistChannel("MUSIC_PAGE_TYPE_ARTIST", "UC123", "Artist • @official"))
+        assertFalse(client.isLikelyArtistChannel("MUSIC_PAGE_TYPE_USER_CHANNEL", "UC123", "@official"))
+        assertFalse(client.isLikelyArtistChannel("", "UC123", "@official"))
+    }
+
+    @Test
+    fun `resolvedStreamCache stays consistent under concurrent remove read and write`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        val base = ResolvedAudioStream(
+            streamUrl = "https://rr1---sn-test.googlevideo.com/videoplayback",
+            codec = "OPUS",
+            bitrateKbps = 160,
+            sampleRateHz = 48_000,
+            expiresAtMs = System.currentTimeMillis() + 600_000L
+        )
+        client.putResolvedStreamForTest("vidA|false", base, 60_000L)
+        client.putResolvedStreamForTest("vidA|true", base, 60_000L)
+        client.putResolvedStreamForTest("vidB|false", base, 60_000L)
+        client.invalidateResolvedStream("vidA")
+        assertEquals(null, client.getResolvedStreamForTest("vidA|false"))
+        assertEquals(null, client.getResolvedStreamForTest("vidA|true"))
+        assertEquals(base, client.getResolvedStreamForTest("vidB|false"))
+
+        val threads = 8
+        val iterations = 1_000
+        val executor = Executors.newFixedThreadPool(threads)
+        val ready = CountDownLatch(threads)
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(threads)
+        val failure = AtomicReference<Throwable?>(null)
+        try {
+            repeat(threads) { worker ->
+                executor.submit {
+                    ready.countDown()
+                    try {
+                        start.await()
+                        for (i in 0 until iterations) {
+                            val id = "vid${(worker + i) % 30}"
+                            when (i % 3) {
+                                0 -> client.putResolvedStreamForTest("$id|${i % 2 == 0}", base, 60_000L)
+                                1 -> client.getResolvedStreamForTest("$id|${i % 2 == 0}")
+                                else -> client.invalidateResolvedStream(id)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        failure.compareAndSet(null, t)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            start.countDown()
+            assertTrue(done.await(15, TimeUnit.SECONDS))
+        } finally {
+            executor.shutdown()
+            executor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+        assertEquals(null, failure.get())
+        assertTrue(client.resolvedStreamCacheSizeForTest() <= 24)
+    }
+
+    @Test
+    fun `translation chunker keeps every encoded chunk within 480 chars for CJK and emoji`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        val lines = listOf(
+            "你好世界音乐".repeat(40),
+            "",
+            "\uD83C\uDFB5\uD83C\uDFB6\uD83D\uDD25\u2728".repeat(30),
+            "Simple English lyric line",
+            "   ",
+            "Selamat malam dunia " + "\uD83C\uDFB5".repeat(25)
+        )
+        val chunks = client.buildTranslationChunks(lines)
+        assertTrue(chunks.isNotEmpty())
+        val reconstructed = List(lines.size) { StringBuilder() }
+        for (chunk in chunks) {
+            assertTrue(chunk.isNotEmpty())
+            val joined = chunk.joinToString("\n") { it.text }
+            val encodedLen = URLEncoder.encode(joined, StandardCharsets.UTF_8.name()).length
+            assertTrue("Expected encodedLen <= 480, got $encodedLen", encodedLen <= 480)
+            for (seg in chunk) {
+                for (i in seg.text.indices) {
+                    val ch = seg.text[i]
+                    if (Character.isHighSurrogate(ch)) {
+                        assertTrue("Broken high surrogate", i + 1 < seg.text.length && Character.isLowSurrogate(seg.text[i + 1]))
+                    } else if (Character.isLowSurrogate(ch)) {
+                        assertTrue("Broken low surrogate", i > 0 && Character.isHighSurrogate(seg.text[i - 1]))
+                    }
+                }
+                reconstructed[seg.lineIndex].append(seg.text)
+            }
+        }
+        assertEquals(lines[0], reconstructed[0].toString())
+        assertEquals("", reconstructed[1].toString())
+        assertEquals(lines[2], reconstructed[2].toString())
+        assertEquals(lines[3], reconstructed[3].toString())
+        assertEquals("", reconstructed[4].toString())
+        assertEquals(lines[5].replace(" ", ""), reconstructed[5].toString().replace(" ", ""))
     }
 }
