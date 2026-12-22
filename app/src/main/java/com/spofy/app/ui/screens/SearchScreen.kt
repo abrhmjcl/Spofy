@@ -180,31 +180,43 @@ fun SearchScreen(
     savedTrackIds: Set<String> = favoriteTrackIds,
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
     onOpenSaveToPlaylistRecent: (RecentSearchEntry) -> Unit = onToggleFavoriteRecent,
-    hostDetailSheetExternally: Boolean = true
+    hostDetailSheetExternally: Boolean = true,
+    browseArtworks: List<String> = emptyList()
 ) {
     val colors = LocalSpofyColors.current
     val verifiedBadgeColor = if (colors.background.luminance() < 0.5f) Color(0xFFC5F0C9) else Color(0xFF0F7B34)
 
-    val browseCategories = remember {
+    val browseSections = remember {
         listOf(
-            BrowseCategorySpec("Musik Indonesia", "Pop Indonesia Terbaru", SpofyBrandAccents.TileMagenta, Icons.Rounded.MusicNote),
-            BrowseCategorySpec("Charts & Viral", "Top Hits Indonesia", SpofyBrandAccents.TileTeal, Icons.Rounded.GraphicEq),
-            BrowseCategorySpec("K-Pop & Asia", "K-Pop Hits", SpofyBrandAccents.TileIndigo, Icons.Rounded.Album),
-            BrowseCategorySpec("Indie & R&B", "Tulus Hindia Pamungkas", SpofyBrandAccents.TilePurple, Icons.Rounded.Headphones),
-            BrowseCategorySpec("Global Pop", "Billboard Top Hits", SpofyBrandAccents.TileSlateBlue, Icons.Rounded.MusicNote),
-            BrowseCategorySpec("Akustik & Santai", "Acoustic Chill Songs", SpofyBrandAccents.TileCharcoal, Icons.Rounded.Album),
-            BrowseCategorySpec("Workout & Gym", "Phonk Gym Workout Mix", Color(0xFF9E2B25), Icons.Rounded.GraphicEq),
-            BrowseCategorySpec("Electronic & DJ", "EDM Dance Mix 2025", Color(0xFF14728A), Icons.Rounded.Headphones),
-            BrowseCategorySpec("Hip-Hop", "Hip Hop Hits", Color(0xFFBC5900), Icons.Rounded.MusicNote),
-            BrowseCategorySpec("Klasik & Piano", "Classical Piano Focus", Color(0xFF3E4C59), Icons.Rounded.Album)
-        )
-    }
-
-    val vibeCards = remember {
-        listOf(
-            VibeCardSpec("#nostalgia", "Pop 2000an & 2010an", "Lagu Indonesia 2000an", listOf(Color(0xFF4A3728), Color(0xFF1A1512))),
-            VibeCardSpec("#jpop-klasik", "City Pop & Anime Hits", "Japanese City Pop Classics", listOf(Color(0xFF1D4D6B), Color(0xFF0E1D2B))),
-            VibeCardSpec("#fokus-kerja", "Instrumental & Lo-Fi", "Lofi Chill Study Beats", listOf(Color(0xFF285038), Color(0xFF112118)))
+            "Lainnya untukmu" to listOf(
+                BrowseCategorySpec("Dibuat Untuk Kamu", "Mix Lagu Pop Indonesia Terbaru", Color(0xFF7D62A8), Icons.Rounded.GraphicEq),
+                BrowseCategorySpec("Rilis Baru", "New Music Releases 2026", Color(0xFF5D7A1E), Icons.Rounded.Album),
+                BrowseCategorySpec("Top Hits ID", "Top Hits Indonesia", SpofyBrandAccents.TileTeal, Icons.Rounded.MusicNote),
+                BrowseCategorySpec("Tangga Lagu Global", "Billboard Global Top 50", Color(0xFF7552B0), Icons.Rounded.GraphicEq),
+                BrowseCategorySpec("Pop Indonesia", "Pop Indonesia Terbaru", Color(0xFF283EA3), Icons.Rounded.Headphones)
+            ),
+            "Genre" to listOf(
+                BrowseCategorySpec("Pop", "Pop Hits 2026", Color(0xFF477D95), Icons.Rounded.MusicNote),
+                BrowseCategorySpec("Musik Indonesia", "Lagu Indonesia Populer", Color(0xFFC91834), Icons.Rounded.MusicNote),
+                BrowseCategorySpec("Indie", "Indie Indonesia Tulus Hindia", Color(0xFF8C1932), Icons.Rounded.Headphones),
+                BrowseCategorySpec("R&B", "RnB Soul Chill Hits", Color(0xFFBA5D07), Icons.Rounded.Album),
+                BrowseCategorySpec("K-Pop & Asia", "K-Pop Hits", Color(0xFF283EA3), Icons.Rounded.Album),
+                BrowseCategorySpec("Hip-Hop", "Hip Hop Rap Hits", Color(0xFFBC5900), Icons.Rounded.GraphicEq)
+            ),
+            "Mood & Aktivitas" to listOf(
+                BrowseCategorySpec("Mood", "Mood Booster Playlist", Color(0xFFD62583), Icons.Rounded.MusicNote),
+                BrowseCategorySpec("Akustik & Santai", "Acoustic Chill Songs", Color(0xFF965A2B), Icons.Rounded.Album),
+                BrowseCategorySpec("Tidur", "Sleep Calm Piano Night", Color(0xFF1E3264), Icons.Rounded.Headphones),
+                BrowseCategorySpec("Fokus", "Lofi Chill Study Beats", Color(0xFF285038), Icons.Rounded.Headphones),
+                BrowseCategorySpec("Workout & Gym", "Phonk Gym Workout Mix", Color(0xFF9E2B25), Icons.Rounded.GraphicEq),
+                BrowseCategorySpec("Pesta", "Party Dance Hits", Color(0xFF7B63A6), Icons.Rounded.GraphicEq)
+            ),
+            "Jelajahi" to listOf(
+                BrowseCategorySpec("Electronic & DJ", "EDM Dance Mix", Color(0xFF14728A), Icons.Rounded.Headphones),
+                BrowseCategorySpec("City Pop & Anime", "Japanese City Pop Classics", Color(0xFF1D4D6B), Icons.Rounded.Album),
+                BrowseCategorySpec("Klasik & Piano", "Classical Piano Focus", Color(0xFF3E4C59), Icons.Rounded.Album),
+                BrowseCategorySpec("Dekade 2000an", "Lagu Indonesia 2000an", Color(0xFF8E5B3A), Icons.Rounded.MusicNote)
+            )
         )
     }
 
@@ -336,11 +348,11 @@ fun SearchScreen(
             }
             Surface(
                 color = Color.White,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .height(50.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .height(46.dp)
                     .tactileClickable(reduceMotion = reduceMotion) {
                         isSearchFocused = true
                         wantImeFocus = true
@@ -643,73 +655,44 @@ fun SearchScreen(
                     }
                 }
             } else if (activeQuery.isBlank()) {
-                item(key = "browse-header") {
-                Text(
-                    text = "Mulai jelajahi",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary
-                )
-            }
-
-            item(key = "browse-grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    browseCategories.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            pair.forEach { cat ->
-                                BrowseCategoryTile(
-                                    spec = cat,
-                                    reduceMotion = reduceMotion,
-                                    onClick = { onOpenCategoryHub(cat.title, cat.query, cat.bgColor.toArgb().toLong() and 0xFFFFFFFFL) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                browseSections.forEachIndexed { secIdx, (secTitle, secCats) ->
+                    item(key = "browse-hdr-$secIdx", contentType = "browse_header") {
+                        Text(
+                            text = secTitle,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(top = if (secIdx == 0) 2.dp else 14.dp, bottom = 0.dp)
+                        )
+                    }
+                    secCats.chunked(2).forEachIndexed { rowIdx, pair ->
+                        item(key = "browse-row-$secIdx-$rowIdx", contentType = "browse_row") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEachIndexed { colIdx, cat ->
+                                    val artIdx = (secIdx * 6 + rowIdx * 2 + colIdx)
+                                    val tileArtwork = browseArtworks.getOrNull(artIdx % browseArtworks.size.coerceAtLeast(1))
+                                        ?.takeIf { browseArtworks.isNotEmpty() }
+                                    BrowseCategoryTile(
+                                        spec = cat,
+                                        artworkUri = tileArtwork,
+                                        reduceMotion = reduceMotion,
+                                        onClick = { onOpenCategoryHub(cat.title, cat.query, cat.bgColor.toArgb().toLong() and 0xFFFFFFFFL) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Box(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
-            }
-
-            item(key = "vibes-header") {
-                Text(
-                    text = "Temukan sesuatu yang lain",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-
-            item(key = "vibes-carousel") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(vibeCards.size, key = { idx -> vibeCards[idx].tag }) { idx ->
-                        val card = vibeCards[idx]
-                        Box(
-                            modifier = Modifier
-                                .width(156.dp)
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Brush.verticalGradient(card.gradientColors))
-                                .clickable { onOpenCategoryHub(card.tag, card.query, card.gradientColors.first().toArgb().toLong() and 0xFFFFFFFFL) }
-                                .padding(12.dp)
-                        ) {
-                            Text(
-                                text = card.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFE0E0E8),
-                                modifier = Modifier.align(Alignment.TopStart)
-                            )
-                            Text(
-                                text = card.tag,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                modifier = Modifier.align(Alignment.BottomStart)
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
+            } else {
             if (state.errorMessage != null) {
                 item(key = "search-error") {
                     ErrorStateCard(
@@ -2571,45 +2554,60 @@ private fun CategoryHubOverlay(
 @Composable
 private fun BrowseCategoryTile(
     spec: BrowseCategorySpec,
+    artworkUri: String? = null,
     reduceMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
-            .height(94.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(76.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(spec.bgColor)
             .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
-            .padding(12.dp)
+            .padding(horizontal = 11.dp, vertical = 9.dp)
     ) {
         Text(
             text = spec.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 14.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Bold
+            ),
             color = Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .fillMaxWidth(0.72f)
+                .fillMaxWidth(0.70f)
                 .align(Alignment.TopStart)
         )
 
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(50.dp)
                 .align(Alignment.BottomEnd)
-                .offset(x = 12.dp, y = 12.dp)
-                .graphicsLayer { rotationZ = 24f }
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0x38000000)),
+                .offset(x = 10.dp, y = 10.dp)
+                .graphicsLayer { rotationZ = 22f }
+                .shadow(elevation = 4.dp, shape = RoundedCornerShape(5.dp))
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0x3D000000)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = spec.icon,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(28.dp)
+                tint = Color.White.copy(alpha = 0.90f),
+                modifier = Modifier.size(22.dp)
             )
+            if (!artworkUri.isNullOrBlank()) {
+                SpofyArtworkImage(
+                    uri = artworkUri,
+                    contentDescription = null,
+                    sizeDp = 50.dp,
+                    crossfade = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }

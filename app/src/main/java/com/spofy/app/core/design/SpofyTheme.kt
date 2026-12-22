@@ -20,10 +20,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.spofy.app.R
 
 /**
  * 16-Token Dual-Theme Palette (Light Cool Quartz #F4F4F8 + OLED Obsidian #050508,
@@ -84,16 +86,16 @@ val LightSpofyPalette = SpofyPalette(
 )
 
 val DarkOledSpofyPalette = SpofyPalette(
-    background = Color(0xFF121212),
-    surface = Color(0xFF181818),
-    surfaceMuted = Color(0xFF2A2A2A),
+    background = Color(0xFF0A0A0A),
+    surface = Color(0xFF141414),
+    surfaceMuted = Color(0xFF242424),
     textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFB3B3B3),
+    textSecondary = Color(0xFFC8C8C8),
     accentPrimary = Color(0xFF1ED760),
     onAccent = Color(0xFF000000),
     accentTint = Color(0xFF1ED760),
     onAccentTint = Color(0xFF000000),
-    divider = Color(0xFF2E2E2E),
+    divider = Color(0xFF262626),
     errorContainer = Color(0xFF4F1D24),
     onError = Color(0xFFFFD9DE),
     errorPrimary = Color(0xFFE94D5C),
@@ -110,8 +112,8 @@ val DarkOledSpofyPalette = SpofyPalette(
 )
 
 object SpofyBrandAccents {
-    val DrawerSurface = Color(0xFF1F1F1F)
-    val NavBarBase = Color(0xFF080808)
+    val DrawerSurface = Color(0xFF171717)
+    val NavBarBase = Color(0xFF060606)
     val LikedGradientColors = listOf(
         Color(0xFF450AF5),
         Color(0xFF8986E1),
@@ -122,65 +124,75 @@ object SpofyBrandAccents {
     val TileIndigo = Color(0xFF283EA3)
     val TilePurple = Color(0xFF7B0AD9)
     val TileSlateBlue = Color(0xFF1E3264)
-    val TileCharcoal = Color(0xFF282828)
+    val TileCharcoal = Color(0xFF242424)
 }
 
 val LocalSpofyColors = staticCompositionLocalOf { LightSpofyPalette }
 val LocalReduceMotion = staticCompositionLocalOf { false }
 val LocalIsPlaybackPlaying = compositionLocalOf { false }
 
+// Plus Jakarta Sans (SIL OFL geometric neo-grotesque) mirrors Spotify Mix / Circular Std
+val SpofySansFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_extrabold, FontWeight.ExtraBold),
+    Font(R.font.plus_jakarta_sans_extrabold, FontWeight.Black)
+)
+
 val SpofyTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.ExtraBold,
         fontSize = 32.sp,
         lineHeight = 36.sp,
         letterSpacing = (-0.6).sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 27.sp,
         letterSpacing = (-0.4).sp
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
         lineHeight = 25.sp,
         letterSpacing = (-0.4).sp
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.2).sp
     ),
     titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
         letterSpacing = (-0.1).sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.5.sp,
         lineHeight = 19.sp,
         letterSpacing = (-0.15).sp
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
         letterSpacing = (-0.05).sp
     ),
     bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -188,7 +200,7 @@ val SpofyTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 18.sp,
@@ -196,13 +208,13 @@ val SpofyTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.5.sp,
         lineHeight = 15.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpofySansFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp

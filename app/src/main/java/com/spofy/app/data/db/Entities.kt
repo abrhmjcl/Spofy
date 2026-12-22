@@ -122,6 +122,7 @@ data class PlaylistEntity(
     ],
     indices = [
         Index(value = ["playlist_id", "sort_order"], unique = true),
+        Index(value = ["playlist_id", "track_id"], unique = true),
         Index(value = ["playlist_id"]),
         Index(value = ["track_id"])
     ]
@@ -165,6 +166,11 @@ data class PlaylistTransitionEntity(
     @ColumnInfo(name = "beatmatching_enabled") val beatmatchingEnabled: Boolean = true,
     @ColumnInfo(name = "deck_a_offset_ms") val deckAOffsetMs: Long = 0L,
     @ColumnInfo(name = "deck_b_offset_ms") val deckBOffsetMs: Long = 0L,
+    @ColumnInfo(name = "custom_volume_midpoint", defaultValue = "0.5") val customVolumeMidpoint: Float = 0.5f,
+    @ColumnInfo(name = "custom_volume_floor_b", defaultValue = "0.0") val customVolumeFloorB: Float = 0f,
+    @ColumnInfo(name = "custom_eq_swap_pos", defaultValue = "0.5") val customEqSwapPos: Float = 0.5f,
+    @ColumnInfo(name = "custom_filter_intensity", defaultValue = "1.0") val customFilterIntensity: Float = 1.0f,
+    @ColumnInfo(name = "custom_effect_mix", defaultValue = "0.65") val customEffectMix: Float = 0.65f,
     @ColumnInfo(name = "is_custom") val isCustom: Boolean = false,
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long
 )

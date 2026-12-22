@@ -3,18 +3,25 @@ package com.spofy.app.data.preferences
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.spofy.app.data.db.CrossfadeCurve
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
-private val Context.spofyDataStore: DataStore<Preferences> by preferencesDataStore(name = "spofy_prefs")
+private val Context.spofyDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "spofy_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 @Immutable
 data class UserPreferences(
@@ -54,7 +61,11 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_AVATAR_ACCENT = intPreferencesKey("profile_avatar_accent")
     }
 
-    val preferences: Flow<UserPreferences> = context.spofyDataStore.data.map { prefs ->
+    val preferences: Flow<UserPreferences> = context.spofyDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
         val curveName = prefs[Keys.CROSSFADE_CURVE] ?: CrossfadeCurve.EQUAL_POWER.name
         val curve = CrossfadeCurve.entries.firstOrNull { it.name == curveName }
             ?: CrossfadeCurve.EQUAL_POWER

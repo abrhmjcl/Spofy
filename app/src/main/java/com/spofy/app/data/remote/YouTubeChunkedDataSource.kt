@@ -91,9 +91,15 @@ object YouTubeChunkedDownloader {
         val out = java.io.ByteArrayOutputStream(min(maxBytes, 64 * 1024))
         val buf = ByteArray(16 * 1024)
         var remaining = maxBytes
+        var zeroReads = 0
         while (remaining > 0) {
             val read = stream.read(buf, 0, min(buf.size, remaining))
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) {
+                if (++zeroReads >= 8) break
+                continue
+            }
+            zeroReads = 0
             out.write(buf, 0, read)
             remaining -= read
         }
@@ -211,8 +217,12 @@ object YouTubeChunkedDownloader {
             val req = Request.Builder().url(url).build()
             okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val stream = resp.body?.byteStream() ?: error("Empty response body")
-                FileOutputStream(outFile).use { out -> stream.copyTo(out, 32 * 1024) }
+                val body = resp.body ?: error("Empty response body")
+                val expectedLen = body.contentLength().takeIf { it > 0L }
+                FileOutputStream(outFile).use { out -> body.byteStream().copyTo(out, 32 * 1024) }
+                if (expectedLen != null && outFile.length() != expectedLen) {
+                    throw EOFException("Incomplete download: ${outFile.length()} / $expectedLen bytes")
+                }
             }
             return
         }
@@ -231,10 +241,10 @@ object YouTubeChunkedDownloader {
                 }
                 out.write(chunk.bytes)
                 offset += chunk.bytes.size.toLong()
-                if (totalBytes == null && chunk.bytes.size.toLong() < chunk.requestedSize) {
-                    break
-                }
             }
+        }
+        if (totalBytes != null && outFile.length() != totalBytes) {
+            throw EOFException("Incomplete download: ${outFile.length()} / $totalBytes bytes")
         }
     }
 }
@@ -244,7 +254,7 @@ internal class RollingStreamSession(
     private val url: String,
     val file: File,
     private val okHttpClient: OkHttpClient,
-    private val isPrewarm: Boolean = false
+    @Volatile private var isPrewarm: Boolean = false
 ) {
     private val lock = Object()
     private var activeReaders: Int = 0
@@ -290,21 +300,59 @@ internal class RollingStreamSession(
 
     @Volatile
     private var started: Boolean = false
+    private var downloadStartedRunning: Boolean = false
+    private var scheduledFuture: java.util.concurrent.Future<*>? = null
+    private var workerThread: Thread? = null
 
     @Volatile
     private var activeCall: Call? = null
 
     fun ensureStarted() {
+        val exec: ThreadPoolExecutor
         synchronized(lock) {
             if (started || cancelled) return
             started = true
+            exec = if (isPrewarm) prewarmExecutor else executor
+            scheduledFuture = exec.submit { runSequentialDownload() }
         }
-        val targetExec = if (isPrewarm) prewarmExecutor else executor
-        targetExec.submit { runSequentialDownload() }
+    }
+
+    fun promoteFromPrewarm() {
+        val resubmitMain: Boolean
+        synchronized(lock) {
+            if (cancelled || completed || !isPrewarm) return
+            isPrewarm = false
+            val running = workerThread
+            if (running != null) {
+                runCatching { running.priority = Thread.NORM_PRIORITY }
+                resubmitMain = false
+            } else if (!downloadStartedRunning) {
+                scheduledFuture?.cancel(false)
+                scheduledFuture = null
+                started = true
+                resubmitMain = true
+            } else {
+                resubmitMain = false
+            }
+        }
+        if (resubmitMain) {
+            synchronized(lock) {
+                if (!cancelled && !downloadStartedRunning) {
+                    scheduledFuture = executor.submit { runSequentialDownload() }
+                }
+            }
+        }
     }
 
     private fun runSequentialDownload() {
-        if (cancelled) return
+        synchronized(lock) {
+            if (cancelled || downloadStartedRunning) return
+            downloadStartedRunning = true
+            workerThread = Thread.currentThread()
+            if (!isPrewarm) {
+                runCatching { workerThread?.priority = Thread.NORM_PRIORITY }
+            }
+        }
         var raf: RandomAccessFile? = null
         val ioBuf = ByteArray(32 * 1024)
         try {
@@ -374,7 +422,11 @@ internal class RollingStreamSession(
                 lock.notifyAll()
             }
         } finally {
-            synchronized(lock) { activeCall = null }
+            synchronized(lock) {
+                activeCall = null
+                workerThread = null
+                scheduledFuture = null
+            }
             runCatching { raf?.close() }
         }
     }
@@ -430,12 +482,18 @@ internal class RollingStreamSession(
                             raf.seek(offset)
                             val maxChunkRead = min(requestedSize, 4L * 1024L * 1024L)
                             var chunkWritten = 0L
+                            var zeroReads = 0
                             while (!cancelled) {
                                 val remaining = maxChunkRead - chunkWritten
                                 if (remaining <= 0L) break
                                 val toRead = min(ioBuf.size.toLong(), remaining).toInt()
                                 val read = bodyStream.read(ioBuf, 0, toRead)
-                                if (read <= 0) break
+                                if (read < 0) break
+                                if (read == 0) {
+                                    if (++zeroReads >= 8) break
+                                    continue
+                                }
+                                zeroReads = 0
                                 raf.write(ioBuf, 0, read)
                                 chunkWritten += read.toLong()
                             }
@@ -469,7 +527,7 @@ internal class RollingStreamSession(
                                 val waitMs = if (retrySec != null) retrySec * 1000L else 1_200L * (attempt + 1)
                                 lastError = IOException("HTTP 429 rate limited at $offset-$endInclusive")
                                 if (attempt < 2 && !cancelled) {
-                                    runCatching { Thread.sleep(waitMs) }
+                                    sleepInterruptibly(waitMs)
                                 } else {
                                     rateLimitedBreak = true
                                 }
@@ -494,13 +552,22 @@ internal class RollingStreamSession(
                         1 -> 700L
                         else -> 1_400L
                     }
-                    runCatching { Thread.sleep(waitMs) }
+                    sleepInterruptibly(waitMs)
                 }
             }
             if (rateLimitedBreak) break
         }
         if (lastCode == 403) throw StreamForbiddenException(offset, 403)
         throw (lastError ?: IOException("GoogleVideo chunk HTTP $lastCode at $offset"))
+    }
+
+    private fun sleepInterruptibly(waitMs: Long) {
+        if (waitMs <= 0L) return
+        synchronized(lock) {
+            if (!cancelled) {
+                runCatching { lock.wait(waitMs) }
+            }
+        }
     }
 
     fun awaitOffsetAvailable(targetOffset: Long, readerClosed: () -> Boolean) {
@@ -626,15 +693,20 @@ private object RollingStreamManager {
                 lruOrder.remove(key)
                 lruOrder.addLast(key)
                 if (retainForReader) existing.retainReader()
+                if (!isPrewarm) existing.promoteFromPrewarm()
                 existing.ensureStarted()
                 return existing
             }
-            existing?.cancelAndDelete()
+            if (existing != null) {
+                lruOrder.remove(key)
+                sessions.remove(key)
+                existing.cancelAndDelete()
+            }
 
             while (lruOrder.size >= MAX_SESSIONS) {
                 val idleKey = lruOrder.firstOrNull { candidate ->
                     sessions[candidate]?.hasActiveReaders() != true
-                } ?: lruOrder.first()
+                } ?: break
                 lruOrder.remove(idleKey)
                 sessions.remove(idleKey)?.cancelAndDelete()
             }
@@ -760,6 +832,8 @@ private class YouTubeChunkedDataSource(
             raf = RandomAccessFile(activeSession.file, "r")
             raf?.seek(readPosition)
         } catch (t: Throwable) {
+            runCatching { raf?.close() }
+            raf = null
             activeSession.releaseReader()
             session = null
             throw t
@@ -813,7 +887,8 @@ private class YouTubeChunkedDataSource(
         if (maxWanted <= 0) return C.RESULT_END_OF_INPUT
 
         val bytesRead = reader.read(buffer, offset, maxWanted)
-        if (bytesRead <= 0) return C.RESULT_END_OF_INPUT
+        if (bytesRead < 0) return C.RESULT_END_OF_INPUT
+        if (bytesRead == 0) return 0
 
         readPosition += bytesRead
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) {

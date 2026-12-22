@@ -2,6 +2,7 @@ package com.spofy.app.data.cache
 
 import android.content.Context
 import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.os.StatFs
 import android.util.Log
 import com.spofy.app.core.security.SecurityGuard
@@ -130,14 +131,14 @@ class OfflineDownloadManager(
             var lastErrorMsg: String? = null
             val downloadOk = run {
                 val copiedFromBuffer = YouTubeChunkedDownloader.tryCopyCachedBuffer(resolved.streamUrl, partFile) &&
-                    partFile.length() > 0L && verifyMediaHeader(partFile)
+                    partFile.length() > 0L && verifyMediaHeader(partFile, track.durationMs)
                 if (copiedFromBuffer) {
                     true
                 } else {
                     val firstUrl = resolved.streamUrl
                     val firstTry = try {
                         YouTubeChunkedDownloader.downloadToFile(okHttpClient, firstUrl, partFile)
-                        partFile.length() > 0L && verifyMediaHeader(partFile)
+                        partFile.length() > 0L && verifyMediaHeader(partFile, track.durationMs)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Throwable) {
@@ -158,7 +159,7 @@ class OfflineDownloadManager(
                                 excludeUrl = firstUrl
                             )
                             YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
-                            partFile.length() > 0L && verifyMediaHeader(partFile)
+                            partFile.length() > 0L && verifyMediaHeader(partFile, track.durationMs)
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (err: Throwable) {
@@ -295,23 +296,25 @@ class OfflineDownloadManager(
     }
 
     suspend fun clearUnpinnedCache() = withContext(Dispatchers.IO) {
-        val evictable = dao.getEvictableLruAssets()
-        evictable.forEach { entry ->
+        val candidates = dao.getNonPinnedRemovableAssets()
+        candidates.forEach { entry ->
             val mutex = trackLocks.computeIfAbsent(entry.trackId) { Mutex() }
             mutex.withLock {
                 val current = dao.getOfflineAsset(entry.trackId)
-                if (current != null && !current.isPinned && current.status != OfflineStatus.DOWNLOADING) {
+                if (current != null &&
+                    !current.isPinned &&
+                    current.status != OfflineStatus.DOWNLOADING &&
+                    current.status != OfflineStatus.QUEUED
+                ) {
                     val target = File(current.localCachePath)
-                    if (SecurityGuard.isWithinDirectory(cacheRoot, target)) {
-                        target.delete()
+                    if (!SecurityGuard.isWithinDirectory(cacheRoot, target)) {
+                        dao.deleteOfflineAsset(entry.trackId)
+                        return@withLock
                     }
-                    dao.deleteOfflineAsset(entry.trackId)
+                    if (!target.exists() || target.delete()) {
+                        dao.deleteOfflineAsset(entry.trackId)
+                    }
                 }
-            }
-        }
-        opGate.withLock {
-            if (activeDownloads == 0) {
-                dao.deleteUnpinnedOfflineAssets()
             }
         }
     }
@@ -321,11 +324,31 @@ class OfflineDownloadManager(
         stat.availableBytes
     }.getOrDefault(0L)
 
-    private fun verifyMediaHeader(file: File): Boolean {
+    private fun verifyMediaHeader(file: File, expectedDurationMs: Long = 0L): Boolean {
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(file.absolutePath)
-            extractor.trackCount > 0
+            var audioIdx = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME)
+                if (mime?.startsWith("audio/") == true) {
+                    audioIdx = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioIdx < 0 || audioFormat == null) return false
+            extractor.selectTrack(audioIdx)
+            if (extractor.sampleTime < 0L) return false
+            if (expectedDurationMs >= 10_000L && audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                val durMs = audioFormat.getLong(MediaFormat.KEY_DURATION) / 1000L
+                if (durMs > 0L && durMs < (expectedDurationMs * 0.70).toLong()) {
+                    return false
+                }
+            }
+            true
         } catch (_: Throwable) {
             false
         } finally {

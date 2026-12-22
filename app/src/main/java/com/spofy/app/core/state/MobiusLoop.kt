@@ -148,7 +148,7 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
         )
 
         PlaybackEvent.Pause -> {
-            if (model.state != PlaybackLifecycleState.PLAYING) {
+            if (model.state != PlaybackLifecycleState.PLAYING && model.state != PlaybackLifecycleState.BUFFERING) {
                 Next(model) // Forbids ENDED -> PAUSED and IDLE -> PAUSED
             } else {
                 Next(

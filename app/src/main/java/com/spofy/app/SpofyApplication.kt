@@ -128,11 +128,11 @@ class SpofyContainer(context: Context) {
         .addInterceptor(safeRedirectInterceptor)
         .build()
 
-    // Dedicated OkHttp pool for Coil artwork so image bursts never starve audio/API calls
+    // Dedicated OkHttp pool for Coil artwork capped so image bursts never starve audio/UI decoding
     val imageOkHttpClient: OkHttpClient by lazy {
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = 48
-            maxRequestsPerHost = 12
+            maxRequests = 24
+            maxRequestsPerHost = 8
         }
         okHttpClient.newBuilder()
             .dispatcher(imageDispatcher)
@@ -145,7 +145,7 @@ class SpofyContainer(context: Context) {
         SpofyDatabase::class.java,
         "spofy.db"
     )
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .fallbackToDestructiveMigration()
         .build()
 
@@ -225,6 +225,28 @@ class SpofyContainer(context: Context) {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_playlist_transitions_playlist_id " +
                         "ON playlist_transitions (playlist_id)"
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlist_transitions ADD COLUMN custom_volume_midpoint REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE playlist_transitions ADD COLUMN custom_volume_floor_b REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE playlist_transitions ADD COLUMN custom_eq_swap_pos REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE playlist_transitions ADD COLUMN custom_filter_intensity REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE playlist_transitions ADD COLUMN custom_effect_mix REAL NOT NULL DEFAULT 0.65")
+                db.execSQL(
+                    """
+                    DELETE FROM playlist_tracks
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM playlist_tracks GROUP BY playlist_id, track_id
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_tracks_playlist_id_track_id " +
+                        "ON playlist_tracks (playlist_id, track_id)"
                 )
             }
         }

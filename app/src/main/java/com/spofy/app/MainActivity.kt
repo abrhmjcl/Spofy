@@ -197,6 +197,7 @@ import com.spofy.app.ui.screens.SearchDetailModalSheet
 import com.spofy.app.ui.screens.SearchScreen
 import com.spofy.app.ui.screens.SettingsSheetContent
 import com.spofy.app.ui.screens.StudioScreen
+import com.spofy.app.ui.screens.Top50ChartOverlay
 import com.spofy.app.ui.screens.TrackActionsSheetContent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -294,6 +295,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
     val activeTransitionCtx by viewModel.activePlaylistTransitionContext.collectAsStateWithLifecycle()
     val categoryHubState by viewModel.categoryHubState.collectAsStateWithLifecycle()
+    val top50State by viewModel.top50State.collectAsStateWithLifecycle()
     val offlineAssets by viewModel.offlineAssets.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val mixExports by viewModel.mixExports.collectAsStateWithLifecycle()
@@ -614,7 +616,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             viewModel.selectPlaylist(null)
                                             showFavoritesView = true
                                         },
-                                        onOpenArtist = viewModel::openArtistByName
+                                        onOpenArtist = viewModel::openArtistByName,
+                                        onOpenTopChart = { _, query, _ ->
+                                            viewModel.openTop50Chart(query)
+                                        }
                                     )
 
                                     SpofyTab.SEARCH -> SearchScreen(
@@ -645,6 +650,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         },
                                         onToggleFavoriteTrack = viewModel::toggleFavorite,
                                         savedTrackIds = savedTrackIds,
+                                        browseArtworks = remember(homeState.tracks, recentHistory, favoriteTracks) {
+                                            (favoriteTracks.mapNotNull { it.artworkUri } +
+                                                recentHistory.mapNotNull { it.track.artworkUri } +
+                                                homeState.tracks.mapNotNull { it.artworkUri })
+                                                .filter { it.isNotBlank() }
+                                                .distinct()
+                                                .take(22)
+                                        },
                                         onOpenSaveToPlaylist = { saveToPlaylistTargetTrack = it },
                                         onOpenSaveToPlaylistRecent = { entry ->
                                             viewModel.resolveRecentTrack(entry) { saveToPlaylistTargetTrack = it }
@@ -727,7 +740,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
                                         onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
                                         onResetTransition = viewModel.studioEngine::resetTransition,
-                                        onTogglePlay = viewModel.studioEngine::togglePlayPause,
+                                        onTogglePlay = viewModel::toggleStudioPreviewPlayback,
                                         onExportMix = { title, leadSec, tailSec ->
                                             viewModel.exportStudioMix(title, leadSec, tailSec)
                                         },
@@ -747,6 +760,51 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 }
                                 }
                             }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = selectedTab == SpofyTab.HOME && top50State != null,
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(1))
+                        } else {
+                            slideInHorizontally(
+                                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+                                initialOffsetX = { it / 2 }
+                            ) + fadeIn(tween(160))
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(1))
+                        } else {
+                            slideOutHorizontally(
+                                animationSpec = tween(180),
+                                targetOffsetX = { it / 2 }
+                            ) + fadeOut(tween(120))
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        val activeTop50 = top50State
+                        if (activeTop50 != null) {
+                            BackHandler(enabled = true) {
+                                viewModel.closeTop50Chart()
+                            }
+                            Top50ChartOverlay(
+                                state = activeTop50,
+                                activeTrackId = activeTrack?.id,
+                                bottomReserve = bottomReserve,
+                                onBack = viewModel::closeTop50Chart,
+                                onPlayTrack = { tr, list -> viewModel.playTrack(tr, list) },
+                                onShufflePlay = { list ->
+                                    val shuffled = list.shuffled()
+                                    shuffled.firstOrNull()?.let { viewModel.playTrack(it, shuffled) }
+                                },
+                                onOpenTrackActions = {
+                                    actionPlaylistContext = null
+                                    actionTargetTrack = it
+                                },
+                                onDownloadOffline = viewModel::pinTracksOffline,
+                                onSaveChartAsPlaylist = viewModel::saveTracksAsNewPlaylist
+                            )
                         }
                     }
 
@@ -1471,7 +1529,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
                 onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
                 onResetTransition = viewModel.studioEngine::resetTransition,
-                onTogglePlay = viewModel.studioEngine::togglePlayPause,
+                onTogglePlay = viewModel::toggleStudioPreviewPlayback,
                 onExportMix = { _, _, _ -> },
                 playheadStateFlow = viewModel.studioPlayheadState,
                 playlistTransitionContext = activeTransitionCtx,
@@ -2402,24 +2460,21 @@ private fun MiniPlayerLyricStrip(
     val colors = LocalSpofyColors.current
     val lines = lyricsState.parsed.lines
     val isSynced = lyricsState.parsed.tier != com.spofy.app.data.db.SyncTier.PLAIN && lines.isNotEmpty()
-    val effectivePosMs by rememberSmoothPositionMs(
+    val effectivePosState = rememberSmoothPositionMs(
         positionMsFlow = positionMsFlow,
         isPlaying = isPlaying && isSynced && !isBuffering && !isError,
         trackOffsetMs = lyricsState.trackOffsetMs,
         bluetoothOffsetMs = bluetoothOffsetMs,
         throttleMs = 75L
     )
-    val activeIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
-        resolveActiveLyricIndex(lyricsState, effectivePosMs)
+    // Only recompose AnimatedContent when the active line index changes, not on every 75ms position tick
+    val activeIdx by remember(effectivePosState, lyricsState) {
+        derivedStateOf {
+            resolveActiveLyricIndex(lyricsState, effectivePosState.value)
+        }
     }
     val activeLine = if (activeIdx >= 0) lines.getOrNull(activeIdx) else lines.firstOrNull()
     val lineText = activeLine?.text
-    val lineProgress = if (isSynced && activeIdx >= 0 && activeLine != null) {
-        val dur = (activeLine.endMs - activeLine.startMs).coerceAtLeast(1L)
-        ((effectivePosMs - activeLine.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-    } else {
-        1f
-    }
 
     val subtitleKey = when {
         isBuffering -> "BUF"
@@ -2456,85 +2511,19 @@ private fun MiniPlayerLyricStrip(
                 overflow = TextOverflow.Ellipsis
             )
             stateKey.startsWith("LYR:") -> {
-                val rawLine = stateKey.removePrefix("LYR:")
-                val words = remember(rawLine) { rawLine.split(" ") }
-                val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
-                val partialFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
-                val panAnim = remember(rawLine) { Animatable(0f) }
-                LaunchedEffect(rawLine, activeIdx, isPlaying, isSynced, activeLine?.startMs, activeLine?.endMs) {
-                    if (!isSynced || activeIdx < 0 || activeLine == null) {
-                        panAnim.snapTo(0f)
-                        return@LaunchedEffect
-                    }
-                    val dur = (activeLine.endMs - activeLine.startMs).coerceAtLeast(400L)
-                    val curEffective = (positionMsFlow.value + lyricsState.trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()).coerceAtLeast(0L)
-                    val curProg = ((curEffective - activeLine.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                    panAnim.snapTo(curProg)
-                    if (isPlaying && !reduceMotion && curProg < 1f) {
-                        val remainingMs = ((1f - curProg) * dur).toInt().coerceAtLeast(120)
-                        panAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing)
-                        )
-                    }
-                }
-                val textWidthRef = remember(rawLine) { object { var px = 0f } }
-                val boxWidthRef = remember(rawLine) { object { var px = 0f } }
-                val partialStep = (partialFrac * 24f).toInt()
-                val baseAccent = colors.accentTint
-                val annotated = remember(rawLine, words, isSynced, activeIdx, litWordCount, partialStep, baseAccent) {
-                    val stepFrac = partialStep / 24f
-                    buildAnnotatedString {
-                        words.forEachIndexed { wIdx, word ->
-                            val a = when {
-                                !isSynced || activeIdx < 0 -> 1.0f
-                                wIdx < litWordCount -> 1.0f
-                                wIdx == litWordCount -> 0.42f + 0.58f * stepFrac
-                                else -> 0.42f
-                            }
-                            withStyle(SpanStyle(color = baseAccent.copy(alpha = a))) {
-                                append(word)
-                                if (wIdx < words.lastIndex) append(' ')
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = colors.accentTint,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clipToBounds()
-                            .onSizeChanged { boxWidthRef.px = it.width.toFloat() }
-                    ) {
-                        Text(
-                            text = annotated,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip,
-                            onTextLayout = { layout ->
-                                textWidthRef.px = layout.size.width.toFloat()
-                            },
-                            modifier = Modifier
-                                .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                                .graphicsLayer {
-                                    val overflow = (textWidthRef.px - boxWidthRef.px).coerceAtLeast(0f)
-                                    val p = ((panAnim.value - 0.12f) / 0.78f).coerceIn(0f, 1f)
-                                    translationX = -overflow * p
-                                }
-                        )
-                    }
-                }
+                MiniPlayerActiveLyricLine(
+                    rawLine = stateKey.removePrefix("LYR:"),
+                    activeIdx = activeIdx,
+                    activeLineStartMs = activeLine?.startMs ?: 0L,
+                    activeLineEndMs = activeLine?.endMs ?: 0L,
+                    isPlaying = isPlaying,
+                    isSynced = isSynced,
+                    positionMsFlow = positionMsFlow,
+                    effectivePosState = effectivePosState,
+                    trackOffsetMs = lyricsState.trackOffsetMs,
+                    bluetoothOffsetMs = bluetoothOffsetMs,
+                    reduceMotion = reduceMotion
+                )
             }
             else -> Text(
                 text = stateKey.removePrefix("ART:"),
@@ -2543,6 +2532,107 @@ private fun MiniPlayerLyricStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerActiveLyricLine(
+    rawLine: String,
+    activeIdx: Int,
+    activeLineStartMs: Long,
+    activeLineEndMs: Long,
+    isPlaying: Boolean,
+    isSynced: Boolean,
+    positionMsFlow: StateFlow<Long>,
+    effectivePosState: androidx.compose.runtime.State<Long>,
+    trackOffsetMs: Int,
+    bluetoothOffsetMs: Int,
+    reduceMotion: Boolean
+) {
+    val colors = LocalSpofyColors.current
+    val lineProgress = if (isSynced && activeIdx >= 0) {
+        val dur = (activeLineEndMs - activeLineStartMs).coerceAtLeast(1L)
+        ((effectivePosState.value - activeLineStartMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+    val words = remember(rawLine) { rawLine.split(" ") }
+    val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
+    val partialFrac = ((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f)
+    val panAnim = remember(rawLine) { Animatable(0f) }
+    LaunchedEffect(rawLine, activeIdx, isPlaying, isSynced, activeLineStartMs, activeLineEndMs) {
+        if (!isSynced || activeIdx < 0) {
+            panAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val dur = (activeLineEndMs - activeLineStartMs).coerceAtLeast(400L)
+        val curEffective = (positionMsFlow.value + trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()).coerceAtLeast(0L)
+        val curProg = ((curEffective - activeLineStartMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        panAnim.snapTo(curProg)
+        if (isPlaying && !reduceMotion && curProg < 1f) {
+            val remainingMs = ((1f - curProg) * dur).toInt().coerceAtLeast(120)
+            panAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing)
+            )
+        }
+    }
+    val textWidthRef = remember(rawLine) { object { var px = 0f } }
+    val boxWidthRef = remember(rawLine) { object { var px = 0f } }
+    val partialStep = (partialFrac * 24f).toInt()
+    val baseAccent = colors.accentTint
+    val annotated = remember(rawLine, words, isSynced, activeIdx, litWordCount, partialStep, baseAccent) {
+        val stepFrac = partialStep / 24f
+        buildAnnotatedString {
+            words.forEachIndexed { wIdx, word ->
+                val a = when {
+                    !isSynced || activeIdx < 0 -> 1.0f
+                    wIdx < litWordCount -> 1.0f
+                    wIdx == litWordCount -> 0.42f + 0.58f * stepFrac
+                    else -> 0.42f
+                }
+                withStyle(SpanStyle(color = baseAccent.copy(alpha = a))) {
+                    append(word)
+                    if (wIdx < words.lastIndex) append(' ')
+                }
+            }
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MusicNote,
+            contentDescription = null,
+            tint = colors.accentTint,
+            modifier = Modifier.size(13.dp)
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clipToBounds()
+                .onSizeChanged { boxWidthRef.px = it.width.toFloat() }
+        ) {
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { layout ->
+                    textWidthRef.px = layout.size.width.toFloat()
+                },
+                modifier = Modifier
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .graphicsLayer {
+                        val overflow = (textWidthRef.px - boxWidthRef.px).coerceAtLeast(0f)
+                        val p = ((panAnim.value - 0.12f) / 0.78f).coerceIn(0f, 1f)
+                        translationX = -overflow * p
+                    }
             )
         }
     }

@@ -820,27 +820,7 @@ private fun SpotifyLiquidPlayerContent(
 
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
-    val effectivePosMs by if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
-    } else {
-        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
-    }
-    val rawPosMs = if (positionMsFlow != null) {
-        (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
-    } else {
-        playbackState.positionMs.coerceIn(0L, totalMs)
-    }
-    val currentMs = if (isDragging) {
-        (dragFraction * totalMs).toLong()
-    } else {
-        rawPosMs
-    }
-    val playFraction = if (isDragging) dragFraction else (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-
     val liveLines = lyricsState.parsed.lines
-    val liveLineIdx = remember(effectivePosMs, liveLines, lyricsState.parsed.tier) {
-        resolveActiveLyricIndex(lyricsState, effectivePosMs)
-    }
 
     val hasPlaybackError = playbackState.state == PlaybackLifecycleState.ERROR && playbackState.errorMessage != null
     val artWidthFraction by animateFloatAsState(
@@ -986,13 +966,17 @@ private fun SpotifyLiquidPlayerContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Sleek Thin Spotify Liquid Glass Scrubber + Timestamps
-        PlayerScrubberBar(
+        // Sleek Thin Spotify Liquid Glass Scrubber + Timestamps (isolated leaf prevents full-player recomposition at 15 Hz)
+        PlayerProgressSection(
             trackId = track.id,
+            playbackState = playbackState,
+            positionMsFlow = positionMsFlow,
+            lyricsState = lyricsState,
+            bluetoothOffsetMs = bluetoothOffsetMs,
+            isPlaying = isPlaying,
             totalMs = totalMs,
-            playFraction = playFraction,
-            currentMs = currentMs,
             isDragging = isDragging,
+            dragFraction = dragFraction,
             onDraggingChange = { isDragging = it },
             onDragFractionChange = { dragFraction = it },
             onSeek = onSeek
@@ -1138,92 +1122,14 @@ private fun SpotifyLiquidPlayerContent(
                         )
                     }
                     else -> {
-                        val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && liveLineIdx >= 0
-                        val centerIdx = liveLineIdx.coerceAtLeast(0)
-                        val startIdx = if (centerIdx > 0 && isSynced) (centerIdx - 1).coerceAtLeast(0) else centerIdx
-                        val previewIndices = (startIdx until (startIdx + 5).coerceAtMost(liveLines.size)).toList()
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 176.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            previewIndices.forEach { idx ->
-                                val lineObj = liveLines[idx]
-                                val isCurrent = idx == centerIdx
-                                val isPast = isSynced && idx < centerIdx
-                                val shownText = if (lyricsState.showTranslation) {
-                                    lyricsState.translatedLines.getOrNull(idx)
-                                        ?.takeIf { it.isNotBlank() && !it.equals(lineObj.text.trim(), ignoreCase = true) }
-                                        ?: lineObj.text
-                                } else {
-                                    lineObj.text
-                                }
-
-                                if (isCurrent) {
-                                    val dur = (lineObj.endMs - lineObj.startMs).coerceAtLeast(1L)
-                                    val progress = if (isSynced) {
-                                        ((effectivePosMs - lineObj.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                                    } else 1f
-                                    AnimatedContent(
-                                        targetState = shownText,
-                                        transitionSpec = {
-                                            if (reduceMotion) {
-                                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                            } else {
-                                                (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
-                                                    (slideOutVertically(tween(140)) { -it / 4 } + fadeOut(tween(140)))
-                                            }
-                                        },
-                                        label = "PlayerCardLiveLyric",
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { lineText ->
-                                        Box(modifier = Modifier.fillMaxWidth()) {
-                                            Text(
-                                                text = lineText,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = 19.sp,
-                                                    lineHeight = 26.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = Color.White.copy(alpha = 0.45f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = lineText,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = 19.sp,
-                                                    lineHeight = 26.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = Color.White,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.drawWithContent {
-                                                    clipRect(right = size.width * progress) {
-                                                        this@drawWithContent.drawContent()
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Text(
-                                        text = shownText,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontSize = 19.sp,
-                                            lineHeight = 25.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = if (isPast) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.80f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
+                        PlayerLyricsPreviewLines(
+                            playbackState = playbackState,
+                            positionMsFlow = positionMsFlow,
+                            lyricsState = lyricsState,
+                            bluetoothOffsetMs = bluetoothOffsetMs,
+                            isPlaying = isPlaying,
+                            reduceMotion = reduceMotion
+                        )
                     }
                 }
 
@@ -1395,19 +1301,16 @@ private fun SpotifyLiquidPlayerContent(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(Color.White.copy(alpha = 0.22f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(playFraction.coerceIn(0f, 1f))
-                            .height(2.dp)
-                            .background(Color.White)
-                    )
-                }
+                StickyHeaderProgressBar(
+                    playbackState = playbackState,
+                    positionMsFlow = positionMsFlow,
+                    lyricsState = lyricsState,
+                    bluetoothOffsetMs = bluetoothOffsetMs,
+                    isPlaying = isPlaying,
+                    totalMs = totalMs,
+                    isDragging = isDragging,
+                    dragFraction = dragFraction
+                )
             }
         }
     }
@@ -1441,14 +1344,17 @@ private fun KaraokeLyricsTab(
 
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
-    val effectivePosMs by if (positionMsFlow != null) {
+    val effectivePosState = if (positionMsFlow != null) {
         rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
     } else {
         rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }
     val lines = lyricsState.parsed.lines
-    val rawActiveIdx = remember(effectivePosMs, lines, lyricsState.parsed.tier) {
-        resolveActiveLyricIndex(lyricsState, effectivePosMs)
+    // derivedStateOf guarantees KaraokeLyricsTab recomposes only when the active line changes, not at 15 Hz
+    val rawActiveIdx by remember(effectivePosState, lyricsState) {
+        derivedStateOf {
+            resolveActiveLyricIndex(lyricsState, effectivePosState.value)
+        }
     }
     val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && lines.isNotEmpty()
     // Keep intro or paused view gracefully lit on line 0 instead of flat dead grey
@@ -1501,16 +1407,6 @@ private fun KaraokeLyricsTab(
                         val isActive = idx == rawActiveIdx
                         val isIntroFocus = rawActiveIdx < 0 && idx == 0
                         val dist = if (visualFocusIdx >= 0) kotlin.math.abs(idx - visualFocusIdx) else 3
-                        val isPast = rawActiveIdx >= 0 && idx < rawActiveIdx
-                        val lineDuration = (line.endMs - line.startMs).coerceAtLeast(1L)
-                        val lineProgress = if (isActive && isSynced) {
-                            ((effectivePosMs - line.startMs).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
-                        } else if (isPast) {
-                            1f
-                        } else {
-                            0f
-                        }
-
                         val targetScale = when {
                             reduceMotion -> 1.0f
                             isActive -> 1.0f
@@ -1576,27 +1472,11 @@ private fun KaraokeLyricsTab(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 if (isActive && isSynced) {
-                                    val words = remember(line.text) { line.text.split(" ") }
-                                    val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
-                                    val partialStep = (((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f) * 24f).toInt()
-                                    val annotated = remember(line.text, litWordCount, partialStep) {
-                                        val partialWordFrac = partialStep / 24f
-                                        buildAnnotatedString {
-                                            words.forEachIndexed { wIdx, word ->
-                                                val wordAlpha = when {
-                                                    wIdx < litWordCount -> 1.0f
-                                                    wIdx == litWordCount -> 0.36f + 0.64f * partialWordFrac
-                                                    else -> 0.36f
-                                                }
-                                                withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
-                                                    append(word)
-                                                    if (wIdx < words.lastIndex) append(' ')
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = annotated,
+                                    ActiveKaraokeLyricText(
+                                        text = line.text,
+                                        startMs = line.startMs,
+                                        endMs = line.endMs,
+                                        effectivePosState = effectivePosState,
                                         style = lyricStyle
                                     )
                                 } else {
@@ -1712,37 +1592,19 @@ private fun KaraokeLyricsTab(
             }
         }
 
-        // Clean Spotify/Spicetify bottom mini-transport inside lyrics view
-        val clampedPos = (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
-        val frac = (clampedPos.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+        // Clean Spotify/Spicetify bottom mini-transport inside lyrics view (isolated progress leaf)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(frac)
-                        .height(3.5.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(formatDurationClock(clampedPos), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
-                Text(formatDurationClock(totalMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
-            }
+            LyricsBottomProgressBar(
+                effectivePosState = effectivePosState,
+                trackOffsetMs = lyricsState.trackOffsetMs,
+                bluetoothOffsetMs = bluetoothOffsetMs,
+                totalMs = totalMs
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -2716,6 +2578,259 @@ private fun QueueTabContent(
 }
 
 private val ambientColorCache = LruCache<String, Pair<Color, Color>>(32)
+
+@Composable
+private fun PlayerProgressSection(
+    trackId: String,
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>?,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    isPlaying: Boolean,
+    totalMs: Long,
+    isDragging: Boolean,
+    dragFraction: Float,
+    onDraggingChange: (Boolean) -> Unit,
+    onDragFractionChange: (Float) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    val effectivePosMs by if (positionMsFlow != null) {
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
+    } else {
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
+    }
+    val rawPosMs = if (positionMsFlow != null) {
+        (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
+    } else {
+        playbackState.positionMs.coerceIn(0L, totalMs)
+    }
+    val currentMs = if (isDragging) (dragFraction * totalMs).toLong() else rawPosMs
+    val playFraction = if (isDragging) dragFraction else (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    PlayerScrubberBar(
+        trackId = trackId,
+        totalMs = totalMs,
+        playFraction = playFraction,
+        currentMs = currentMs,
+        isDragging = isDragging,
+        onDraggingChange = onDraggingChange,
+        onDragFractionChange = onDragFractionChange,
+        onSeek = onSeek
+    )
+}
+
+@Composable
+private fun StickyHeaderProgressBar(
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>?,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    isPlaying: Boolean,
+    totalMs: Long,
+    isDragging: Boolean,
+    dragFraction: Float
+) {
+    val effectivePosMs by if (positionMsFlow != null) {
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 100L)
+    } else {
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 100L)
+    }
+    val rawPosMs = if (positionMsFlow != null) {
+        (effectivePosMs - lyricsState.trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
+    } else {
+        playbackState.positionMs.coerceIn(0L, totalMs)
+    }
+    val playFraction = if (isDragging) dragFraction else (rawPosMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(Color.White.copy(alpha = 0.22f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(playFraction.coerceIn(0f, 1f))
+                .height(2.dp)
+                .background(Color.White)
+        )
+    }
+}
+
+@Composable
+private fun PlayerLyricsPreviewLines(
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>?,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    isPlaying: Boolean,
+    reduceMotion: Boolean
+) {
+    val liveLines = lyricsState.parsed.lines
+    val effectivePosState = if (positionMsFlow != null) {
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
+    } else {
+        rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
+    }
+    val liveLineIdx by remember(effectivePosState, lyricsState) {
+        derivedStateOf {
+            resolveActiveLyricIndex(lyricsState, effectivePosState.value)
+        }
+    }
+    val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && liveLineIdx >= 0
+    val centerIdx = liveLineIdx.coerceAtLeast(0)
+    val startIdx = if (centerIdx > 0 && isSynced) (centerIdx - 1).coerceAtLeast(0) else centerIdx
+    val previewIndices = (startIdx until (startIdx + 5).coerceAtMost(liveLines.size)).toList()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 176.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        previewIndices.forEach { idx ->
+            val lineObj = liveLines[idx]
+            val isCurrent = idx == centerIdx
+            val isPast = isSynced && idx < centerIdx
+            val shownText = if (lyricsState.showTranslation) {
+                lyricsState.translatedLines.getOrNull(idx)
+                    ?.takeIf { it.isNotBlank() && !it.equals(lineObj.text.trim(), ignoreCase = true) }
+                    ?: lineObj.text
+            } else {
+                lineObj.text
+            }
+            if (isCurrent) {
+                AnimatedContent(
+                    targetState = shownText,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                        } else {
+                            (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
+                                (slideOutVertically(tween(140)) { -it / 4 } + fadeOut(tween(140)))
+                        }
+                    },
+                    label = "PlayerCardLiveLyric",
+                    modifier = Modifier.fillMaxWidth()
+                ) { lineText ->
+                    val style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 19.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isSynced) {
+                        val dur = (lineObj.endMs - lineObj.startMs).coerceAtLeast(1L)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = lineText,
+                                style = style,
+                                color = Color.White.copy(alpha = 0.45f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = lineText,
+                                style = style,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.drawWithContent {
+                                    val p = ((effectivePosState.value - lineObj.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                    clipRect(right = size.width * p) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = lineText,
+                            style = style,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = shownText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 19.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = if (isPast) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.80f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveKaraokeLyricText(
+    text: String,
+    startMs: Long,
+    endMs: Long,
+    effectivePosState: State<Long>,
+    style: androidx.compose.ui.text.TextStyle
+) {
+    val lineDuration = (endMs - startMs).coerceAtLeast(1L)
+    val lineProgress = ((effectivePosState.value - startMs).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
+    val words = remember(text) { text.split(" ") }
+    val litWordCount = (words.size * lineProgress).toInt().coerceIn(0, words.size)
+    val partialStep = (((words.size * lineProgress) - litWordCount).coerceIn(0f, 1f) * 24f).toInt()
+    val annotated = remember(text, litWordCount, partialStep) {
+        val partialWordFrac = partialStep / 24f
+        buildAnnotatedString {
+            words.forEachIndexed { wIdx, word ->
+                val wordAlpha = when {
+                    wIdx < litWordCount -> 1.0f
+                    wIdx == litWordCount -> 0.36f + 0.64f * partialWordFrac
+                    else -> 0.36f
+                }
+                withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
+                    append(word)
+                    if (wIdx < words.lastIndex) append(' ')
+                }
+            }
+        }
+    }
+    Text(text = annotated, style = style)
+}
+
+@Composable
+private fun LyricsBottomProgressBar(
+    effectivePosState: State<Long>,
+    trackOffsetMs: Int,
+    bluetoothOffsetMs: Int,
+    totalMs: Long
+) {
+    val clampedPos = (effectivePosState.value - trackOffsetMs.toLong() + bluetoothOffsetMs.toLong()).coerceIn(0L, totalMs)
+    val frac = (clampedPos.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.5.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.22f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(frac)
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(formatDurationClock(clampedPos), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+        Text(formatDurationClock(totalMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+    }
+}
 
 @Composable
 private fun PlayerScrubberBar(

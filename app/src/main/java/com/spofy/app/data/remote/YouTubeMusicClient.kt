@@ -1331,8 +1331,10 @@ class YouTubeMusicClient(
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         val streamKey = "$videoIdOrUrl|$preferM4a"
         if (forceRefresh || !excludeUrl.isNullOrBlank()) {
-            resolvedStreamCache.remove("$videoIdOrUrl|false")
-            resolvedStreamCache.remove("$videoIdOrUrl|true")
+            synchronized(cacheLock) {
+                resolvedStreamCache.remove("$videoIdOrUrl|false")
+                resolvedStreamCache.remove("$videoIdOrUrl|true")
+            }
         }
         if (!forceRefresh) {
             getCached(resolvedStreamCache, streamKey)?.let { cached ->

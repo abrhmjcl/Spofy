@@ -74,6 +74,9 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
     private var cachedAttackCoeff: Float = 0f
     private var cachedReleaseCoeff: Float = 0f
     private var frameSamples = FloatArray(2)
+    private var partialFrameBuf = ByteArray(64)
+    private var partialFrameLen = 0
+    private var singleFrameBuf: ByteBuffer = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
 
     // Mid-channel vocal bandpass filter states (250..4000 Hz)
     private var vocalLpZ1 = 0f
@@ -126,6 +129,12 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
             "16-bit PCM"
         }
         val channels = max(1, inputAudioFormat.channelCount)
+        val bytesPerFrame = (if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) 4 else 2) * channels
+        if (partialFrameBuf.size < bytesPerFrame) {
+            partialFrameBuf = ByteArray(bytesPerFrame)
+            singleFrameBuf = ByteBuffer.allocate(bytesPerFrame).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        partialFrameLen = 0
         if (z1[0].size != channels) {
             z1 = Array(5) { FloatArray(channels) }
             z2 = Array(5) { FloatArray(channels) }
@@ -158,11 +167,30 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
         val bytesPerSample = if (isFloat) 4 else 2
         val frameBytes = bytesPerSample * ch
-        val totalFrames = remaining / frameBytes
+        if (partialFrameBuf.size < frameBytes) {
+            partialFrameBuf = ByteArray(frameBytes)
+            singleFrameBuf = ByteBuffer.allocate(frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        val origLimit = inputBuffer.limit()
+        val origOrder = inputBuffer.order()
+        val totalAvailable = partialFrameLen + remaining
+        val totalFrames = totalAvailable / frameBytes
         if (totalFrames <= 0) {
-            inputBuffer.position(inputBuffer.limit())
+            inputBuffer.get(partialFrameBuf, partialFrameLen, remaining)
+            partialFrameLen += remaining
             return
         }
+        val carryFramePresent = partialFrameLen > 0
+        val bytesNeededFromInputForCarry = if (carryFramePresent) frameBytes - partialFrameLen else 0
+        if (carryFramePresent) {
+            inputBuffer.get(partialFrameBuf, partialFrameLen, bytesNeededFromInputForCarry)
+            partialFrameLen = 0
+            singleFrameBuf.clear()
+            singleFrameBuf.put(partialFrameBuf, 0, frameBytes)
+            singleFrameBuf.flip()
+        }
+        val remainingFramesInInput = (inputBuffer.remaining()) / frameBytes
+        val remainingAlignedBytes = remainingFramesInInput * frameBytes
         val alignedBytes = totalFrames * frameBytes
 
         val outBuffer = replaceOutputBuffer(alignedBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -187,14 +215,24 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         if (bypass || (!anyEqActive && vocalRed <= 0.001f && !normDiffers)) {
             if (wasActiveDsp) {
                 onFlush()
+                smoothedDb.fill(0f)
+                lastCoeffDb.fill(Float.NaN)
                 smoothedNormGain = 1.0f
                 wasActiveDsp = false
             }
-            val origLimit = inputBuffer.limit()
-            inputBuffer.limit(inputBuffer.position() + alignedBytes)
-            outBuffer.put(inputBuffer)
-            inputBuffer.limit(origLimit)
-            inputBuffer.position(origLimit)
+            if (carryFramePresent) {
+                outBuffer.put(singleFrameBuf)
+            }
+            if (remainingAlignedBytes > 0) {
+                inputBuffer.limit(inputBuffer.position() + remainingAlignedBytes)
+                outBuffer.put(inputBuffer)
+                inputBuffer.limit(origLimit)
+            }
+            val leftover = inputBuffer.remaining()
+            if (leftover > 0) {
+                inputBuffer.get(partialFrameBuf, 0, leftover)
+                partialFrameLen = leftover
+            }
             outBuffer.flip()
             return
         }
@@ -242,12 +280,13 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val samples = frameSamples
 
         for (frame in 0 until totalFrames) {
+            val srcBuf = if (carryFramePresent && frame == 0) singleFrameBuf else inOrdered
             val normGain = startNormGain + (endNormGain - startNormGain) * (frame * invFrames)
             for (c in 0 until ch) {
                 val raw = if (isFloat) {
-                    inOrdered.float * normGain
+                    srcBuf.float * normGain
                 } else {
-                    (inOrdered.short / 32768f) * normGain
+                    (srcBuf.short / 32768f) * normGain
                 }
                 samples[c] = if (raw.isFinite()) raw else 0f
             }
@@ -354,9 +393,12 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                 }
             }
         }
-        if (inputBuffer.hasRemaining()) {
-            inputBuffer.position(inputBuffer.limit())
+        val leftover = inputBuffer.remaining()
+        if (leftover > 0) {
+            inputBuffer.get(partialFrameBuf, 0, leftover)
+            partialFrameLen = leftover
         }
+        inputBuffer.order(origOrder)
         outBuffer.flip()
     }
 
@@ -370,6 +412,7 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         vocalHpZ1 = 0f
         vocalHpZ2 = 0f
         envelope = 0f
+        partialFrameLen = 0
     }
 
     override fun onReset() {

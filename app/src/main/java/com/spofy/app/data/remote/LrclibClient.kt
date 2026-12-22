@@ -33,6 +33,8 @@ class LrclibClient(private val client: OkHttpClient) {
     ): RemoteLyricResult? = withContext(Dispatchers.IO) {
         val cleanTitle = cleanTrackTitle(title)
         val cleanArtist = artist.trim()
+            .takeUnless { it.equals("Unknown Artist", ignoreCase = true) }
+            .orEmpty()
         if (cleanTitle.isBlank()) return@withContext null
 
         val durationSec = (durationMs / 1000L).coerceAtLeast(0L)
@@ -128,7 +130,8 @@ class LrclibClient(private val client: OkHttpClient) {
     }
 
     private fun cleanTrackTitle(raw: String): String =
-        raw.replace(Regex("""\s*[\[(](?:Official.*|Lyrics.*|Audio.*|MV.*|HD.*)[\])]""", RegexOption.IGNORE_CASE), "")
+        raw.replace(Regex("""\s*\((?:Official|Lyrics|Lyric|Audio|MV|Music Video|HD|4K|Visualizer)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\[(?:Official|Lyrics|Lyric|Audio|MV|Music Video|HD|4K|Visualizer)[^\]]*\]""", RegexOption.IGNORE_CASE), "")
             .trim()
 
     companion object {

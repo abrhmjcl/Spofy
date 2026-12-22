@@ -1,5 +1,6 @@
 package com.spofy.app.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -8,13 +9,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -24,31 +29,56 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.spofy.app.R
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.OfflineAssetRow
 import com.spofy.app.data.db.PersonalTopRow
@@ -57,10 +87,12 @@ import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.remote.AlbumSummary
+import com.spofy.app.ui.CategoryHubUiState
 import com.spofy.app.ui.HomeFilterMode
 import com.spofy.app.ui.HomeRecommendationItem
 import com.spofy.app.ui.HomeTasteRotation
 import com.spofy.app.ui.HomeUiState
+import com.spofy.app.ui.MoreLikeArtistSection
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.ErrorStateCard
 import com.spofy.app.ui.components.LikedGradientSquareBadge
@@ -105,7 +137,8 @@ fun HomeScreen(
     onOpenRecents: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
     onOpenFavorites: () -> Unit = onOpenOfflineLibrary,
-    onOpenArtist: (String) -> Unit = {}
+    onOpenArtist: (String) -> Unit = {},
+    onOpenTopChart: (title: String, query: String, accentHex: Long) -> Unit = { _, _, _ -> }
 ) {
     val colors = LocalSpofyColors.current
 
@@ -132,34 +165,119 @@ fun HomeScreen(
             .distinctBy { it.track.id }
             .take(12)
     }
-    val savedTracks = remember(favoriteTracks, localTracks, offlineAssets, uniqueTracks) {
-        val offlineIds = offlineAssets
-            .filter { it.asset.status == com.spofy.app.data.db.OfflineStatus.CACHED_VERIFIED }
-            .map { it.asset.trackId }
-            .toSet()
-        val offlineFromAssets = offlineAssets
-            .filter { it.asset.trackId in offlineIds }
-            .map { row ->
-                TrackEntity(
-                    id = row.asset.trackId,
-                    sourceType = com.spofy.app.data.db.SourceType.YT_MUSIC,
-                    externalId = row.asset.trackId.removePrefix("ytm:"),
-                    title = row.title,
-                    artist = row.artist,
-                    album = row.album,
-                    durationMs = row.durationMs,
-                    codec = row.codec,
-                    sampleRateHz = 48_000,
-                    bitDepth = 16,
-                    bitrateKbps = row.bitrateKbps,
-                    isLossless = false,
-                    streamOrUri = row.asset.localCachePath,
-                    artworkUri = row.artworkUri,
-                    updatedAtMs = row.asset.lastAccessedMs
+    val savedTracks = remember(homeState.filterMode, favoriteTracks, localTracks, offlineAssets) {
+        if (homeState.filterMode != HomeFilterMode.VIDEOS_REMIX) {
+            emptyList()
+        } else {
+            val offlineIds = offlineAssets
+                .filter { it.asset.status == com.spofy.app.data.db.OfflineStatus.CACHED_VERIFIED }
+                .map { it.asset.trackId }
+                .toSet()
+            val offlineFromAssets = offlineAssets
+                .filter { it.asset.trackId in offlineIds }
+                .map { row ->
+                    TrackEntity(
+                        id = row.asset.trackId,
+                        sourceType = com.spofy.app.data.db.SourceType.YT_MUSIC,
+                        externalId = row.asset.trackId.removePrefix("ytm:"),
+                        title = row.title,
+                        artist = row.artist,
+                        album = row.album,
+                        durationMs = row.durationMs,
+                        codec = row.codec,
+                        sampleRateHz = 48_000,
+                        bitDepth = 16,
+                        bitrateKbps = row.bitrateKbps,
+                        isLossless = false,
+                        streamOrUri = row.asset.localCachePath,
+                        artworkUri = row.artworkUri,
+                        updatedAtMs = row.asset.lastAccessedMs
+                    )
+                }
+            (favoriteTracks + localTracks + offlineFromAssets).distinctBy { it.id }
+        }
+    }
+    val likedAlbums = remember(favoriteTracks, uniqueRecents, homeState.personalTop, uniqueTracks) {
+        val byId = uniqueTracks.associateBy { it.id }
+        val topResolved = homeState.personalTop.mapNotNull { byId[it.trackId] }
+        val sourcePool = (favoriteTracks + topResolved + uniqueRecents.map { it.track })
+        val seen = HashSet<String>()
+        buildList {
+            for (tr in sourcePool) {
+                if (size >= 10) break
+                val cleanArtist = tr.artist.trim()
+                if (cleanArtist.isBlank() || cleanArtist.equals("Unknown Artist", ignoreCase = true)) continue
+                val cleanAlbum = tr.album.trim()
+                    .takeIf { it.isNotBlank() && it != "&" && !it.equals("Single", ignoreCase = true) }
+                    ?: tr.title.trim()
+                if (cleanAlbum.isBlank()) continue
+                val key = "${cleanAlbum.lowercase()}|${cleanArtist.lowercase()}"
+                if (seen.add(key)) {
+                    add(tr.copy(album = cleanAlbum))
+                }
+            }
+        }
+    }
+    val resolvedMoreLikeSections = remember(
+        homeState.moreLikeSections,
+        homeState.moreLikeArtistName,
+        homeState.moreLikeArtistArtwork,
+        homeState.moreLikeItems
+    ) {
+        if (homeState.moreLikeSections.isNotEmpty()) {
+            homeState.moreLikeSections
+        } else if (homeState.moreLikeArtistName.isNotBlank() && homeState.moreLikeItems.isNotEmpty()) {
+            listOf(
+                MoreLikeArtistSection(
+                    artistName = homeState.moreLikeArtistName,
+                    artistArtwork = homeState.moreLikeArtistArtwork,
+                    items = homeState.moreLikeItems
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val quickItems = remember(playlists, playlistTracksMap, uniqueRecents, uniqueTracks) {
+        buildList<QuickPickEntry> {
+            add(QuickPickEntry.Liked)
+            playlists.take(2).forEach { pl ->
+                val plTracks = playlistTracksMap[pl.id].orEmpty()
+                add(
+                    QuickPickEntry.Playlist(
+                        id = pl.id,
+                        title = pl.name,
+                        isMixed = pl.automixEnabled,
+                        artworks = plTracks.mapNotNull { it.track.artworkUri }
+                    )
                 )
             }
-        (favoriteTracks + localTracks + offlineFromAssets).distinctBy { it.id }
+            val addedTrackIds = mutableSetOf<String>()
+            for (row in uniqueRecents) {
+                if (size >= 6) break
+                if (addedTrackIds.add(row.track.id)) {
+                    add(QuickPickEntry.Track(row.track))
+                }
+            }
+            for (tr in uniqueTracks) {
+                if (size >= 6) break
+                if (addedTrackIds.add(tr.id)) {
+                    add(QuickPickEntry.Track(tr))
+                }
+            }
+        }
     }
+    val frequentTracks = remember(homeState.personalTop, uniqueRecents, favoriteTracks, localTracks, uniqueTracks) {
+        val byId = (uniqueTracks + favoriteTracks + localTracks).associateBy { it.id }
+        HomeTasteRotation.buildFrequentRecents(
+            personalTop = homeState.personalTop,
+            recentHistory = uniqueRecents,
+            tracksById = byId,
+            fallbackTracks = uniqueTracks,
+            limit = 3
+        )
+    }
+    val remainderTracks = remember(uniqueTracks) { uniqueTracks.drop(5).ifEmpty { uniqueTracks } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Spotify-parity 1-row inline sticky header: Avatar + Filter Pills + compact EQ trigger
@@ -207,10 +325,20 @@ fun HomeScreen(
 
         val showSkeleton = homeState.isLoading && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
         val showError = homeState.errorMessage != null && homeState.tracks.isEmpty() && homeState.filterMode == HomeFilterMode.SONGS_ONLY
+        var userPullRefreshing by remember { mutableStateOf(false) }
+        LaunchedEffect(homeState.isLoading) {
+            if (!homeState.isLoading) {
+                userPullRefreshing = false
+            }
+        }
 
+        // Only animate PullToRefresh spinner on manual pull so background startup refreshes never steal GPU frames over Haze
         PullToRefreshBox(
-            isRefreshing = homeState.isLoading,
-            onRefresh = onRefresh,
+            isRefreshing = userPullRefreshing && homeState.isLoading,
+            onRefresh = {
+                userPullRefreshing = true
+                onRefresh()
+            },
             modifier = Modifier.weight(1f).fillMaxSize()
         ) {
             LazyColumn(
@@ -410,37 +538,6 @@ fun HomeScreen(
                         } else {
                             // 1. Spotify 2x3 Quick-Pick Grid (Liked Songs + user playlists + recent tracks)
                             item(key = "home-quick-grid", contentType = "quick_grid") {
-                                val quickItems = remember(playlists, playlistTracksMap, uniqueRecents, uniqueTracks) {
-                                    buildList<QuickPickEntry> {
-                                        add(QuickPickEntry.Liked)
-                                        playlists.take(2).forEach { pl ->
-                                            val plTracks = playlistTracksMap[pl.id].orEmpty()
-                                            add(
-                                                QuickPickEntry.Playlist(
-                                                    id = pl.id,
-                                                    title = pl.name,
-                                                    isMixed = pl.automixEnabled,
-                                                    artworks = plTracks.mapNotNull { it.track.artworkUri }
-                                                )
-                                            )
-                                        }
-                                        val addedTrackIds = mutableSetOf<String>()
-                                        // Prioritize tracks the user actually clicked/played most recently
-                                        for (row in uniqueRecents) {
-                                            if (size >= 6) break
-                                            if (addedTrackIds.add(row.track.id)) {
-                                                add(QuickPickEntry.Track(row.track))
-                                            }
-                                        }
-                                        // Backfill remaining slots from charts only when history has fewer items
-                                        for (tr in uniqueTracks) {
-                                            if (size >= 6) break
-                                            if (addedTrackIds.add(tr.id)) {
-                                                add(QuickPickEntry.Track(tr))
-                                            }
-                                        }
-                                    }
-                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     quickItems.chunked(2).forEach { pair ->
                                         Row(
@@ -487,18 +584,8 @@ fun HomeScreen(
                             }
 
                             // 1.5. Spotify-parity "Sering kamu putar baru-baru ini" (3 compact vertical rows from real history)
-                            item(key = "home-frequent-recents") {
-                                val frequentTracks = remember(homeState.personalTop, uniqueRecents, favoriteTracks, localTracks, uniqueTracks) {
-                                    val byId = (uniqueTracks + favoriteTracks + localTracks).associateBy { it.id }
-                                    HomeTasteRotation.buildFrequentRecents(
-                                        personalTop = homeState.personalTop,
-                                        recentHistory = uniqueRecents,
-                                        tracksById = byId,
-                                        fallbackTracks = uniqueTracks,
-                                        limit = 3
-                                    )
-                                }
-                                if (frequentTracks.isNotEmpty()) {
+                            if (frequentTracks.isNotEmpty()) {
+                                item(key = "home-frequent-recents", contentType = "frequent_recents") {
                                     Column(
                                         modifier = Modifier.padding(top = 22.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -570,6 +657,60 @@ fun HomeScreen(
                                                         modifier = Modifier.size(20.dp)
                                                     )
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 1.8. Spotify-parity "Album dari lagu yang kamu suka" directly beneath frequent recents
+                            if (likedAlbums.isNotEmpty()) {
+                                item(key = "home-liked-albums-hdr", contentType = "header") {
+                                    Text(
+                                        text = "Album dari lagu yang kamu suka",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
+                                    )
+                                }
+                                item(key = "home-liked-albums-carousel", contentType = "carousel") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        items(
+                                            items = likedAlbums,
+                                            key = { "hla_${it.id}" },
+                                            contentType = { "liked_album_card" }
+                                        ) { tr ->
+                                            val isCurrent = tr.id == activeTrackId
+                                            Column(
+                                                modifier = Modifier
+                                                    .width(158.dp)
+                                                    .clickable { onPlayTrack(tr, likedAlbums) },
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(158.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(colors.surfaceMuted),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
+                                                    SpofyArtworkImage(tr.artworkUri, tr.album, Modifier.fillMaxSize(), 158.dp)
+                                                }
+                                                Text(
+                                                    text = tr.album,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = tr.artist,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }
@@ -685,32 +826,33 @@ fun HomeScreen(
                                 }
                             }
 
-                            // 2.6. Taste-based rotating "Lainnya seperti <Artis>"
-                            if (homeState.moreLikeArtistName.isNotBlank() && homeState.moreLikeItems.isNotEmpty()) {
-                                item(key = "home-more-like-hdr", contentType = "header") {
+                            // 2.6. Taste-based rotating "Lainnya seperti <Artis>" (up to 3 distinct artists)
+                            resolvedMoreLikeSections.forEach { section ->
+                                val secKey = section.artistName.lowercase()
+                                item(key = "home-more-like-hdr-$secKey", contentType = "header") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 24.dp, bottom = 10.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onOpenArtist(homeState.moreLikeArtistName) }
+                                            .clickable { onOpenArtist(section.artistName) }
                                             .padding(vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(44.dp)
+                                                .size(42.dp)
                                                 .clip(CircleShape)
                                                 .background(colors.surfaceMuted),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                                             SpofyArtworkImage(
-                                                homeState.moreLikeArtistArtwork,
-                                                homeState.moreLikeArtistName,
+                                                section.artistArtwork,
+                                                section.artistName,
                                                 Modifier.fillMaxSize(),
-                                                44.dp
+                                                42.dp
                                             )
                                         }
                                         Column {
@@ -720,7 +862,7 @@ fun HomeScreen(
                                                 color = colors.textSecondary
                                             )
                                             Text(
-                                                text = homeState.moreLikeArtistName,
+                                                text = section.artistName,
                                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                                 color = colors.textPrimary,
                                                 maxLines = 1,
@@ -729,14 +871,14 @@ fun HomeScreen(
                                         }
                                     }
                                 }
-                                item(key = "home-more-like-carousel", contentType = "carousel") {
-                                    val moreTracks = remember(homeState.moreLikeItems) {
-                                        homeState.moreLikeItems.mapNotNull { it.track }
+                                item(key = "home-more-like-carousel-$secKey", contentType = "carousel") {
+                                    val moreTracks = remember(section.items) {
+                                        section.items.mapNotNull { it.track }
                                     }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         items(
-                                            items = homeState.moreLikeItems,
-                                            key = { "hrec_ml_${it.id}" },
+                                            items = section.items,
+                                            key = { "hrec_ml_${secKey}_${it.id}" },
                                             contentType = { "rec_card" }
                                         ) { item ->
                                             HomeRecommendationSquareCard(
@@ -815,74 +957,39 @@ fun HomeScreen(
                                 }
                             }
 
-                            // 4. Standard Top Charts Carousel with clean unclipped region selector
+                            // 4. Spotify-parity Tangga Lagu (Top 50 Indonesia & Top 50 Global)
                             item(key = "home-editorial-header", contentType = "header") {
-                                Box(modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)) {
-                                    HomeRegionSelectorRow(
-                                        regionCodes = regionCodes,
-                                        regionLabels = regionLabels,
-                                        chartRegion = chartRegion,
-                                        reduceMotion = reduceMotion,
-                                        onSelectRegion = onSelectRegion
-                                    )
-                                }
+                                Text(
+                                    text = "Tangga Lagu",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
+                                )
                             }
 
                             item(key = "home-editorial-carousel", contentType = "carousel") {
-                                val featured = remember(uniqueTracks) { uniqueTracks.take(10) }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    itemsIndexed(
-                                        items = featured,
-                                        key = { _, tr -> "feat_${tr.id}" },
-                                        contentType = { _, _ -> "chart_card" }
-                                    ) { idx, tr ->
-                                        val isCurrent = tr.id == activeTrackId
-                                        Column(
-                                            modifier = Modifier
-                                                .width(126.dp)
-                                                .clickable { onPlayTrack(tr, emptyList()) },
-                                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(126.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(colors.surfaceMuted),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
-                                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 126.dp)
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(8.dp)
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(colors.glassTextScrim)
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "#${idx + 1}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = if (isCurrent) colors.accentPrimary else colors.textPrimary
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = tr.title,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = tr.artist,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    SpotifyTop50ChartCard(
+                                        regionTitle = "INDONESIA",
+                                        subtitle = "Pembaruan harian lagu yang paling sering diputar...",
+                                        gradientColors = listOf(Color(0xFFF66575), Color(0xFFEB1E32)),
+                                        onClick = {
+                                            onOpenTopChart("Top 50 Indonesia", "ID", 0xFFEB1E32)
                                         }
-                                    }
+                                    )
+                                    SpotifyTop50ChartCard(
+                                        regionTitle = "GLOBAL",
+                                        subtitle = "Pembaruan harian lagu terpopuler di seluruh dunia",
+                                        gradientColors = listOf(Color(0xFF2AD09E), Color(0xFF145075)),
+                                        onClick = {
+                                            onOpenTopChart("Top 50 Global", "GLOBAL", 0xFF1DB489)
+                                        }
+                                    )
                                 }
                             }
 
@@ -933,7 +1040,6 @@ fun HomeScreen(
                             }
 
                             // 5. Ranked Track List (starts after carousel to minimize duplication)
-                            val remainder = uniqueTracks.drop(5).ifEmpty { uniqueTracks }
                             item(key = "home-tracks-header", contentType = "header") {
                                 Text(
                                     text = "Putar Sekarang",
@@ -944,7 +1050,7 @@ fun HomeScreen(
                             }
 
                             itemsIndexed(
-                                items = remainder,
+                                items = remainderTracks,
                                 key = { _, item -> "hrow_${item.id}" },
                                 contentType = { _, _ -> "track_row" }
                             ) { idx, track ->
@@ -1098,6 +1204,612 @@ private fun HomeRecommendationSquareCard(
             color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SpotifyTop50ChartCard(
+    regionTitle: String,
+    subtitle: String,
+    gradientColors: List<Color>,
+    onClick: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Column(
+        modifier = Modifier
+            .width(146.dp)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(146.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Brush.verticalGradient(gradientColors))
+                .padding(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Top 50",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.5).sp
+                    ),
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.55f))
+                )
+                Text(
+                    text = regionTitle,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.6.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.94f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Top50ChartOverlay(
+    state: CategoryHubUiState,
+    activeTrackId: String?,
+    bottomReserve: Dp,
+    onBack: () -> Unit,
+    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onShufflePlay: (List<TrackEntity>) -> Unit,
+    onOpenTrackActions: (TrackEntity) -> Unit,
+    onDownloadOffline: (List<TrackEntity>) -> Unit = {},
+    onSaveChartAsPlaylist: (String, List<TrackEntity>) -> Unit = { _, _ -> }
+) {
+    val colors = LocalSpofyColors.current
+    val isGlobal = state.query.equals("GLOBAL", ignoreCase = true)
+    val regionLabel = if (isGlobal) "GLOBAL" else "INDONESIA"
+    val sheetTitle = if (isGlobal) "50 Teratas - Global" else "50 Teratas - Indonesia"
+    val description = if (isGlobal) {
+        "Pembaruan lagu yang paling sering diputar saat ini - Global."
+    } else {
+        "Pembaruan lagu yang paling sering diputar saat ini - Indonesia."
+    }
+    val cardGradient = remember(isGlobal) {
+        if (isGlobal) listOf(Color(0xFF2AD09E), Color(0xFF145075))
+        else listOf(Color(0xFFF66575), Color(0xFFEB1E32))
+    }
+    val backdropTop = if (isGlobal) Color(0xFF176F6A) else Color(0xFFA61626)
+    val backdropMid = if (isGlobal) Color(0xFF0E2C36) else Color(0xFF4F0B14)
+
+    var filterQuery by remember(state.query) { mutableStateOf("") }
+    var sortAlphabetical by remember(state.query) { mutableStateOf(false) }
+    var showMenuSheet by remember { mutableStateOf(false) }
+
+    val displayedTracks = remember(state.tracks, filterQuery, sortAlphabetical) {
+        val q = filterQuery.trim()
+        val filtered = if (q.isEmpty()) {
+            state.tracks
+        } else {
+            state.tracks.filter {
+                it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+            }
+        }
+        if (sortAlphabetical) filtered.sortedBy { it.title.lowercase() } else filtered
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to backdropTop,
+                        0.34f to backdropMid,
+                        0.60f to colors.background,
+                        1.0f to colors.background
+                    )
+                )
+            )
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomReserve + 12.dp)
+        ) {
+            item(key = "top50-header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.28f))
+                                .clickable(onClick = onBack),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Kembali",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.28f))
+                                .clickable { showMenuSheet = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Opsi tangga lagu",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
+                    // Inline translucent "Temukan di playlist" search bar matching Spotify chart sheet
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.90f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (filterQuery.isEmpty()) {
+                                Text(
+                                    text = "Temukan di playlist",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White.copy(alpha = 0.84f)
+                                )
+                            }
+                            BasicTextField(
+                                value = filterQuery,
+                                onValueChange = { filterQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                cursorBrush = SolidColor(colors.accentPrimary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (filterQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Hapus filter",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { filterQuery = "" }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    // Centered Spotify-style Top 50 cover square
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(196.dp)
+                                .shadow(18.dp, RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Brush.verticalGradient(cardGradient))
+                                .padding(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Top 50",
+                                    style = MaterialTheme.typography.displayLarge.copy(
+                                        fontSize = 31.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.6).sp
+                                    ),
+                                    color = Color.White
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(54.dp)
+                                        .height(1.dp)
+                                        .background(Color.White.copy(alpha = 0.55f))
+                                )
+                                Text(
+                                    text = regionLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 2.0.sp
+                                    ),
+                                    color = Color.White.copy(alpha = 0.94f)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                        Text(
+                            text = "Spofy • ${state.tracks.size} lagu",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+
+                    // Action bar: mini cover + sort pill + Shuffle + emerald circular Play button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.surfaceMuted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SpofyArtworkImage(
+                                    uri = state.tracks.firstOrNull()?.artworkUri,
+                                    contentDescription = null,
+                                    sizeDp = 34.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (sortAlphabetical) colors.accentPrimary.copy(alpha = 0.2f) else colors.surfaceMuted)
+                                    .clickable { sortAlphabetical = !sortAlphabetical }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapVert,
+                                    contentDescription = null,
+                                    tint = if (sortAlphabetical) colors.accentPrimary else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (sortAlphabetical) "A–Z" else "Urutkan",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (sortAlphabetical) colors.accentPrimary else Color.White
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            IconButton(
+                                onClick = { if (displayedTracks.isNotEmpty()) onShufflePlay(displayedTracks) },
+                                enabled = displayedTracks.isNotEmpty(),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = "Putar acak",
+                                    tint = colors.accentPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentPrimary)
+                                    .clickable(enabled = displayedTracks.isNotEmpty()) {
+                                        displayedTracks.firstOrNull()?.let { onPlayTrack(it, displayedTracks) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Putar Top 50",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            when {
+                state.isLoading && displayedTracks.isEmpty() -> {
+                    item(key = "top50-loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colors.accentPrimary)
+                        }
+                    }
+                }
+                state.errorMessage != null && displayedTracks.isEmpty() -> {
+                    item(key = "top50-err") {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            EmptyStateCard(
+                                title = "Tangga lagu belum tersedia",
+                                message = state.errorMessage
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    itemsIndexed(
+                        items = displayedTracks,
+                        key = { _, tr -> "t50_${tr.id}" },
+                        contentType = { _, _ -> "top50_row" }
+                    ) { idx, tr ->
+                        val isCurrent = tr.id == activeTrackId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayTrack(tr, displayedTracks) }
+                                .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.width(24.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.surfaceMuted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 48.dp)
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isCurrent) {
+                                        MiniEqualizerBars(color = colors.accentPrimary)
+                                    }
+                                    Text(
+                                        text = tr.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = tr.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenTrackActions(tr) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Opsi lagu",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showMenuSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showMenuSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = Color(0xFF1F1F1F),
+                contentColor = Color.White,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 24.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Brush.verticalGradient(cardGradient)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "Top 50",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (isGlobal) "GLB" else "ID",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 7.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = sheetTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = "oleh Spofy • ${state.tracks.size} lagu",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFC8C8C8)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF333333))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Top50SheetActionRow(
+                        icon = Icons.Rounded.AddCircleOutline,
+                        label = "Tambahkan ke Koleksi Kamu",
+                        onClick = {
+                            showMenuSheet = false
+                            if (state.tracks.isNotEmpty()) {
+                                onSaveChartAsPlaylist(sheetTitle, state.tracks)
+                            }
+                        }
+                    )
+                    Top50SheetActionRow(
+                        icon = Icons.Rounded.DownloadForOffline,
+                        label = "Download",
+                        onClick = {
+                            showMenuSheet = false
+                            if (displayedTracks.isNotEmpty()) {
+                                onDownloadOffline(displayedTracks)
+                            }
+                        }
+                    )
+                    Top50SheetActionRow(
+                        icon = Icons.Rounded.Shuffle,
+                        label = "Putar acak",
+                        onClick = {
+                            showMenuSheet = false
+                            if (displayedTracks.isNotEmpty()) {
+                                onShufflePlay(displayedTracks)
+                            }
+                        }
+                    )
+                    Top50SheetActionRow(
+                        icon = Icons.Rounded.SwapVert,
+                        label = if (sortAlphabetical) "Urutkan: Peringkat" else "Urutkan: Judul A–Z",
+                        onClick = {
+                            showMenuSheet = false
+                            sortAlphabetical = !sortAlphabetical
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Top50SheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.90f),
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = Color.White
         )
     }
 }

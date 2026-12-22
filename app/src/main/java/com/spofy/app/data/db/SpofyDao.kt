@@ -125,6 +125,9 @@ interface SpofyDao {
     @Query("UPDATE tracks SET bpm_tenths = :bpmTenths, camelot_key = :camelotKey WHERE id = :trackId")
     suspend fun updateTrackBpmAndKey(trackId: String, bpmTenths: Int?, camelotKey: String?)
 
+    @Query("UPDATE tracks SET stream_or_uri = :streamOrUri, stream_expires_at_ms = :expiresAtMs WHERE id = :trackId")
+    suspend fun updateTrackStreamInfo(trackId: String, streamOrUri: String, expiresAtMs: Long)
+
     /**
      * Parameterized search escaping LIKE wildcards ('%', '_', '\') per FR-02.
      */
@@ -245,6 +248,9 @@ interface SpofyDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPlaylistTrackStrict(entry: PlaylistTrackEntity)
 
+    @Query("UPDATE playlists SET updated_at_ms = :updatedAtMs WHERE id = :playlistId")
+    suspend fun touchPlaylistUpdatedAt(playlistId: String, updatedAtMs: Long)
+
     @Transaction
     suspend fun addTrackToPlaylistAtomic(
         playlistId: String,
@@ -264,7 +270,34 @@ interface SpofyDao {
                 addedAtMs = addedAtMs
             )
         )
+        touchPlaylistUpdatedAt(playlistId, addedAtMs)
         return true
+    }
+
+    @Transaction
+    suspend fun createPlaylistWithTracksAtomic(
+        playlist: PlaylistEntity,
+        tracks: List<TrackEntity>,
+        entryIds: List<String>,
+        addedAtMs: Long
+    ) {
+        val uniqueTracks = tracks.distinctBy { it.id }
+        require(entryIds.size == uniqueTracks.size) { "entryIds size must match unique tracks size" }
+        if (uniqueTracks.isNotEmpty()) {
+            upsertTracksPreservingMeta(uniqueTracks)
+        }
+        upsertPlaylist(playlist)
+        uniqueTracks.forEachIndexed { idx, track ->
+            insertPlaylistTrackStrict(
+                PlaylistTrackEntity(
+                    id = entryIds[idx],
+                    playlistId = playlist.id,
+                    trackId = track.id,
+                    sortOrder = idx,
+                    addedAtMs = addedAtMs + idx
+                )
+            )
+        }
     }
 
     @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id = :playlistId AND track_id = :trackId)")
@@ -275,6 +308,21 @@ interface SpofyDao {
 
     @Query("DELETE FROM playlist_tracks WHERE id = :entryId")
     suspend fun deletePlaylistTrack(entryId: String)
+
+    @Query("SELECT playlist_id FROM playlist_tracks WHERE id = :entryId LIMIT 1")
+    suspend fun getPlaylistIdByEntryId(entryId: String): String?
+
+    @Query("SELECT track_id FROM playlist_tracks WHERE id = :entryId LIMIT 1")
+    suspend fun getPlaylistTrackIdByEntryId(entryId: String): String?
+
+    @Query("SELECT id FROM playlist_tracks WHERE playlist_id = :playlistId ORDER BY sort_order ASC")
+    suspend fun getPlaylistEntryIdsOrdered(playlistId: String): List<String>
+
+    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = :playlistId AND track_id = :trackId")
+    suspend fun countTrackInPlaylist(playlistId: String, trackId: String): Int
+
+    @Query("DELETE FROM playlist_transitions WHERE playlist_id = :playlistId AND (from_track_id = :trackId OR to_track_id = :trackId)")
+    suspend fun deleteTransitionsForTrack(playlistId: String, trackId: String)
 
     @Query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM playlist_tracks WHERE playlist_id = :playlistId")
     suspend fun getNextPlaylistSortOrder(playlistId: String): Int
@@ -305,13 +353,88 @@ interface SpofyDao {
 
     @Transaction
     suspend fun reorderPlaylistAtomic(orderedEntryIds: List<String>) {
+        if (orderedEntryIds.isEmpty()) return
+        val playlistId = getPlaylistIdByEntryId(orderedEntryIds.first())
+        val fullOrder = if (playlistId != null) {
+            val allExisting = getPlaylistEntryIdsOrdered(playlistId)
+            val existingSet = allExisting.toSet()
+            val requested = orderedEntryIds.distinct().filter { it in existingSet }
+            val requestedSet = requested.toSet()
+            requested + allExisting.filterNot { it in requestedSet }
+        } else {
+            orderedEntryIds.distinct()
+        }
         // Assign negative temporary sort orders first to avoid UNIQUE(playlist_id, sort_order) collisions
-        orderedEntryIds.forEachIndexed { index, entryId ->
+        fullOrder.forEachIndexed { index, entryId ->
             updatePlaylistSortOrder(entryId, -(index + 1))
         }
-        orderedEntryIds.forEachIndexed { index, entryId ->
+        fullOrder.forEachIndexed { index, entryId ->
             updatePlaylistSortOrder(entryId, index)
         }
+        if (playlistId != null) {
+            touchPlaylistUpdatedAt(playlistId, System.currentTimeMillis())
+        }
+    }
+
+    @Transaction
+    suspend fun removePlaylistEntryAtomic(playlistId: String?, entryId: String, updatedAtMs: Long) {
+        val resolvedPlaylistId = playlistId ?: getPlaylistIdByEntryId(entryId)
+        val trackId = getPlaylistTrackIdByEntryId(entryId)
+        deletePlaylistTrack(entryId)
+        if (resolvedPlaylistId != null) {
+            if (trackId != null && countTrackInPlaylist(resolvedPlaylistId, trackId) == 0) {
+                deleteTransitionsForTrack(resolvedPlaylistId, trackId)
+            }
+            touchPlaylistUpdatedAt(resolvedPlaylistId, updatedAtMs)
+        }
+    }
+
+    @Transaction
+    suspend fun commitPlaylistEditsAtomic(
+        playlistId: String?,
+        removedEntryIds: List<String>,
+        orderedEntryIds: List<String>,
+        updatedAtMs: Long
+    ) {
+        val resolvedPlaylistId = playlistId
+            ?: removedEntryIds.firstNotNullOfOrNull { getPlaylistIdByEntryId(it) }
+            ?: orderedEntryIds.firstNotNullOfOrNull { getPlaylistIdByEntryId(it) }
+        val removedTracks = mutableSetOf<String>()
+        for (entryId in removedEntryIds.distinct()) {
+            getPlaylistTrackIdByEntryId(entryId)?.let { removedTracks.add(it) }
+            deletePlaylistTrack(entryId)
+        }
+        if (resolvedPlaylistId != null) {
+            for (trackId in removedTracks) {
+                if (countTrackInPlaylist(resolvedPlaylistId, trackId) == 0) {
+                    deleteTransitionsForTrack(resolvedPlaylistId, trackId)
+                }
+            }
+            val remaining = getPlaylistEntryIdsOrdered(resolvedPlaylistId)
+            val remainingSet = remaining.toSet()
+            val requested = orderedEntryIds.distinct().filter { it in remainingSet }
+            val requestedSet = requested.toSet()
+            val fullOrder = requested + remaining.filterNot { it in requestedSet }
+            fullOrder.forEachIndexed { index, entryId ->
+                updatePlaylistSortOrder(entryId, -(index + 1))
+            }
+            fullOrder.forEachIndexed { index, entryId ->
+                updatePlaylistSortOrder(entryId, index)
+            }
+            touchPlaylistUpdatedAt(resolvedPlaylistId, updatedAtMs)
+        } else if (orderedEntryIds.isNotEmpty()) {
+            reorderPlaylistAtomic(orderedEntryIds)
+        }
+    }
+
+    @Transaction
+    suspend fun savePlaylistTransitionAtomic(entity: PlaylistTransitionEntity) {
+        val existing = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
+        if (existing != null && existing.id != entity.id) {
+            deletePlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
+        }
+        upsertPlaylistTransition(entity)
+        touchPlaylistUpdatedAt(entity.playlistId, entity.updatedAtMs)
     }
 
     @Upsert
@@ -372,13 +495,16 @@ interface SpofyDao {
     @Query("SELECT * FROM offline_assets WHERE is_pinned = 0 AND status = 'CACHED_VERIFIED' ORDER BY last_accessed_ms ASC")
     suspend fun getEvictableLruAssets(): List<OfflineAssetEntity>
 
+    @Query("SELECT * FROM offline_assets WHERE is_pinned = 0 AND status NOT IN ('DOWNLOADING', 'QUEUED')")
+    suspend fun getNonPinnedRemovableAssets(): List<OfflineAssetEntity>
+
     @Query("SELECT COALESCE(SUM(file_size_bytes), 0) FROM offline_assets WHERE status = 'CACHED_VERIFIED'")
     suspend fun getTotalCacheBytes(): Long
 
     @Query("DELETE FROM offline_assets WHERE track_id = :trackId")
     suspend fun deleteOfflineAsset(trackId: String)
 
-    @Query("DELETE FROM offline_assets WHERE is_pinned = 0")
+    @Query("DELETE FROM offline_assets WHERE is_pinned = 0 AND status NOT IN ('DOWNLOADING', 'QUEUED')")
     suspend fun deleteUnpinnedOfflineAssets()
 
     @Upsert
@@ -420,7 +546,7 @@ fun escapeSqlLike(raw: String): String = raw
         OfflineAssetEntity::class,
         BluetoothOffsetEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SpofyDatabase : RoomDatabase() {

@@ -133,11 +133,11 @@ class OfflineCacheManager(
         for (asset in evictable) {
             if (usedBytes + incomingBytes <= maxQuotaBytes) break
             val target = File(asset.localCachePath)
-            if (SecurityGuard.isWithinDirectory(cacheRootDir, target)) {
-                target.delete()
-            }
+            if (!SecurityGuard.isWithinDirectory(cacheRootDir, target)) continue
+            val deleted = !target.exists() || target.delete()
+            if (!deleted) continue
             dao.deleteOfflineAsset(asset.trackId)
-            usedBytes -= asset.fileSizeBytes
+            usedBytes = (usedBytes - asset.fileSizeBytes).coerceAtLeast(0L)
         }
         return usedBytes + incomingBytes <= maxQuotaBytes
     }
