@@ -665,26 +665,17 @@ fun StudioScreen(
                     val presetLabels = remember { presets.map { it.label } }
                     val densityPreset = androidx.compose.ui.platform.LocalDensity.current
 
-                    LaunchedEffect(targetBounds, reduceMotion) {
+                    LaunchedEffect(selectedPresetIdx, targetBounds, reduceMotion) {
                         val (tx, tw) = targetBounds ?: return@LaunchedEffect
                         if (!placedOnce || reduceMotion) {
                             animX.snapTo(tx)
                             animW.snapTo(tw)
                             placedOnce = true
                         } else {
+                            val glideSpec = spring<Float>(dampingRatio = 0.88f, stiffness = 620f)
                             kotlinx.coroutines.coroutineScope {
-                                launch {
-                                    animX.animateTo(
-                                        tx,
-                                        spring(dampingRatio = 0.85f, stiffness = 560f)
-                                    )
-                                }
-                                launch {
-                                    animW.animateTo(
-                                        tw,
-                                        spring(dampingRatio = 0.85f, stiffness = 560f)
-                                    )
-                                }
+                                launch { animX.animateTo(tx, glideSpec) }
+                                launch { animW.animateTo(tw, glideSpec) }
                             }
                         }
                         val padPx = with(densityPreset) { 24.dp.toPx() }
@@ -692,13 +683,15 @@ fun StudioScreen(
                         if (maxScroll > 0) {
                             val vpEnd = presetScrollState.value + presetScrollState.viewportSize
                             val dest = when {
+                                selectedPresetIdx == 0 -> 0
+                                selectedPresetIdx == presets.lastIndex -> maxScroll
                                 tx < presetScrollState.value + padPx * 0.5f -> (tx - padPx).coerceAtLeast(0f).toInt()
                                 tx + tw > vpEnd - padPx * 0.5f -> (tx + tw + padPx - presetScrollState.viewportSize).toInt().coerceIn(0, maxScroll)
                                 else -> null
                             }
                             if (dest != null) {
                                 if (reduceMotion) presetScrollState.scrollTo(dest)
-                                else presetScrollState.animateScrollTo(dest, tween(220))
+                                else presetScrollState.animateScrollTo(dest, tween(180))
                             }
                         }
                     }
@@ -709,7 +702,8 @@ fun StudioScreen(
                             .horizontalScroll(presetScrollState)
                             .padding(horizontal = 2.dp)
                             .drawBehind {
-                                val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                                val r = size.height / 2f
+                                val corner = CornerRadius(r, r)
                                 val idleColor = colors.surfaceMuted
                                 presetBounds.values.forEach { (px, pw) ->
                                     if (pw > 1f) {
@@ -724,7 +718,7 @@ fun StudioScreen(
                                 val w = animW.value
                                 if (placedOnce && w > 2f) {
                                     drawRoundRect(
-                                        color = colors.textPrimary,
+                                        color = colors.accentPrimary,
                                         topLeft = Offset(animX.value, 0f),
                                         size = Size(w, size.height),
                                         cornerRadius = corner
@@ -736,21 +730,24 @@ fun StudioScreen(
                             presets.forEachIndexed { idx, preset ->
                                 val isSelected = idx == selectedPresetIdx
                                 val cardTextColor by animateColorAsState(
-                                    targetValue = if (isSelected) colors.background else colors.textPrimary,
+                                    targetValue = if (isSelected) colors.onAccent else colors.textPrimary,
                                     animationSpec = if (reduceMotion) tween(1) else tween(140),
                                     label = "presetCardFg"
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .height(50.dp)
+                                        .height(42.dp)
                                         .onPlaced { coords ->
                                             val entry = coords.positionInParent().x to coords.size.width.toFloat()
                                             if (presetBounds[idx] != entry) {
                                                 presetBounds[idx] = entry
                                             }
                                         }
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .tactileClickable(reduceMotion = reduceMotion) { onSelectPreset(preset) }
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { onSelectPreset(preset) }
                                         .padding(horizontal = 18.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -853,8 +850,8 @@ fun StudioScreen(
                                 enabled = !isNoTransition,
                                 onCheckedChange = onToggleBeatmatching,
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.Black,
-                                    checkedTrackColor = Color(0xFF1ED760),
+                                    checkedThumbColor = colors.onAccent,
+                                    checkedTrackColor = colors.accentPrimary,
                                     uncheckedThumbColor = colors.textSecondary,
                                     uncheckedTrackColor = colors.surfaceMuted
                                 )
@@ -3383,7 +3380,7 @@ private fun InlineParameterOptionPanel(
                         Text(
                             text = if (showCustomise) "Presets" else "Customise",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF1ED760),
+                            color = colors.accentPrimary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .tactileClickable(reduceMotion = reduceMotion) { showCustomise = !showCustomise }
@@ -3735,13 +3732,24 @@ private fun ParameterCheckRow(
     onClick: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val rowBg by animateColorAsState(
+        targetValue = if (selected && enabled) colors.accentPrimary.copy(alpha = 0.10f) else Color.Transparent,
+        animationSpec = if (reduceMotion) tween(1) else tween(160),
+        label = "paramRowBg"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .tactileClickable(reduceMotion = reduceMotion, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(rowBg)
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -3778,7 +3786,7 @@ private fun ParameterCheckRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "Aktif",
-                tint = Color(0xFF1ED760),
+                tint = colors.accentPrimary,
                 modifier = Modifier.size(22.dp)
             )
         }

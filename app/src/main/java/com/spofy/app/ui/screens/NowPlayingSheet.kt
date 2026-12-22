@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -184,11 +185,18 @@ import com.spofy.app.ui.components.rememberEffectivePlaybackMs
 import com.spofy.app.ui.components.rememberSmoothPositionMs
 import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalHazeApi::class)
 @Composable
 fun NowPlayingPane(
     track: TrackEntity?,
@@ -305,6 +313,16 @@ fun NowPlayingPane(
 
     val ambientTopState = animateColorAsState(ambientTopTarget, tween(360), label = "AmbientTop")
     val ambientMidState = animateColorAsState(ambientMidTarget, tween(360), label = "AmbientMid")
+    val lyricsHazeState = remember { HazeState() }
+    val lyricsHazeStyle = remember {
+        HazeStyle(
+            backgroundColor = Color(0xFF0E1014),
+            tints = listOf(HazeTint(Color(0x8A0D0F14))),
+            blurRadius = 26.dp,
+            noiseFactor = 0f,
+            fallbackTint = HazeTint(Color(0xBF101217))
+        )
+    }
 
     Box(
         modifier = modifier
@@ -316,12 +334,51 @@ fun NowPlayingPane(
                 onClick = {}
             )
     ) {
-        // Single draw-phase ambient backdrop (0 recompositions during 360ms track color fade)
-        AmbientBackdropLayer(
-            topColorState = ambientTopState,
-            midColorState = ambientMidState,
+        // Backdrop source layer: adds subtle album-art texture behind expanded lyrics for real hazy glass blur
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = lyricsHazeState)
+        ) {
+            AmbientBackdropLayer(
+                topColorState = ambientTopState,
+                midColorState = ambientMidState,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (innerTab == 1 && !artUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(artUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = 0.42f
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                        }
+                )
+            }
+        }
+
+        // Subtle hazy glass wash across the full expanded lyrics view (single blur pass for smooth frames)
+        AnimatedVisibility(
+            visible = innerTab == 1,
+            enter = fadeIn(tween(if (reduceMotion) 1 else 220)),
+            exit = fadeOut(tween(if (reduceMotion) 1 else 160)),
             modifier = Modifier.fillMaxSize()
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeEffect(state = lyricsHazeState, style = lyricsHazeStyle) {
+                        inputScale = HazeInputScale.Fixed(0.5f)
+                    }
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -628,6 +685,7 @@ fun NowPlayingPane(
                                 onOpenDiagnostics = onOpenDiagnostics,
                                 onOpenLyrics = { innerTab = 1 },
                                 onOpenQueue = { innerTab = 2 },
+                                onToggleTranslateLyrics = onToggleTranslateLyrics,
                                 isFavorite = isSaved,
                                 onToggleFavorite = { onOpenSaveToPlaylist(track) },
                                 onOpenPlaylistPicker = { onOpenSaveToPlaylist(track) },
@@ -737,6 +795,7 @@ private fun SpotifyLiquidPlayerContent(
     onOpenDiagnostics: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
+    onToggleTranslateLyrics: () -> Unit = {},
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onOpenPlaylistPicker: () -> Unit = {},
@@ -754,7 +813,7 @@ private fun SpotifyLiquidPlayerContent(
         lerp(ambientTopColor, Color(0xFF0A0B0E), 0.30f)
     }
     val lyricCardBg = remember(ambientTopColor) {
-        lerp(ambientTopColor, Color(0xFF141418), 0.35f)
+        lerp(ambientTopColor, Color(0xFF2E2E2E), 0.72f)
     }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -995,18 +1054,18 @@ private fun SpotifyLiquidPlayerContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Scrollable Spotify-style artwork-tinted Live Lyrics Card with white Tampilkan lirik pill
+        // Spotify-matched Pratinjau lirik card (translate circle top-right, 5 bold lines, white pill bottom-left)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(lyricCardBg)
                 .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenLyrics)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1015,29 +1074,59 @@ private fun SpotifyLiquidPlayerContent(
                 ) {
                     Text(
                         text = "Pratinjau lirik",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = Color.White
                     )
-                    Surface(
-                        color = Color.White,
-                        shape = CircleShape
+                    val isTranslatedActive = lyricsState.showTranslation && lyricsState.translationError == null
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .tactileClickable(
+                                reduceMotion = reduceMotion,
+                                enabled = liveLines.isNotEmpty()
+                            ) { onToggleTranslateLyrics() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Tampilkan lirik",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color.Black,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        if (lyricsState.isTranslating) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = if (isTranslatedActive) "Tampilkan lirik asli" else "Terjemahkan lirik",
+                                tint = when {
+                                    isTranslatedActive -> colors.accentPrimary
+                                    lyricsState.showTranslation -> Color(0xFFFF7B7B)
+                                    else -> Color.White.copy(alpha = 0.92f)
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
                 when {
                     lyricsState.isLoading -> {
-                        Text(
-                            text = "Mengambil lirik tersinkronisasi...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFC4C4CC)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "Mengambil lirik tersinkronisasi...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFC4C4CC)
+                            )
+                        }
                     }
                     liveLines.isEmpty() -> {
                         Text(
@@ -1049,82 +1138,109 @@ private fun SpotifyLiquidPlayerContent(
                         )
                     }
                     else -> {
+                        val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && liveLineIdx >= 0
                         val centerIdx = liveLineIdx.coerceAtLeast(0)
-                        val prevLine = if (centerIdx > 0 && lyricsState.parsed.tier != SyncTier.PLAIN) {
-                            liveLines.getOrNull(centerIdx - 1)
-                        } else null
-                        val currentLine = liveLines.getOrNull(centerIdx)
-                        val nextLine = liveLines.getOrNull(centerIdx + 1)
+                        val startIdx = if (centerIdx > 0 && isSynced) (centerIdx - 1).coerceAtLeast(0) else centerIdx
+                        val previewIndices = (startIdx until (startIdx + 5).coerceAtMost(liveLines.size)).toList()
 
-                        if (prevLine != null) {
-                            Text(
-                                text = prevLine.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.50f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (currentLine != null) {
-                            val isSynced = lyricsState.parsed.tier != SyncTier.PLAIN && liveLineIdx >= 0
-                            val dur = (currentLine.endMs - currentLine.startMs).coerceAtLeast(1L)
-                            val progress = if (isSynced) {
-                                ((effectivePosMs - currentLine.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                            } else 1f
-                            AnimatedContent(
-                                targetState = currentLine.text,
-                                transitionSpec = {
-                                    if (reduceMotion) {
-                                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                    } else {
-                                        (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
-                                            (slideOutVertically(tween(140)) { -it / 4 } + fadeOut(tween(140)))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 176.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            previewIndices.forEach { idx ->
+                                val lineObj = liveLines[idx]
+                                val isCurrent = idx == centerIdx
+                                val isPast = isSynced && idx < centerIdx
+                                val shownText = if (lyricsState.showTranslation) {
+                                    lyricsState.translatedLines.getOrNull(idx)
+                                        ?.takeIf { it.isNotBlank() && !it.equals(lineObj.text.trim(), ignoreCase = true) }
+                                        ?: lineObj.text
+                                } else {
+                                    lineObj.text
+                                }
+
+                                if (isCurrent) {
+                                    val dur = (lineObj.endMs - lineObj.startMs).coerceAtLeast(1L)
+                                    val progress = if (isSynced) {
+                                        ((effectivePosMs - lineObj.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                    } else 1f
+                                    AnimatedContent(
+                                        targetState = shownText,
+                                        transitionSpec = {
+                                            if (reduceMotion) {
+                                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                            } else {
+                                                (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
+                                                    (slideOutVertically(tween(140)) { -it / 4 } + fadeOut(tween(140)))
+                                            }
+                                        },
+                                        label = "PlayerCardLiveLyric",
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { lineText ->
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                text = lineText,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontSize = 19.sp,
+                                                    lineHeight = 26.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = Color.White.copy(alpha = 0.45f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = lineText,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontSize = 19.sp,
+                                                    lineHeight = 26.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = Color.White,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.drawWithContent {
+                                                    clipRect(right = size.width * progress) {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
-                                },
-                                label = "PlayerCardLiveLyric",
-                                modifier = Modifier.fillMaxWidth()
-                            ) { lineText ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
+                                } else {
                                     Text(
-                                        text = lineText,
+                                        text = shownText,
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontSize = 19.sp,
-                                            lineHeight = 26.sp,
-                                            fontWeight = FontWeight.ExtraBold
+                                            lineHeight = 25.sp,
+                                            fontWeight = FontWeight.Bold
                                         ),
-                                        color = Color.White.copy(alpha = 0.40f),
+                                        color = if (isPast) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.80f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = lineText,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontSize = 19.sp,
-                                            lineHeight = 26.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        ),
-                                        color = if (isSynced) colors.accentTint else Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.drawWithContent {
-                                            clipRect(right = size.width * progress) {
-                                                this@drawWithContent.drawContent()
-                                            }
-                                        }
                                     )
                                 }
                             }
                         }
-                        if (nextLine != null) {
-                            Text(
-                                text = nextLine.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
+                }
+
+                Surface(
+                    color = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = "Tampilkan lirik",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color.Black,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
                 }
             }
         }
@@ -1771,8 +1887,14 @@ private fun QueueTabContent(
     var dragItemHeightPx by remember { mutableFloatStateOf(with(density) { 64.dp.toPx() }) }
     var dragStartUpIdx by remember { mutableIntStateOf(-1) }
     var localUpcoming by remember { mutableStateOf(upcomingQueue) }
+    val latestLocalUpcoming by rememberUpdatedState(localUpcoming)
     var pendingDropIds by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(upcomingQueue, draggedTrackId) {
+        if (draggedTrackId != null && upcomingQueue.none { it.id == draggedTrackId }) {
+            draggedTrackId = null
+            dragStartUpIdx = -1
+            dragDeltaY = 0f
+        }
         if (draggedTrackId == null) {
             val expected = pendingDropIds
             if (expected == null || upcomingQueue.map { it.id } == expected) {
@@ -1780,7 +1902,7 @@ private fun QueueTabContent(
                 localUpcoming = upcomingQueue
             } else {
                 // Fallback sync in case parent rejected or altered the move
-                delay(240L)
+                delay(350L)
                 if (draggedTrackId == null) {
                     pendingDropIds = null
                     localUpcoming = upcomingQueue
@@ -1796,10 +1918,11 @@ private fun QueueTabContent(
     val expandFraction = remember { Animatable(0f) } // 0f = half-screen, 1f = full-screen
     var handleDragOffsetPx by remember { mutableFloatStateOf(0f) }
     var lastSwapWallMs by remember { mutableStateOf(0L) }
-    val autoScrollEdgePx = remember(density) { with(density) { 26.dp.toPx() } }
-    val autoScrollMinSpeedPxPerSec = remember(density) { with(density) { 24.dp.toPx() } }
-    val autoScrollMaxSpeedPxPerSec = remember(density) { with(density) { 96.dp.toPx() } }
-    val autoScrollArmPx = remember(density) { with(density) { 10.dp.toPx() } }
+    val maxAutoScrollEdgePx = remember(density) { with(density) { 22.dp.toPx() } }
+    val collapsedAutoMinPxPerSec = remember(density) { with(density) { 22.dp.toPx() } }
+    val collapsedAutoMaxPxPerSec = remember(density) { with(density) { 76.dp.toPx() } }
+    val expandedAutoMinPxPerSec = remember(density) { with(density) { 28.dp.toPx() } }
+    val expandedAutoMaxPxPerSec = remember(density) { with(density) { 120.dp.toPx() } }
 
     LaunchedEffect(draggedTrackId) {
         val activeDragId = draggedTrackId ?: return@LaunchedEffect
@@ -1809,23 +1932,29 @@ private fun QueueTabContent(
             val frameNanos = withFrameNanos { it }
             val dtSec = if (lastNanos == 0L) 0.016f else ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
             lastNanos = frameNanos
-            if (kotlin.math.abs(dragDeltaY) < autoScrollArmPx) continue
             val layout = listState.layoutInfo
+            val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).toFloat().coerceAtLeast(1f)
             val info = layout.visibleItemsInfo.firstOrNull { it.key == key }
             val itemH = info?.size?.toFloat() ?: dragItemHeightPx
             if (info != null) dragItemHeightPx = itemH
+            // Require meaningful drag distance before arming auto-scroll so half-screen 1-row drags never run away
+            if (kotlin.math.abs(dragDeltaY) < itemH * 0.45f) continue
+            val edgeZone = maxAutoScrollEdgePx.coerceAtMost(viewportH * 0.12f)
             val maxTop = (layout.viewportEndOffset - itemH).coerceAtLeast(layout.viewportStartOffset.toFloat())
             val desiredTop = (dragInitialTopPx + dragDeltaY).coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
             val topDist = (desiredTop - layout.viewportStartOffset).coerceAtLeast(0f)
             val bottomDist = (layout.viewportEndOffset - (desiredTop + itemH)).coerceAtLeast(0f)
+            val isExpanded = expandFraction.value >= 0.5f
+            val minSpeed = if (isExpanded) expandedAutoMinPxPerSec else collapsedAutoMinPxPerSec
+            val maxSpeed = if (isExpanded) expandedAutoMaxPxPerSec else collapsedAutoMaxPxPerSec
             val speedPxPerSec = when {
-                topDist < autoScrollEdgePx && listState.canScrollBackward -> {
-                    val t = (1f - topDist / autoScrollEdgePx).coerceIn(0f, 1f)
-                    -(autoScrollMinSpeedPxPerSec + (autoScrollMaxSpeedPxPerSec - autoScrollMinSpeedPxPerSec) * t * t)
+                topDist < edgeZone && listState.canScrollBackward -> {
+                    val t = (1f - topDist / edgeZone).coerceIn(0f, 1f)
+                    -(minSpeed + (maxSpeed - minSpeed) * t * t)
                 }
-                bottomDist < autoScrollEdgePx && listState.canScrollForward -> {
-                    val t = (1f - bottomDist / autoScrollEdgePx).coerceIn(0f, 1f)
-                    autoScrollMinSpeedPxPerSec + (autoScrollMaxSpeedPxPerSec - autoScrollMinSpeedPxPerSec) * t * t
+                bottomDist < edgeZone && listState.canScrollForward -> {
+                    val t = (1f - bottomDist / edgeZone).coerceIn(0f, 1f)
+                    minSpeed + (maxSpeed - minSpeed) * t * t
                 }
                 else -> 0f
             }
@@ -2168,8 +2297,12 @@ private fun QueueTabContent(
                             .weight(1f)
                             .fillMaxWidth()
                             .clipToBounds(),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
                     ) {
+                        // Stable non-draggable anchor prevents LazyColumn from re-anchoring scroll offset when swapping row 0
+                        item(key = "q_top_anchor", contentType = "anchor") {
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
                         itemsIndexed(
                             items = localUpcoming,
                             key = { _, t -> "q_${t.id}" },
@@ -2227,9 +2360,13 @@ private fun QueueTabContent(
                                             } else {
                                                 translationY = dragDeltaY
                                             }
-                                            shadowElevation = 12.dp.toPx()
+                                            scaleX = 1.015f
+                                            scaleY = 1.015f
+                                            shadowElevation = 10.dp.toPx()
                                         } else {
                                             translationY = 0f
+                                            scaleX = 1f
+                                            scaleY = 1f
                                             shadowElevation = 0f
                                         }
                                     },
@@ -2255,17 +2392,7 @@ private fun QueueTabContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(if (isDragged) Color(0xFF2A2A2A) else Color(0xFF1A1A1A))
-                                        .then(
-                                            if (isDragged) {
-                                                Modifier.border(
-                                                    width = 0.5.dp,
-                                                    color = Color.White.copy(alpha = 0.12f)
-                                                )
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
+                                        .background(if (isDragged) Color(0xFF282828) else Color(0xFF1A1A1A))
                                         .clickable(enabled = draggedTrackId == null) { onPlay(item) }
                                         .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2325,14 +2452,14 @@ private fun QueueTabContent(
                                                         val startInfo = listState.layoutInfo.visibleItemsInfo
                                                             .firstOrNull { it.key == itemKey }
                                                         draggedTrackId = item.id
-                                                        dragStartUpIdx = localUpcoming.indexOfFirst { it.id == item.id }
+                                                        dragStartUpIdx = latestLocalUpcoming.indexOfFirst { it.id == item.id }
                                                         dragInitialTopPx = startInfo?.offset?.toFloat() ?: 0f
                                                         if (startInfo != null) dragItemHeightPx = startInfo.size.toFloat()
                                                         dragDeltaY = 0f
                                                     },
                                                     onDragEnd = {
                                                         val startIdx = dragStartUpIdx
-                                                        val finalList = localUpcoming
+                                                        val finalList = latestLocalUpcoming
                                                         val finalIdx = finalList.indexOfFirst { it.id == item.id }
                                                         if (startIdx >= 0 && finalIdx >= 0 && startIdx != finalIdx) {
                                                             val insertBeforeId = finalList.getOrNull(finalIdx + 1)?.id
@@ -2382,7 +2509,7 @@ private fun QueueTabContent(
                                                         val clampedTop = (dragInitialTopPx + dragDeltaY)
                                                             .coerceIn(layout.viewportStartOffset.toFloat(), maxTop)
                                                         val desiredCenterY = clampedTop + itemH / 2f
-                                                        val curList = localUpcoming
+                                                        val curList = latestLocalUpcoming
                                                         val curIdx = curList.indexOfFirst { it.id == item.id }
                                                         if (curIdx == -1) return@detectVerticalDragGestures
 
@@ -2396,25 +2523,18 @@ private fun QueueTabContent(
                                                         }
 
                                                         val nowMs = android.os.SystemClock.uptimeMillis()
-                                                        if (nowMs - lastSwapWallMs < 90L) return@detectVerticalDragGestures
+                                                        if (nowMs - lastSwapWallMs < 120L) return@detectVerticalDragGestures
+                                                        // 40% / 60% hysteresis prevents midpoint oscillation while reordering
                                                         val swapTargetIdx = when {
-                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size * 0.50f -> curIdx - 1
-                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size * 0.50f -> curIdx + 1
+                                                            prevInfo != null && desiredCenterY < prevInfo.offset + prevInfo.size * 0.40f -> curIdx - 1
+                                                            nextInfo != null && desiredCenterY > nextInfo.offset + nextInfo.size * 0.60f -> curIdx + 1
                                                             else -> -1
                                                         }
                                                         if (swapTargetIdx in curList.indices && swapTargetIdx != curIdx) {
-                                                            val anchorIdx = listState.firstVisibleItemIndex
-                                                            val anchorOff = listState.firstVisibleItemScrollOffset
-                                                            val needsAnchorLock = curIdx <= anchorIdx || swapTargetIdx <= anchorIdx
                                                             val mutable = curList.toMutableList()
                                                             val moved = mutable.removeAt(curIdx)
                                                             mutable.add(swapTargetIdx, moved)
                                                             localUpcoming = mutable
-                                                            if (needsAnchorLock) {
-                                                                sheetScope.launch {
-                                                                    listState.scrollToItem(anchorIdx, anchorOff)
-                                                                }
-                                                            }
                                                             lastSwapWallMs = nowMs
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         }

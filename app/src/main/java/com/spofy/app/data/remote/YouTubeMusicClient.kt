@@ -125,7 +125,7 @@ class YouTubeMusicClient(
     }
 
     private fun rateLimitException(): IllegalStateException = IllegalStateException(
-        "Server membatasi sementara (verifikasi/limit IP). Gunakan lagu lokal/offline atau coba sebentar lagi."
+        "Lagu sementara tidak tersedia. Coba lagi nanti."
     )
 
     private data class CacheEntry<T>(val value: T, val expiresAtMs: Long)
@@ -386,6 +386,7 @@ class YouTubeMusicClient(
         if (isTemporarilyRateLimited()) throw rateLimitException()
 
         // Fast single-POST InnerTube search for SONGS & ARTISTS (~3-5x faster than NewPipe HTML scrape)
+        var seedInner: SearchBundle? = null
         if (filter == SearchFilterMode.SONGS || filter == SearchFilterMode.ARTISTS) {
             val innerResult = runCatching {
                 fetchInnerTubeSearch(trimmed, filter, country)
@@ -397,7 +398,7 @@ class YouTubeMusicClient(
             }.getOrNull()
             if (isTemporarilyRateLimited()) throw rateLimitException()
             if (innerResult != null && (
-                    (filter == SearchFilterMode.SONGS && (innerResult.tracks.isNotEmpty() || innerResult.artists.isNotEmpty())) ||
+                    (filter == SearchFilterMode.SONGS && innerResult.tracks.size >= 18) ||
                     (filter == SearchFilterMode.ARTISTS && innerResult.artists.isNotEmpty())
                 )
             ) {
@@ -405,6 +406,7 @@ class YouTubeMusicClient(
                 putCached(searchCache, cacheKey, rankedInner, SEARCH_CACHE_TTL_MS)
                 return@withContext rankedInner
             }
+            seedInner = innerResult
         }
 
         ensureInitialized(region)
@@ -486,6 +488,14 @@ class YouTubeMusicClient(
                 primaryDef.await()
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
+                if (filter == SearchFilterMode.SONGS) {
+                    val existingInner = runCatching { fetchInnerTubeSearch(trimmed, filter, country) }.getOrNull()
+                    if (existingInner != null && (existingInner.tracks.isNotEmpty() || existingInner.artists.isNotEmpty())) {
+                        val rankedFallback = rankSearchBundle(trimmed, existingInner, filter)
+                        putCached(searchCache, cacheKey, rankedFallback, SEARCH_CACHE_TTL_MS)
+                        return@coroutineScope rankedFallback
+                    }
+                }
                 if (isRateLimitOrLoginError(t)) {
                     tripRateLimitCooldown()
                     throw rateLimitException()
@@ -493,12 +503,16 @@ class YouTubeMusicClient(
                 throw t
             }
             val extraArtists = artistDef?.await().orEmpty()
-            val mergedArtists = (base.artists + extraArtists)
+            val mergedArtists = ((seedInner?.artists.orEmpty()) + base.artists + extraArtists)
                 .distinctBy { it.id }
                 .distinctBy { it.name.lowercase() }
+            val mergedTracks = ((seedInner?.tracks.orEmpty()) + base.tracks)
+                .distinctBy { it.externalId }
+            val mergedAlbums = ((seedInner?.albums.orEmpty()) + base.albums)
+                .distinctBy { it.id }
             base.copy(
-                tracks = base.tracks.distinctBy { it.id },
-                albums = base.albums.distinctBy { it.id },
+                tracks = mergedTracks,
+                albums = mergedAlbums,
                 artists = mergedArtists
             )
         }
@@ -1431,8 +1445,8 @@ class YouTubeMusicClient(
         val now = System.currentTimeMillis()
         collectSearchItemsRecursively(json, filter, tracks, artists, now)
         return SearchBundle(
-            tracks = tracks.distinctBy { it.externalId }.take(25),
-            artists = artists.distinctBy { it.name.lowercase() }.take(8)
+            tracks = tracks.distinctBy { it.externalId }.take(45),
+            artists = artists.distinctBy { it.name.lowercase() }.take(10)
         )
     }
 
@@ -1445,7 +1459,7 @@ class YouTubeMusicClient(
         depth: Int = 0,
         inheritedArtist: String = ""
     ) {
-        if (depth > MAX_JSON_DEPTH || node == null || (tracks.size >= 30 && artists.size >= 8)) return
+        if (depth > MAX_JSON_DEPTH || node == null || (tracks.size >= 55 && artists.size >= 10)) return
         when (node) {
             is JSONObject -> {
                 var handledCard = false

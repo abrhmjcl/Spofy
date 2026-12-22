@@ -219,10 +219,10 @@ fun HomeScreen(
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 6.dp,
+                    top = 4.dp,
                     bottom = bottomReserve
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 if (homeState.isOfflineFallback) {
                     item(key = "home-offline-banner", contentType = "banner") {
@@ -408,7 +408,7 @@ fun HomeScreen(
                                 )
                             }
                         } else {
-                            // 1. Spotify 2x4 Quick-Pick Grid (Liked Songs + user playlists + top tracks)
+                            // 1. Spotify 2x3 Quick-Pick Grid (Liked Songs + user playlists + recent tracks)
                             item(key = "home-quick-grid", contentType = "quick_grid") {
                                 val quickItems = remember(playlists, playlistTracksMap, uniqueRecents, uniqueTracks) {
                                     buildList<QuickPickEntry> {
@@ -427,14 +427,14 @@ fun HomeScreen(
                                         val addedTrackIds = mutableSetOf<String>()
                                         // Prioritize tracks the user actually clicked/played most recently
                                         for (row in uniqueRecents) {
-                                            if (size >= 8) break
+                                            if (size >= 6) break
                                             if (addedTrackIds.add(row.track.id)) {
                                                 add(QuickPickEntry.Track(row.track))
                                             }
                                         }
                                         // Backfill remaining slots from charts only when history has fewer items
                                         for (tr in uniqueTracks) {
-                                            if (size >= 8) break
+                                            if (size >= 6) break
                                             if (addedTrackIds.add(tr.id)) {
                                                 add(QuickPickEntry.Track(tr))
                                             }
@@ -499,10 +499,13 @@ fun HomeScreen(
                                     )
                                 }
                                 if (frequentTracks.isNotEmpty()) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 22.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         Text(
                                             text = "Sering kamu putar baru-baru ini",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            style = MaterialTheme.typography.titleLarge,
                                             color = colors.textPrimary
                                         )
                                         frequentTracks.forEach { tr ->
@@ -577,18 +580,26 @@ fun HomeScreen(
                             if (uniqueRecents.isNotEmpty()) {
                                 item(key = "home-recents-hdr", contentType = "header") {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 22.dp, bottom = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = "Baru Diputar",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            style = MaterialTheme.typography.titleLarge,
                                             color = colors.textPrimary
                                         )
-                                        TextButton(onClick = onOpenRecents) {
-                                            Text("Tampilkan semua", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
-                                        }
+                                        Text(
+                                            text = "Tampilkan semua",
+                                            color = colors.textSecondary,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable(onClick = onOpenRecents)
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        )
                                     }
                                 }
                                 item(key = "home-recents-carousel", contentType = "carousel") {
@@ -602,19 +613,19 @@ fun HomeScreen(
                                             val isCurrent = tr.id == activeTrackId
                                             Column(
                                                 modifier = Modifier
-                                                    .width(108.dp)
+                                                    .width(102.dp)
                                                     .clickable { onPlayTrack(tr, emptyList()) },
                                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(108.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .size(102.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
                                                         .background(colors.surfaceMuted),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
-                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 108.dp)
+                                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(26.dp))
+                                                    SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 102.dp)
                                                 }
                                                 Text(
                                                     text = tr.title,
@@ -641,8 +652,9 @@ fun HomeScreen(
                                 item(key = "home-daily-recs-hdr", contentType = "header") {
                                     Text(
                                         text = "Direkomendasikan untuk hari ini",
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.textPrimary
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
                                     )
                                 }
                                 item(key = "home-daily-recs-carousel", contentType = "carousel") {
@@ -679,6 +691,7 @@ fun HomeScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(top = 24.dp, bottom = 10.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable { onOpenArtist(homeState.moreLikeArtistName) }
                                             .padding(vertical = 2.dp),
@@ -749,12 +762,13 @@ fun HomeScreen(
                                 item(key = "home-playlists-hdr", contentType = "header") {
                                     Text(
                                         text = "Playlist Kamu",
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.textPrimary
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
                                     )
                                 }
                                 item(key = "home-playlists-carousel", contentType = "carousel") {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         items(
                                             items = playlists,
                                             key = { "hpl_${it.id}" },
@@ -764,14 +778,14 @@ fun HomeScreen(
                                             val arts = remember(plTracks) { plTracks.mapNotNull { it.track.artworkUri } }
                                             Column(
                                                 modifier = Modifier
-                                                    .width(144.dp)
+                                                    .width(126.dp)
                                                     .clickable { onOpenPlaylist(pl.id) },
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 PlaylistCollageArtwork(
                                                     artworkUris = arts,
-                                                    size = 144.dp,
-                                                    cornerRadius = 8.dp,
+                                                    size = 126.dp,
+                                                    cornerRadius = 6.dp,
                                                     isMixed = pl.automixEnabled
                                                 )
                                                 Text(
@@ -803,18 +817,20 @@ fun HomeScreen(
 
                             // 4. Standard Top Charts Carousel with clean unclipped region selector
                             item(key = "home-editorial-header", contentType = "header") {
-                                HomeRegionSelectorRow(
-                                    regionCodes = regionCodes,
-                                    regionLabels = regionLabels,
-                                    chartRegion = chartRegion,
-                                    reduceMotion = reduceMotion,
-                                    onSelectRegion = onSelectRegion
-                                )
+                                Box(modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)) {
+                                    HomeRegionSelectorRow(
+                                        regionCodes = regionCodes,
+                                        regionLabels = regionLabels,
+                                        chartRegion = chartRegion,
+                                        reduceMotion = reduceMotion,
+                                        onSelectRegion = onSelectRegion
+                                    )
+                                }
                             }
 
                             item(key = "home-editorial-carousel", contentType = "carousel") {
                                 val featured = remember(uniqueTracks) { uniqueTracks.take(10) }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     itemsIndexed(
                                         items = featured,
                                         key = { _, tr -> "feat_${tr.id}" },
@@ -823,19 +839,19 @@ fun HomeScreen(
                                         val isCurrent = tr.id == activeTrackId
                                         Column(
                                             modifier = Modifier
-                                                .width(148.dp)
+                                                .width(126.dp)
                                                 .clickable { onPlayTrack(tr, emptyList()) },
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(148.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .size(126.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
                                                     .background(colors.surfaceMuted),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
-                                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 148.dp)
+                                                Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
+                                                SpofyArtworkImage(tr.artworkUri, tr.title, Modifier.fillMaxSize(), 126.dp)
                                                 Box(
                                                     modifier = Modifier
                                                         .align(Alignment.TopStart)
@@ -875,12 +891,13 @@ fun HomeScreen(
                                 item(key = "home-popular-artists-header", contentType = "header") {
                                     Text(
                                         text = "Artis populer",
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.textPrimary
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
                                     )
                                 }
                                 item(key = "home-popular-artists-carousel", contentType = "carousel") {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         itemsIndexed(
                                             items = popularArtists,
                                             key = { _, tr -> "hart_${tr.artist.lowercase()}" },
@@ -888,19 +905,19 @@ fun HomeScreen(
                                         ) { _, tr ->
                                             Column(
                                                 modifier = Modifier
-                                                    .width(114.dp)
+                                                    .width(102.dp)
                                                     .clickable { onOpenArtist(tr.artist) },
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(114.dp)
+                                                        .size(102.dp)
                                                         .clip(CircleShape)
                                                         .background(colors.surfaceMuted),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    SpofyArtworkImage(tr.artworkUri, tr.artist, Modifier.fillMaxSize(), 114.dp)
+                                                    SpofyArtworkImage(tr.artworkUri, tr.artist, Modifier.fillMaxSize(), 102.dp)
                                                 }
                                                 Text(
                                                     text = tr.artist,
@@ -920,9 +937,9 @@ fun HomeScreen(
                             item(key = "home-tracks-header", contentType = "header") {
                                 Text(
                                     text = "Putar Sekarang",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.titleLarge,
                                     color = colors.textPrimary,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    modifier = Modifier.padding(top = 24.dp, bottom = 6.dp)
                                 )
                             }
 
@@ -970,9 +987,9 @@ private fun QuickShortcutCard(
 
     Surface(
         color = colors.surfaceMuted,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
-            .height(54.dp)
+            .height(50.dp)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -980,12 +997,12 @@ private fun QuickShortcutCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isLikedCard) {
-                LikedGradientSquareBadge(size = 54.dp, cornerRadius = 6.dp)
+                LikedGradientSquareBadge(size = 50.dp, cornerRadius = 4.dp)
             } else {
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
                         .background(colors.surface),
                     contentAlignment = Alignment.Center
                 ) {
@@ -993,12 +1010,12 @@ private fun QuickShortcutCard(
                         imageVector = if (isMixed) Icons.Rounded.Tune else Icons.Rounded.MusicNote,
                         contentDescription = null,
                         tint = if (isMixed) colors.accentPrimary else colors.textSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     SpofyArtworkImage(
                         uri = artworkUri,
                         contentDescription = null,
-                        sizeDp = 54.dp,
+                        sizeDp = 50.dp,
                         crossfade = false,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1007,10 +1024,10 @@ private fun QuickShortcutCard(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 9.dp, end = if (isActive) 8.dp else 9.dp)
+                    .padding(horizontal = 8.dp)
             ) {
                 if (isMixed && !isActive) {
                     Box(
@@ -1022,7 +1039,10 @@ private fun QuickShortcutCard(
                 }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = androidx.compose.ui.unit.TextUnit(16f, androidx.compose.ui.unit.TextUnitType.Sp)
+                    ),
                     color = if (isActive) colors.accentPrimary else colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1045,19 +1065,19 @@ private fun HomeRecommendationSquareCard(
     val colors = LocalSpofyColors.current
     Column(
         modifier = Modifier
-            .width(152.dp)
+            .width(130.dp)
             .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(152.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(130.dp)
+                .clip(RoundedCornerShape(6.dp))
                 .background(colors.surfaceMuted),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
-            SpofyArtworkImage(item.artworkUri, item.title, Modifier.fillMaxSize(), 152.dp)
+            Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(28.dp))
+            SpofyArtworkImage(item.artworkUri, item.title, Modifier.fillMaxSize(), 130.dp)
         }
         Text(
             text = item.typeLabel,

@@ -124,7 +124,7 @@ object YouTubeChunkedDownloader {
             }
             val requestedSize = (endInclusive - offset + 1L).coerceAtLeast(1L)
             var rateLimitedBreak = false
-            for (attempt in 0 until 3) {
+            for (attempt in 0 until 4) {
                 var trySmallerChunk = false
                 try {
                     val req = Request.Builder()
@@ -402,7 +402,7 @@ internal class RollingStreamSession(
             }
             val requestedSize = (endInclusive - offset + 1L).coerceAtLeast(1L)
             var rateLimitedBreak = false
-            for (attempt in 0 until 3) {
+            for (attempt in 0 until 4) {
                 if (cancelled) throw IOException("Stream cancelled")
                 var trySmallerChunk = false
                 try {
@@ -488,8 +488,13 @@ internal class RollingStreamSession(
                     synchronized(lock) { activeCall = null }
                 }
                 if (trySmallerChunk || rateLimitedBreak) break
-                if (lastCode != 429 && attempt < 2 && !cancelled) {
-                    runCatching { Thread.sleep(140L * (attempt + 1)) }
+                if (lastCode != 429 && attempt < 3 && !cancelled) {
+                    val waitMs = when (attempt) {
+                        0 -> 260L
+                        1 -> 700L
+                        else -> 1_400L
+                    }
+                    runCatching { Thread.sleep(waitMs) }
                 }
             }
             if (rateLimitedBreak) break

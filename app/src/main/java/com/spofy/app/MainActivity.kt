@@ -95,9 +95,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.runtime.LaunchedEffect
@@ -173,6 +176,8 @@ import com.spofy.app.ui.components.liquidTabSelectionMotion
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
 import com.spofy.app.ui.components.rememberLiquidGlassHazeStyle
 import com.spofy.app.ui.components.rememberSmoothPositionMs
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
@@ -357,6 +362,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val rootFocusManager = LocalFocusManager.current
+    val rootKeyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(showNowPlayingSheet, drawerState.isOpen, selectedTabIndex) {
+        if (showNowPlayingSheet || drawerState.isOpen || selectedTab != SpofyTab.SEARCH) {
+            rootFocusManager.clearFocus(force = true)
+            rootKeyboardController?.hide()
+        }
+    }
 
     BackHandler(enabled = !drawerState.isOpen && selectedTab != SpofyTab.HOME) {
         selectedTabIndex = SpofyTab.HOME.ordinal
@@ -423,15 +437,23 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             // Expanded (1f) = full mini-player stacked above full-width nav bar.
             // Collapsed (0f) = compact circular artwork puck with progress ring beside narrower nav bar.
             var isDockExpanded by remember { mutableStateOf(true) }
-            val fallbackBottomReserve = when {
-                isDesktopTwoPane -> 24.dp
-                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 96.dp else 24.dp)
-                hasMiniPlayer -> navBarInsetDp + 150.dp
-                else -> navBarInsetDp + 84.dp
-            }
-            val bottomReserve = fallbackBottomReserve
+            var settledDockExpanded by remember { mutableStateOf(true) }
             LaunchedEffect(selectedTabIndex, activeTrack?.id) {
                 isDockExpanded = true
+            }
+            LaunchedEffect(isDockExpanded, hasMiniPlayer) {
+                if (!hasMiniPlayer) {
+                    settledDockExpanded = true
+                } else {
+                    delay(240L)
+                    settledDockExpanded = isDockExpanded
+                }
+            }
+            val bottomReserve = when {
+                isDesktopTwoPane -> 24.dp
+                isTabletRail -> navBarInsetDp + (if (hasMiniPlayer) 96.dp else 24.dp)
+                hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 148.dp
+                else -> navBarInsetDp + 84.dp
             }
             val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
             LaunchedEffect(isDockExpanded, hasMiniPlayer, reduceMotion) {
@@ -442,7 +464,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     dockExpandAnim.animateTo(
                         targetValue = target,
                         animationSpec = tween(
-                            durationMillis = 220,
+                            durationMillis = 180,
                             easing = FastOutSlowInEasing
                         )
                     )
@@ -515,10 +537,30 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
                         }
 
-                        // Warm tab container via SaveableStateHolder (instant 0ms switch, preserves scroll positions)
+                        // Warm tab container with short directional nav slide + SaveableStateHolder scroll preservation
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            saveableStateHolder.SaveableStateProvider(selectedTab.name) {
-                                when (selectedTab) {
+                            AnimatedContent(
+                                targetState = selectedTabIndex,
+                                transitionSpec = {
+                                    if (reduceMotion) {
+                                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                    } else {
+                                        val dir = if (targetState > initialState) 1 else -1
+                                        (slideInHorizontally(
+                                            animationSpec = tween(160, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { (it * 0.06f * dir).toInt() }
+                                        ) + fadeIn(tween(150))) togetherWith (slideOutHorizontally(
+                                            animationSpec = tween(120, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { -(it * 0.04f * dir).toInt() }
+                                        ) + fadeOut(tween(110)))
+                                    }
+                                },
+                                label = "NavTabDirectionalTransition",
+                                modifier = Modifier.fillMaxSize()
+                            ) { tabIdx ->
+                                val activeTab = SpofyTab.entries.getOrElse(tabIdx) { SpofyTab.HOME }
+                                saveableStateHolder.SaveableStateProvider(activeTab.name) {
+                                    when (activeTab) {
                                     SpofyTab.HOME -> HomeScreen(
                                         homeState = homeState,
                                         chartRegion = prefs.chartRegion,
@@ -702,6 +744,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onDisposePreview = { viewModel.disposeStudioPreview("studio_tab_unmount") },
                                         onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
                                     )
+                                }
                                 }
                             }
                         }
@@ -1736,6 +1779,7 @@ private fun SpofyTopHeader(
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun LiquidMorphingBottomDock(
     selectedTab: SpofyTab,
@@ -1852,25 +1896,27 @@ private fun LiquidMorphingBottomDock(
                         .clip(capsuleCornerShape)
                         .then(
                             if (hazeState != null) {
-                                Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                                Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                                    inputScale = HazeInputScale.Fixed(0.5f)
+                                }
                             } else {
                                 Modifier.liquidGlassContainer(colors = colors, shape = capsuleCornerShape)
                             }
                         )
                         .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
                 ) {
-                    // Artwork sits centered at p=0 (8dp inset on 64dp puck) and stays at 8dp start inset at p=1!
-                    val artClipCache = remember { object { var lastCornerDp = -1f; var lastShape: RoundedCornerShape = RoundedCornerShape(24.dp) } }
+                    // Balanced compact artwork inside 64dp capsule (12dp inset, 40dp square -> 20dp circle puck)
+                    val artClipCache = remember { object { var lastCornerDp = -1f; var lastShape: RoundedCornerShape = RoundedCornerShape(20.dp) } }
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .padding(start = 8.dp)
-                            .size(48.dp)
+                            .padding(start = 12.dp)
+                            .size(40.dp)
                             .graphicsLayer {
                                 val pNow = expandProgressState.value.coerceIn(0f, 1f)
                                 val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
-                                val cornerDp = 24f - 14f * widthP
-                                if (kotlin.math.abs(cornerDp - artClipCache.lastCornerDp) >= 0.4f) {
+                                val cornerDp = 20f - 12f * widthP
+                                if (kotlin.math.abs(cornerDp - artClipCache.lastCornerDp) >= 2.5f) {
                                     artClipCache.lastCornerDp = cornerDp
                                     artClipCache.lastShape = RoundedCornerShape(cornerDp.dp)
                                 }
@@ -1892,7 +1938,7 @@ private fun LiquidMorphingBottomDock(
                                 SpofyArtworkImage(
                                     uri = artUri,
                                     contentDescription = activeTrack.title,
-                                    sizeDp = 48.dp,
+                                    sizeDp = 40.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -1900,7 +1946,7 @@ private fun LiquidMorphingBottomDock(
                                     imageVector = Icons.Rounded.MusicNote,
                                     contentDescription = null,
                                     tint = colors.accentPrimary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -1911,7 +1957,7 @@ private fun LiquidMorphingBottomDock(
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(start = 66.dp, end = 6.dp)
+                                .padding(start = 62.dp, end = 6.dp)
                                 .graphicsLayer {
                                     val pNow = expandProgressState.value.coerceIn(0f, 1f)
                                     val widthP = ((pNow - 0.18f) / 0.82f).coerceIn(0f, 1f)
@@ -2051,6 +2097,7 @@ private fun LiquidMorphingBottomDock(
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun FloatingGlassBottomNavBar(
     selectedTab: SpofyTab,
@@ -2077,7 +2124,9 @@ private fun FloatingGlassBottomNavBar(
             .clip(CircleShape)
             .then(
                 if (hazeState != null) {
-                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                        inputScale = HazeInputScale.Fixed(0.5f)
+                    }
                 } else {
                     Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
                 }
@@ -2109,7 +2158,10 @@ private fun FloatingGlassBottomNavBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .clickable { onSelectTab(tab) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelectTab(tab) }
                         .semantics {
                             role = Role.Tab
                             selected = isSelected
@@ -2136,6 +2188,7 @@ private fun FloatingGlassBottomNavBar(
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun FloatingMiniPlayerDock(
     track: TrackEntity,
@@ -2165,7 +2218,9 @@ private fun FloatingMiniPlayerDock(
             .clip(shape)
             .then(
                 if (hazeState != null) {
-                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                        inputScale = HazeInputScale.Fixed(0.5f)
+                    }
                 } else {
                     Modifier.liquidGlassContainer(colors = colors, shape = shape)
                 }
@@ -2193,8 +2248,8 @@ private fun FloatingMiniPlayerDock(
                 ) { (artUri, _) ->
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(colors.surfaceMuted),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2394,7 +2449,7 @@ private fun MiniPlayerLyricStrip(
                 overflow = TextOverflow.Ellipsis
             )
             stateKey == "ERR" -> Text(
-                text = "Gagal memutar · Buka player untuk coba ulang",
+                text = "Gagal memutar · Ketuk untuk coba lagi",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.errorPrimary,
                 maxLines = 1,

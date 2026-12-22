@@ -591,6 +591,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     @Volatile private var autoRecoveredTrackId: String? = null
+    @Volatile private var autoRecoverAttempts: Int = 0
     @Volatile private var forceM4aFallbackTrackId: String? = null
     @Volatile private var failedUrlToExclude: String? = null
     private val detailBackStack = ArrayDeque<SearchUiState>()
@@ -729,6 +730,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             Player.STATE_READY -> {
                                 if (autoRecoveredTrackId != null && autoRecoveredTrackId == _activeTrack.value?.id) {
                                     autoRecoveredTrackId = null
+                                    autoRecoverAttempts = 0
                                 }
                                 val resumeMs = pendingResumePositionMs
                                 if (resumeMs != null && resumeMs > 1_500L) {
@@ -784,14 +786,20 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             errText.contains("verifikasi", ignoreCase = true) ||
                             errText.contains("limit IP", ignoreCase = true)
 
-                        if (active != null &&
+                        val canAutoRecover = active != null &&
                             active.sourceType == SourceType.YT_MUSIC &&
-                            !isBlockedOrRateLimited &&
-                            autoRecoveredTrackId != active.id
-                        ) {
+                            (autoRecoveredTrackId != active.id || autoRecoverAttempts < 2) &&
+                            (!isBlockedOrRateLimited || autoRecoverAttempts == 0)
+
+                        if (canAutoRecover && active != null) {
                             val recoverTrackId = active.id
                             val recoverSeq = playTrackSeq.get()
-                            autoRecoveredTrackId = recoverTrackId
+                            if (autoRecoveredTrackId != recoverTrackId) {
+                                autoRecoveredTrackId = recoverTrackId
+                                autoRecoverAttempts = 1
+                            } else {
+                                autoRecoverAttempts++
+                            }
                             forceM4aFallbackTrackId = recoverTrackId
                             failedUrlToExclude = active.streamOrUri
                             pendingResumePositionMs = resumePos
@@ -834,9 +842,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             errText.contains("memutus stream", ignoreCase = true) ||
                             error.cause is com.spofy.app.data.remote.StreamForbiddenException
                         val msg = when {
-                            isBlockedOrRateLimited -> "Server membatasi sementara (verifikasi/limit IP). Putar lagu lokal/offline atau coba sebentar lagi."
-                            isForbidden -> "Server audio memutus stream ini (HTTP 403). Coba putar lagu lain atau simpan offline."
-                            else -> "Stream gagal diputar: ${error.localizedMessage ?: "coba putar ulang"}"
+                            isBlockedOrRateLimited || isForbidden -> "Lagu sementara tidak tersedia. Coba lagi."
+                            else -> "Lagu gagal diputar. Coba lagi."
                         }
                         playbackStore.dispatch(
                             PlaybackEvent.PlaybackFailed(
@@ -1019,7 +1026,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     }.onFailure { err ->
                         _searchState.value = _searchState.value.copy(
                             isLoading = false,
-                            errorMessage = "Pencarian online gagal (${err.message ?: "offline"}). Menampilkan hasil lokal."
+                            errorMessage = "Pencarian sedang gangguan. Menampilkan hasil lokal."
                         )
                     }
                 }
@@ -1070,11 +1077,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         tracks = localSeed,
                         isOfflineFallback = localSeed.isNotEmpty(),
                         errorMessage = if (localSeed.isEmpty()) {
-                            if (ytClient.isTemporarilyRateLimited()) {
-                                "Server membatasi sementara (verifikasi/limit IP). Putar lagu lokal/offline atau coba sebentar lagi."
-                            } else {
-                                "Katalog chart belum tersedia. Coba cari lagu langsung di tab Search."
-                            }
+                            "Katalog sementara tidak tersedia. Coba lagi."
                         } else null
                     )
                     if (localSeed.isNotEmpty() && !homeRecsAttemptedSeed) {
@@ -1087,7 +1090,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = localSeed,
                     isOfflineFallback = localSeed.isNotEmpty(),
                     errorMessage = if (localSeed.isEmpty()) {
-                        "Tidak dapat memuat katalog musik (${err.message ?: "periksa koneksi"})."
+                        "Katalog sementara tidak tersedia. Periksa koneksi lalu coba lagi."
                     } else {
                         null
                     }
@@ -1442,6 +1445,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         shouldPlayAfterSeek = false
         if (track.id != autoRecoveredTrackId) {
             autoRecoveredTrackId = null
+            autoRecoverAttempts = 0
         }
         val existingQueue = _queue.value
         val reusingExistingQueue = queueContext.isNotEmpty() &&
@@ -2044,9 +2048,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val stream = streamResult.getOrNull()
                     if (stream == null) {
-                        val err = streamResult.exceptionOrNull()
                         return@withContext Result.failure<Pair<TrackEntity, String>>(
-                            IllegalStateException("403_STREAM_RESOLVE|Gagal mengambil stream audio: ${err?.message ?: "coba lagi"}")
+                            IllegalStateException("403_STREAM_RESOLVE|Lagu sementara tidak tersedia. Coba lagi.")
                         )
                     }
                     resolvedUri = stream.streamUrl
@@ -2063,7 +2066,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
             if (resolvedUri.isNullOrBlank()) {
                 return@withContext Result.failure<Pair<TrackEntity, String>>(
-                    IllegalStateException("403_STREAM_RESOLVE|URI audio kosong.")
+                    IllegalStateException("403_STREAM_RESOLVE|Lagu gagal dimuat. Coba lagi.")
                 )
             }
             val app = getApplication<Application>()
@@ -2073,7 +2076,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (!SecurityGuard.isAllowedStreamUri(resolvedUri, allowedFileRoots)) {
                 return@withContext Result.failure<Pair<TrackEntity, String>>(
-                    IllegalStateException("SEC_UNTRUSTED_URI|Sumber URI diblokir oleh kebijakan keamanan.")
+                    IllegalStateException("SEC_UNTRUSTED_URI|Sumber audio tidak valid.")
                 )
             }
             Result.success(updatedTrack to resolvedUri)
@@ -2083,7 +2086,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         val pair = resolvedResult.getOrElse { err ->
             val raw = err.message.orEmpty()
             val code = raw.substringBefore('|', "403_STREAM_RESOLVE")
-            val msg = raw.substringAfter('|', "Gagal mengambil stream audio.")
+            val msg = raw.substringAfter('|', "Lagu gagal dimuat. Coba lagi.")
             dispatch(PlaybackEvent.PlaybackFailed(code, msg))
             return
         }

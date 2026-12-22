@@ -176,7 +176,7 @@ class OfflineDownloadManager(
                 markedTerminal = true
                 return DownloadResult.Failure(
                     if (lastErrorMsg?.contains("403") == true || lastErrorMsg?.contains("memutus", ignoreCase = true) == true) {
-                        "Server audio menolak unduhan penuh (HTTP 403). Coba lagu lain atau tunggu sebentar."
+                        "Lagu belum bisa disimpan offline. Coba lagi nanti."
                     } else {
                         "Unduhan offline gagal${lastErrorMsg?.let { ": $it" } ?: ". Coba lagi."}"
                     }

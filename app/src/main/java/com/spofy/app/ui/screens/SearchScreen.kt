@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -219,41 +221,68 @@ fun SearchScreen(
     }
 
     var isSearchFocused by remember { mutableStateOf(state.query.isNotBlank()) }
+    // Explicit IME intent prevents Android focus restore from popping the keyboard after returning from player/artist/background
+    var wantImeFocus by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val searchFieldInteraction = remember { MutableInteractionSource() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val isOverlayOpen = state.detailTitle != null || categoryHubState != null
     val searchListState = rememberLazyListState()
     val isDraggingSearchList by searchListState.interactionSource.collectIsDraggedAsState()
 
-    LaunchedEffect(isSearchFocused, isOverlayOpen) {
-        if (isOverlayOpen) {
+    val dismissImeAndFocus: () -> Unit = {
+        wantImeFocus = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(searchFieldInteraction) {
+        searchFieldInteraction.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                wantImeFocus = true
+            }
+        }
+    }
+    LaunchedEffect(wantImeFocus, isSearchFocused, isOverlayOpen) {
+        if (isOverlayOpen || !wantImeFocus || !isSearchFocused) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
-        } else if (isSearchFocused && state.query.isBlank()) {
+        } else {
             runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
         }
     }
     LaunchedEffect(isDraggingSearchList) {
         if (isDraggingSearchList) {
+            dismissImeAndFocus()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        dismissImeAndFocus()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        dismissImeAndFocus()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
     }
 
     val activeQuery = fieldValue.text
 
     BackHandler(enabled = categoryHubState != null) {
+        dismissImeAndFocus()
         onCloseCategoryHub()
     }
     BackHandler(enabled = categoryHubState == null && state.detailTitle != null) {
+        dismissImeAndFocus()
         onCloseDetail()
     }
     BackHandler(enabled = categoryHubState == null && state.detailTitle == null && (isSearchFocused || activeQuery.isNotBlank())) {
+        dismissImeAndFocus()
         if (activeQuery.isNotBlank()) {
             lastSentQuery = ""
             fieldValue = TextFieldValue("")
@@ -312,7 +341,10 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
                     .height(50.dp)
-                    .tactileClickable(reduceMotion = reduceMotion) { isSearchFocused = true }
+                    .tactileClickable(reduceMotion = reduceMotion) {
+                        isSearchFocused = true
+                        wantImeFocus = true
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -354,6 +386,7 @@ fun SearchScreen(
                 ) {
                     IconButton(
                         onClick = {
+                            dismissImeAndFocus()
                             lastSentQuery = ""
                             fieldValue = TextFieldValue("")
                             onQueryChange("")
@@ -391,11 +424,11 @@ fun SearchScreen(
                             },
                             enabled = !isOverlayOpen,
                             singleLine = true,
+                            interactionSource = searchFieldInteraction,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
+                                    dismissImeAndFocus()
                                 }
                             ),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -405,7 +438,7 @@ fun SearchScreen(
                             cursorBrush = SolidColor(colors.accentPrimary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusProperties { canFocus = !isOverlayOpen }
+                                .focusProperties { canFocus = wantImeFocus && !isOverlayOpen }
                                 .focusRequester(focusRequester)
                         )
                     }
@@ -511,7 +544,10 @@ fun SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenRecentEntry(entry) }
+                                .clickable {
+                                    dismissImeAndFocus()
+                                    onOpenRecentEntry(entry)
+                                }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -578,8 +614,7 @@ fun SearchScreen(
                                     val isSavedEntry = entry.trackId in savedTrackIds
                                     IconButton(
                                         onClick = {
-                                            focusManager.clearFocus(force = true)
-                                            keyboardController?.hide()
+                                            dismissImeAndFocus()
                                             onOpenSaveToPlaylistRecent(entry)
                                         },
                                         modifier = Modifier.size(36.dp)
@@ -718,8 +753,7 @@ fun SearchScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .tactileClickable(reduceMotion = reduceMotion) {
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
+                                        dismissImeAndFocus()
                                         lastSentQuery = suggestion
                                         fieldValue = TextFieldValue(suggestion, TextRange(suggestion.length))
                                         onQueryChange(suggestion)
@@ -770,7 +804,10 @@ fun SearchScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(colors.surface)
-                                                .tactileClickable(reduceMotion) { onOpenArtist(topArtist) }
+                                                .tactileClickable(reduceMotion) {
+                                                    dismissImeAndFocus()
+                                                    onOpenArtist(topArtist)
+                                                }
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -850,22 +887,22 @@ fun SearchScreen(
                                     reduceMotion = reduceMotion,
                                     horizontalPadding = 0.dp,
                                     onPlay = {
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
+                                        dismissImeAndFocus()
                                         onPlayTrack(track, emptyList())
                                     },
                                     onMore = {
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
+                                        dismissImeAndFocus()
                                         onOpenTrackActions(track)
                                     },
-                                    onArtistClick = onOpenArtistByName,
+                                    onArtistClick = { name ->
+                                        dismissImeAndFocus()
+                                        onOpenArtistByName(name)
+                                    },
                                     trailingActionAfterMore = {
                                         val isSaved = track.id in savedTrackIds
                                         IconButton(
                                             onClick = {
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
+                                                dismissImeAndFocus()
                                                 onOpenSaveToPlaylist(track)
                                             },
                                             modifier = Modifier.size(38.dp)
@@ -897,7 +934,10 @@ fun SearchScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(colors.surface)
-                                                .tactileClickable(reduceMotion) { onOpenArtist(topArtist) }
+                                                .tactileClickable(reduceMotion) {
+                                                    dismissImeAndFocus()
+                                                    onOpenArtist(topArtist)
+                                                }
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -958,22 +998,22 @@ fun SearchScreen(
                         reduceMotion = reduceMotion,
                         horizontalPadding = 0.dp,
                             onPlay = {
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
+                                dismissImeAndFocus()
                                 onPlayTrack(track, emptyList())
                             },
                             onMore = {
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
+                                dismissImeAndFocus()
                                 onOpenTrackActions(track)
                             },
-                            onArtistClick = onOpenArtistByName,
+                            onArtistClick = { name ->
+                                dismissImeAndFocus()
+                                onOpenArtistByName(name)
+                            },
                             trailingActionAfterMore = {
                                 val isSaved = track.id in savedTrackIds
                                 IconButton(
                                     onClick = {
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
+                                        dismissImeAndFocus()
                                         onOpenSaveToPlaylist(track)
                                     },
                                     modifier = Modifier.size(38.dp)

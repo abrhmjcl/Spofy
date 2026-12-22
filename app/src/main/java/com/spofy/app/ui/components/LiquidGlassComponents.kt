@@ -163,17 +163,17 @@ fun rememberLiquidGlassHazeStyle(colors: SpofyPalette): HazeStyle {
         if (isDark) {
             HazeStyle(
                 backgroundColor = colors.background,
-                tints = listOf(HazeTint(Color(0x4A0B0D10))),
-                blurRadius = 26.dp,
-                noiseFactor = 0.025f,
+                tints = listOf(HazeTint(Color(0x4D0B0D10))),
+                blurRadius = 22.dp,
+                noiseFactor = 0f,
                 fallbackTint = HazeTint(Color(0xCC121418))
             )
         } else {
             HazeStyle(
                 backgroundColor = colors.background,
-                tints = listOf(HazeTint(Color(0x6AF5F7FB))),
-                blurRadius = 26.dp,
-                noiseFactor = 0.02f,
+                tints = listOf(HazeTint(Color(0x6CF5F7FB))),
+                blurRadius = 22.dp,
+                noiseFactor = 0f,
                 fallbackTint = HazeTint(Color(0xE0F2F5FA))
             )
         }
