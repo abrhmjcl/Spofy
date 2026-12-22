@@ -8,6 +8,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.tanh
 
 data class AutomixDecision(
     val effectiveBlendMs: Long,
@@ -21,6 +22,8 @@ data class AutomixDecision(
  */
 object DspMathEngine {
     const val SOFT_LIMITER_CEILING = 0.966f // -0.3 dBFS
+    const val SOFT_LIMITER_KNEE = 0.70f
+    const val MAX_AUTOMIX_BLEND_RATIO = 0.15
     const val MIN_MANUAL_TEMPO_RATIO = 0.75f
     const val MAX_MANUAL_TEMPO_RATIO = 1.35f
     const val MIN_AUTOMIX_TEMPO_RATIO = 0.85f
@@ -53,13 +56,16 @@ object DspMathEngine {
             (if (v.isFinite()) v else 0f).coerceIn(-12f, 12f)
         }
 
-    /** BR-06: Enforce hard safety ceiling <= -0.3 dBFS (0.966f) */
+    /** BR-06: Smooth soft-knee tanh limiter C1-continuous through threshold, bounded <= -0.3 dBFS (0.966f) */
     fun applySoftLimiter(sample: Float): Float {
         if (!sample.isFinite()) return 0f
         val absVal = abs(sample)
-        if (absVal <= SOFT_LIMITER_CEILING) return sample
+        if (absVal <= SOFT_LIMITER_KNEE) return sample
         val sign = if (sample >= 0f) 1f else -1f
-        return sign * SOFT_LIMITER_CEILING
+        val headroom = SOFT_LIMITER_CEILING - SOFT_LIMITER_KNEE
+        val excess = ((absVal - SOFT_LIMITER_KNEE) / headroom).toDouble()
+        val shaped = SOFT_LIMITER_KNEE + headroom * tanh(excess).toFloat()
+        return (sign * shaped).coerceIn(-SOFT_LIMITER_CEILING, SOFT_LIMITER_CEILING)
     }
 
     /** FR-10: Mid-Side vocal attenuation (disabled on Mono tracks) */
@@ -79,7 +85,7 @@ object DspMathEngine {
         return applySoftLimiter(mid + side) to applySoftLimiter(mid - side)
     }
 
-    /** BR-09 & FR-09: Automix blend duration cap (<= 25% of shortest track) + BPM ratio guard */
+    /** BR-09 & FR-09: Automix blend duration cap (<= 15% of shortest track, matching MAX_MIX_RATIO) + BPM ratio guard */
     fun computeAutomixDecision(
         requestedBlendSec: Int,
         trackADurationMs: Long,
@@ -89,10 +95,10 @@ object DspMathEngine {
     ): AutomixDecision {
         val requestedMs = requestedBlendSec.coerceIn(4, 24) * 1000L
         val shortestMs = min(trackADurationMs, trackBDurationMs).coerceAtLeast(0L)
-        val maxAllowedMs = (shortestMs * 0.25).toLong()
+        val maxAllowedMs = (shortestMs * MAX_AUTOMIX_BLEND_RATIO).toLong()
         val effectiveBlendMs = min(requestedMs, maxAllowedMs)
 
-        if (bpmA == null || bpmB == null || bpmA <= 0f || bpmB <= 0f) {
+        if (bpmA == null || bpmB == null || !bpmA.isFinite() || !bpmB.isFinite() || bpmA <= 0f || bpmB <= 0f) {
             return AutomixDecision(effectiveBlendMs, beatmatchActive = false, deckBTempoRatio = 1.0f)
         }
         val ratio = bpmA / bpmB

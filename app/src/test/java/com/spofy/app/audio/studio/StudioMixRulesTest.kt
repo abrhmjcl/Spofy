@@ -18,6 +18,9 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -55,22 +58,27 @@ class StudioMixRulesTest {
     }
 
     @Test
-    fun `deck A and B hard scroll bounds clamp strictly inside 15 percent zones`() {
+    fun `deck A and B scroll bounds decouple from 15 percent window cap`() {
         val bounds4 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 4,
-            durAMs = 200_000L, // 15% = 30s
-            durBMs = 120_000L, // 15% = 18s
+            durAMs = 200_000L, // target scroll zone = min(100s, 200s-30s) = 100s
+            durBMs = 120_000L, // target scroll zone = min(60s, 120s-30s) = 60s
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        // window = 8s
+        // window = 8s (capped by 15% of 120s = 18s)
         assertEquals(8_000L, bounds4.windowMs)
-        assertEquals(-22_000L, bounds4.deckAMinOffsetMs)
+        assertEquals(18_000L, bounds4.maxTransitionWindowMs)
+        assertEquals(100_000L, bounds4.targetMaxScrollZoneAMs)
+        assertEquals(60_000L, bounds4.targetMaxScrollZoneBMs)
+        assertEquals(100_000L, bounds4.maxScrollZoneAMs)
+        assertEquals(60_000L, bounds4.maxScrollZoneBMs)
+        assertEquals(-92_000L, bounds4.deckAMinOffsetMs)
         assertEquals(0L, bounds4.deckAMaxOffsetMs)
         assertEquals(0L, bounds4.deckBMinOffsetMs)
-        assertEquals(10_000L, bounds4.deckBMaxOffsetMs)
+        assertEquals(52_000L, bounds4.deckBMaxOffsetMs)
 
-        // Expanding bars to 16 clamps window to min(32s, 18s) = 18s -> Deck B slack shrinks to 0ms
+        // Expanding bars to 16 clamps window to min(32s, 18s) = 18s while keeping Opsi A scroll room open
         val bounds16 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 16,
             durAMs = 200_000L,
@@ -79,12 +87,12 @@ class StudioMixRulesTest {
             bpmBTenths = 1200
         )
         assertEquals(18_000L, bounds16.windowMs)
-        assertEquals(-12_000L, bounds16.deckAMinOffsetMs)
-        assertEquals(0L, bounds16.deckBMaxOffsetMs)
+        assertEquals(-82_000L, bounds16.deckAMinOffsetMs)
+        assertEquals(42_000L, bounds16.deckBMaxOffsetMs)
 
-        // Old Deck B offset of +8_000ms auto-clamps back to 0ms
-        val clampedB = 8_000L.coerceIn(bounds16.deckBMinOffsetMs, bounds16.deckBMaxOffsetMs)
-        assertEquals(0L, clampedB)
+        // Out-of-range Deck B offset of +50_000ms auto-clamps back to +42_000ms
+        val clampedB = 50_000L.coerceIn(bounds16.deckBMinOffsetMs, bounds16.deckBMaxOffsetMs)
+        assertEquals(42_000L, clampedB)
     }
 
     @Test
@@ -402,7 +410,7 @@ class StudioMixRulesTest {
     }
 
     @Test
-    fun `spec 1 window cap enforces D_max 13_5s safety floor and 45s ceiling`() {
+    fun `spec 1 window cap enforces D_max 13_5s safety floor and 35s ceiling`() {
         val dMax = TransitionCurveMath.computeTransitionWindowMs(
             bars = 16,
             durAMs = 90_000L,
@@ -422,15 +430,15 @@ class StudioMixRulesTest {
         )
         assertEquals(600L, tiny4s)
 
-        // 400s tracks, 16 bars @ 70 BPM = 54.8s -> capped at 45s ceiling
-        val ceil45s = TransitionCurveMath.computeTransitionWindowMs(
+        // 400s tracks, 16 bars @ 70 BPM = 54.8s -> capped at 35s Opsi A ceiling
+        val ceil35s = TransitionCurveMath.computeTransitionWindowMs(
             bars = 16,
             durAMs = 400_000L,
             durBMs = 400_000L,
             bpmATenths = 700,
             bpmBTenths = 700
         )
-        assertEquals(45_000L, ceil45s)
+        assertEquals(35_000L, ceil35s)
 
         // Static fallback on 20s track (bars=2 -> 3% = 600ms) lifts to 2_000ms floor (<= D_max 3_000ms)
         val floor2s = TransitionCurveMath.computeTransitionWindowMs(
@@ -784,5 +792,724 @@ class StudioMixRulesTest {
         // Beat-grid snap in drag commit helper
         assertEquals(-1_000L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-1_120L, 1200, -10_000L, 0L))
         assertEquals(1_500L, DualDeckStudioEngine.snapOffsetToBeatGridMs(1_260L, 1200, 0L, 10_000L))
+        // 124 BPM beat grid = 483.87 ms -> rounds to 484 ms (NOT hardcoded 500 ms)
+        assertEquals(484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(500L, 1240, 0L, 10_000L))
+        assertEquals(-484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-500L, 1240, -10_000L, 0L))
+    }
+
+    @Test
+    fun `TrailingShortRingBuffer retains final outro samples and stereo alignment on early seek`() {
+        val windowFrames = 2_000
+        val totalFrames = 5_000 // Simulates SEEK_TO_PREVIOUS_SYNC landing 3000 frames early
+        val ring = TrailingShortRingBuffer(windowFrames * 2)
+        for (f in 0 until totalFrames) {
+            ring.addStereoFrame(f.toShort(), (-f).toShort())
+        }
+        val out = ring.toShortArray()
+        assertEquals(windowFrames * 2, out.size)
+        val firstRetainedFrame = totalFrames - windowFrames
+        for (i in 0 until windowFrames) {
+            val expected = firstRetainedFrame + i
+            assertEquals("Left frame mismatch at $i", expected.toShort(), out[i * 2])
+            assertEquals("Right frame mismatch at $i", (-expected).toShort(), out[i * 2 + 1])
+        }
+    }
+
+    @Test
+    fun `StereoResampler 48k to 44_1k suppresses 10 kHz aliasing spur below -35 dB`() {
+        val srcRate = 48_000
+        val dstRate = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val freq = 10_000.0
+        val totalSrcFrames = 24_000
+        val resampler = StereoResampler(dstRate)
+        val sink = PrimitiveShortBuffer(totalSrcFrames * 2)
+        val chunkFrames = 1_024
+        var cursor = 0
+        while (cursor < totalSrcFrames) {
+            val count = minOf(chunkFrames, totalSrcFrames - cursor)
+            val chunk = ShortArray(count * 2)
+            for (i in 0 until count) {
+                val sample = (sin(2.0 * PI * freq * (cursor + i) / srcRate) * 24_000.0).toInt().toShort()
+                chunk[i * 2] = sample
+                chunk[i * 2 + 1] = sample
+            }
+            resampler.processChunk(chunk, chunk.size, srcChannels = 2, srcRate = srcRate, dst = sink)
+            cursor += count
+        }
+        val pcm = sink.toShortArray()
+        val numFrames = pcm.size / 2
+        val n = 4_096
+        val start = (numFrames / 2) - (n / 2)
+        val hann = DoubleArray(n) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / (n - 1))) }
+        fun magAt(targetHz: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            for (i in 0 until n) {
+                val x = (pcm[(start + i) * 2] / 32_768.0) * hann[i]
+                val ang = 2.0 * PI * targetHz * i / dstRate
+                re += x * cos(ang)
+                im -= x * sin(ang)
+            }
+            return hypot(re, im)
+        }
+        val m10k = magAt(10_000.0)
+        val m61k = magAt(6_100.0)
+        val spurDb = 20.0 * log10((m61k / m10k).coerceAtLeast(1e-9))
+        assertTrue("Expected fundamental 10 kHz tone present, got mag=$m10k", m10k > 200.0)
+        assertTrue("Expected 6.1 kHz aliasing spur < -35 dB (was -11.41 dB), got $spurDb dB", spurDb < -35.0)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `selectPreset while playing captures old preset for fade-out preserves bars and offsets and handles zero-delta drag`() {
+        val daoProxy = Proxy.newProxyInstance(
+            SpofyDao::class.java.classLoader,
+            arrayOf(SpofyDao::class.java)
+        ) { _, method, _ ->
+            when (method.returnType) {
+                java.lang.Boolean.TYPE -> false
+                java.lang.Integer.TYPE -> 0
+                java.lang.Long.TYPE -> 0L
+                else -> null
+            }
+        } as SpofyDao
+        val okHttp = OkHttpClient()
+        val engine = DualDeckStudioEngine(
+            context = ContextWrapper(null),
+            dao = daoProxy,
+            okHttpClient = okHttp,
+            ytMusicClient = YouTubeMusicClient(okHttp)
+        )
+        fun fakeTrack(id: String, durMs: Long = 180_000L, bpm: Int? = 1200) = TrackEntity(
+            id = id,
+            sourceType = SourceType.LOCAL_SAF,
+            externalId = id,
+            title = "Track $id",
+            artist = "Artist",
+            durationMs = durMs,
+            codec = "WAV",
+            sampleRateHz = 44_100,
+            bitDepth = 16,
+            bitrateKbps = 1411,
+            isLossless = true,
+            streamOrUri = "file:///tmp/$id.wav",
+            bpmTenths = bpm,
+            camelotKey = "8A",
+            updatedAtMs = 1L
+        )
+        fun fakeBuf(t: TrackEntity, decodedMs: Long = 55_000L, bpm: Int = 1200) = DecodedDeckBuffer(
+            track = t,
+            interleavedStereo44k = ShortArray(44_100 * 2),
+            durationMs = decodedMs,
+            analysis = com.spofy.app.audio.analysis.CuepointAnalysis(bpm, 0L, decodedMs),
+            waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
+            keyLabel = "8A"
+        )
+        val tA = fakeTrack("a-long", durMs = 600_000L, bpm = 1200)
+        val tB = fakeTrack("b-long", durMs = 600_000L, bpm = 1200)
+        engine.seedDeckCacheForTest(tA.id, fakeBuf(tA, decodedMs = 55_000L, bpm = 1200))
+        engine.seedDeckCacheForTest(tB.id, fakeBuf(tB, decodedMs = 55_000L, bpm = 1200))
+
+        val scope = TestScope(StandardTestDispatcher())
+        engine.openEdgePair(scope, MixEdgeKey("pl", "1", "2"), tA, tB, null)
+        // Effective scroll zone MUST clamp 600s*50% (300s) down to decoded 55s while window cap stays 35s
+        assertEquals(55_000L, engine.state.value.effectiveMaxZoneMs)
+        assertEquals(35_000L, engine.state.value.maxTransitionWindowMs)
+        assertEquals(300_000L, engine.state.value.targetMaxScrollZoneAMs)
+        assertEquals(55_000L, engine.state.value.maxScrollZoneAMs)
+        assertTrue(engine.state.value.deckAMinOffsetMs >= -55_000L)
+
+        engine.setTransitionBars(2)
+        engine.commitWaveformDrag(isDeckA = true, targetOffsetMs = -1_000L, resumeIfWasPlaying = false)
+        engine.commitWaveformDrag(isDeckA = false, targetOffsetMs = 1_000L, resumeIfWasPlaying = false)
+        engine.selectPreset(TransitionPreset.DISSOLVE)
+        assertEquals(2, engine.state.value.transitionBars)
+        assertEquals(-1_000L, engine.state.value.deckAOffsetMs)
+        assertEquals(1_000L, engine.state.value.deckBOffsetMs)
+
+        // Switching while playing captures OLD preset (DISSOLVE) for fade-out before applying FADE
+        engine.setPlayingStateForTest(true)
+        engine.selectPreset(TransitionPreset.FADE)
+        assertEquals(TransitionPreset.DISSOLVE, engine.peekPendingFadeOutStateForTest()?.preset)
+        assertEquals(TransitionPreset.FADE, engine.state.value.preset)
+        assertEquals(2, engine.state.value.transitionBars)
+        assertEquals(-1_000L, engine.state.value.deckAOffsetMs)
+        assertEquals(1_000L, engine.state.value.deckBOffsetMs)
+
+        // Zero-delta drag commit must preserve playheadFraction (not reset to 0f)
+        engine.setPlayingStateForTest(false)
+        engine.scrubPlayhead(0.4f)
+        engine.commitWaveformDrag(isDeckA = true, targetOffsetMs = -1_000L, resumeIfWasPlaying = false)
+        assertEquals(0.4f, engine.state.value.playheadFraction, 1e-5f)
+
+        // Cold openEdgePair with saved bars=16, offset=-4000, looping=BEAT_2 restores once real BPM/dur decode
+        val coldA = fakeTrack("cold-a", durMs = 0L, bpm = null)
+        val coldB = fakeTrack("cold-b", durMs = 0L, bpm = null)
+        val saved = com.spofy.app.data.db.PlaylistTransitionEntity(
+            id = "pl|cold-a|cold-b",
+            playlistId = "pl",
+            fromTrackId = "cold-a",
+            toTrackId = "cold-b",
+            presetName = TransitionPreset.BLEND.name,
+            transitionBars = 16,
+            volumeStyle = VolumeTransitionStyle.OVERLAP.name,
+            eqStyle = DualDeckStudioEngine.encodeEqAndBass(EqTransitionStyle.THREE_BAND_FADE, BassSwapStyle.CENTRE_BASS_SWAP),
+            filterStyle = FilterTransitionStyle.NONE.name,
+            effectStyle = EffectTransitionStyle.NONE.name,
+            loopingStyle = DualDeckStudioEngine.encodeLoopAndTarget(LoopingTransitionStyle.BEAT_2, LoopTarget.OUTRO_A),
+            beatmatchingEnabled = true,
+            deckAOffsetMs = -4_000L,
+            deckBOffsetMs = 0L,
+            customVolumeMidpoint = Float.NaN, // Also verifies NaN sanitization!
+            customVolumeFloorB = Float.NaN,
+            customEqSwapPos = Float.NaN,
+            customFilterIntensity = Float.NaN,
+            customEffectMix = Float.NaN,
+            isCustom = true,
+            updatedAtMs = 1L
+        )
+        val coldEdge = MixEdgeKey("pl", "c1", "c2")
+        engine.openEdgePair(scope, coldEdge, coldA, coldB, saved)
+        engine.resolvePendingPostDecodeForTest(
+            coldEdge,
+            fakeBuf(coldA.copy(durationMs = 240_000L), decodedMs = 55_000L, bpm = 1200),
+            fakeBuf(coldB.copy(durationMs = 240_000L), decodedMs = 55_000L, bpm = 1240)
+        )
+        assertEquals(TransitionPreset.BLEND, engine.state.value.preset)
+        assertEquals(16, engine.state.value.transitionBars)
+        assertEquals(-4_000L, engine.state.value.deckAOffsetMs)
+        assertEquals(LoopingTransitionStyle.BEAT_2, engine.state.value.loopingStyle)
+        assertTrue(engine.state.value.customVolumeMidpoint.isFinite())
+        assertTrue(engine.state.value.customVolumeFloorB.isFinite())
+        assertTrue(engine.state.value.customEqSwapPos.isFinite())
+        assertTrue(engine.state.value.customFilterIntensity.isFinite())
+        assertTrue(engine.state.value.customEffectMix.isFinite())
+
+        // disposePreview clears loading spinners cleanly
+        val coldEdge2 = MixEdgeKey("pl", "c3", "c4")
+        engine.openEdgePair(scope, coldEdge2, fakeTrack("x1"), fakeTrack("x2"), null)
+        assertTrue(engine.state.value.deckALoading || engine.state.value.deckBLoading)
+        engine.disposePreview("test_cancel")
+        assertFalse(engine.state.value.deckALoading)
+        assertFalse(engine.state.value.deckBLoading)
+    }
+
+    @Test
+    fun `loop wrap effective span keeps zero drift across 4 plus repeats and BLEND avoids bass hole`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val loopStart = 4_000
+        val loopSpan = 12_000
+        val totalFrames = loopStart + loopSpan // EOF equals loop end
+        val effSpan = TransitionDspKernel.computeEffectiveLoopSpan(loopStart, loopSpan, totalFrames, isDeckB = false)
+        assertEquals("Pre-head crossfade must preserve exact musical loopSpan (0 drift across 4+ repeats)", loopSpan, effSpan)
+        val after4Repeats = (loopStart + 4 * effSpan) - loopStart
+        assertEquals(4 * loopSpan, after4Repeats)
+
+        // BLEND midHighScale uses high-shelf @ 280 Hz so 60 Hz bass is NOT double-cut by ~-5..-7 dB
+        val frames = 16_384
+        val bass60 = ShortArray(frames * 2) { idx ->
+            (sin(2.0 * PI * 60.0 * (idx / 2) / sr) * 18_000.0).toInt().toShort()
+        }
+        fun measureRms(st: StudioUiState): Double {
+            val dsp = TransitionDspKernel.TransitionDspState(sr)
+            val block = 1_024
+            val out = FloatArray(block * 2)
+            var sumSq = 0.0
+            var count = 0
+            for (step in 0 until 8) {
+                TransitionDspKernel.renderMixBlock(
+                    bufA = bass60, bufB = null, framesA = frames, framesB = 0,
+                    startFrameA = step * block, startFrameB = 0, tempoRatioB = 1f,
+                    numFrames = block, progress = 0.45f, st = st, dsp = dsp, outInterleaved = out
+                )
+                if (step >= 4) {
+                    for (s in out) {
+                        sumSq += s * s
+                        count++
+                    }
+                }
+            }
+            return sqrt(sumSq / count)
+        }
+        val refOverlap = measureRms(
+            StudioUiState(
+                volumeStyle = VolumeTransitionStyle.OVERLAP,
+                bassStyle = BassSwapStyle.CENTRE_BASS_SWAP,
+                eqStyle = EqTransitionStyle.NONE,
+                filterStyle = FilterTransitionStyle.NONE
+            )
+        )
+        val blendMidDuck = measureRms(
+            StudioUiState(
+                volumeStyle = VolumeTransitionStyle.OVERLAP,
+                bassStyle = BassSwapStyle.CENTRE_BASS_SWAP,
+                eqStyle = EqTransitionStyle.THREE_BAND_FADE,
+                filterStyle = FilterTransitionStyle.NONE
+            )
+        )
+        val diffDb = 20.0 * log10((blendMidDuck / refOverlap).coerceAtLeast(1e-6))
+        assertTrue("Expected BLEND 60 Hz bass within 2.5 dB of dry bass (got $diffDb dB)", abs(diffDb) < 2.5)
+    }
+
+    @Test
+    fun `writeFloatsWithRetry delivers 100 percent of floats across 50 percent partial AudioTrack writes`() {
+        val totalFloats = 2_048 // 1024 stereo frames
+        var calls = 0
+        var partials = 0
+        val offsets = ArrayList<Int>()
+        val written = DualDeckStudioEngine.writeFloatsWithRetry(
+            totalFloats = totalFloats,
+            shouldAbort = { false },
+            writeFn = { off, req ->
+                calls++
+                offsets.add(off)
+                // Simulate emulator partial write returning exactly 1024 floats (50%) when req > 1024
+                if (req > 1_024) 1_024 else req
+            },
+            onPartialWrite = { _, _, _ -> partials++ }
+        )
+        assertEquals(totalFloats, written)
+        assertEquals(2, calls)
+        assertEquals(1, partials)
+        assertEquals(listOf(0, 1_024), offsets)
+
+        // Error propagates immediately without spinning
+        val err = DualDeckStudioEngine.writeFloatsWithRetry(
+            totalFloats = totalFloats,
+            shouldAbort = { false },
+            writeFn = { _, _ -> -3 }
+        )
+        assertEquals(-3, err)
+    }
+
+    private fun newTestEngine(): DualDeckStudioEngine {
+        val daoProxy = Proxy.newProxyInstance(
+            SpofyDao::class.java.classLoader,
+            arrayOf(SpofyDao::class.java)
+        ) { _, method, _ ->
+            when (method.returnType) {
+                java.lang.Boolean.TYPE -> false
+                java.lang.Integer.TYPE -> 0
+                java.lang.Long.TYPE -> 0L
+                else -> null
+            }
+        } as SpofyDao
+        val okHttp = OkHttpClient()
+        return DualDeckStudioEngine(
+            context = ContextWrapper(null),
+            dao = daoProxy,
+            okHttpClient = okHttp,
+            ytMusicClient = YouTubeMusicClient(okHttp)
+        )
+    }
+
+    private fun fakeStudioTrack(id: String, durMs: Long, bpm: Int? = 1200) = TrackEntity(
+        id = id,
+        sourceType = SourceType.LOCAL_SAF,
+        externalId = id,
+        title = "Track $id",
+        artist = "Artist",
+        durationMs = durMs,
+        codec = "WAV",
+        sampleRateHz = 44_100,
+        bitDepth = 16,
+        bitrateKbps = 1411,
+        isLossless = true,
+        streamOrUri = "file:///tmp/$id.wav",
+        bpmTenths = bpm,
+        camelotKey = "8A",
+        updatedAtMs = 1L
+    )
+
+    private fun fakeStudioBuf(
+        t: TrackEntity,
+        decodedMs: Long,
+        bpm: Int = 1200,
+        confidence: Float = 0.9f,
+        pcm: ShortArray = ShortArray(44_100 * 2)
+    ) = DecodedDeckBuffer(
+        track = t,
+        interleavedStereo44k = pcm,
+        durationMs = decodedMs,
+        analysis = com.spofy.app.audio.analysis.CuepointAnalysis(bpm, 0L, decodedMs, beatGridConfidence = confidence),
+        waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
+        keyLabel = "8A"
+    )
+
+    @Test
+    fun `opsi A short 30s track unlocks 10_5s scroll room and locks redundant 8 and 16 bars with reason`() {
+        val bounds4 = TransitionCurveMath.computeDeckOffsetBoundsMs(
+            bars = 4,
+            durAMs = 30_000L,
+            durBMs = 30_000L,
+            bpmATenths = 1200,
+            bpmBTenths = 1200,
+            maxUsableZoneAMs = 30_000L,
+            maxUsableZoneBMs = 30_000L
+        )
+        assertEquals(4_500L, bounds4.maxTransitionWindowMs)
+        assertEquals(4_500L, bounds4.windowMs)
+        assertEquals(15_000L, bounds4.targetMaxScrollZoneAMs)
+        assertEquals(15_000L, bounds4.maxScrollZoneAMs)
+        assertEquals(-10_500L, bounds4.deckAMinOffsetMs)
+        assertEquals(10_500L, bounds4.deckBMaxOffsetMs)
+
+        val shortTrack = fakeStudioTrack("short-30s", durMs = 30_000L, bpm = 1200)
+        val avail = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(
+                deckATrack = shortTrack,
+                deckBTrack = shortTrack,
+                deckABpmTenths = 1200,
+                deckBBpmTenths = 1200,
+                deckADecodedDurationMs = 30_000L,
+                deckBDecodedDurationMs = 30_000L
+            )
+        )
+        assertEquals(listOf(2, 4), avail.allowedBars)
+        assertNotNull(avail.lockReason)
+        assertTrue(avail.lockReason!!.contains("4.5"))
+        assertTrue(avail.lockReason!!.contains("terkunci", ignoreCase = true))
+    }
+
+    @Test
+    fun `opsi A normal 3 to 6 min tracks decouple 35s window cap from 55s buffer and report distinct percentages`() {
+        // 180s @ 120 BPM 16 bars -> window 27s, scroll zone 55s, scroll room 28s
+        val bounds180 = TransitionCurveMath.computeDeckOffsetBoundsMs(
+            bars = 16,
+            durAMs = 180_000L,
+            durBMs = 180_000L,
+            bpmATenths = 1200,
+            bpmBTenths = 1200,
+            maxUsableZoneAMs = 55_000L,
+            maxUsableZoneBMs = 55_000L
+        )
+        assertEquals(27_000L, bounds180.maxTransitionWindowMs)
+        assertEquals(27_000L, bounds180.windowMs)
+        assertEquals(90_000L, bounds180.targetMaxScrollZoneAMs)
+        assertEquals(55_000L, bounds180.maxScrollZoneAMs)
+        assertEquals(-28_000L, bounds180.deckAMinOffsetMs)
+        assertEquals(28_000L, bounds180.deckBMaxOffsetMs)
+
+        // 357s vs 308s @ 119/111 BPM 16 bars -> maxWin 35s, window 32.268s, ALL bars unlocked
+        val tA = fakeStudioTrack("t357", durMs = 357_000L, bpm = 1190)
+        val tB = fakeStudioTrack("t308", durMs = 308_000L, bpm = 1110)
+        val boundsLong = TransitionCurveMath.computeDeckOffsetBoundsMs(
+            bars = 16,
+            durAMs = 357_000L,
+            durBMs = 308_000L,
+            bpmATenths = 1190,
+            bpmBTenths = 1110,
+            maxUsableZoneAMs = 55_000L,
+            maxUsableZoneBMs = 55_000L
+        )
+        assertEquals(35_000L, boundsLong.maxTransitionWindowMs)
+        assertEquals(32_268L, boundsLong.windowMs)
+        assertEquals(178_500L, boundsLong.targetMaxScrollZoneAMs)
+        assertEquals(154_000L, boundsLong.targetMaxScrollZoneBMs)
+        assertEquals(55_000L, boundsLong.maxScrollZoneAMs)
+        assertEquals(55_000L, boundsLong.maxScrollZoneBMs)
+        assertEquals(-22_732L, boundsLong.deckAMinOffsetMs)
+        assertEquals(22_732L, boundsLong.deckBMaxOffsetMs)
+
+        val availLong = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(
+                deckATrack = tA,
+                deckBTrack = tB,
+                deckABpmTenths = 1190,
+                deckBBpmTenths = 1110,
+                deckADecodedDurationMs = 55_000L,
+                deckBDecodedDurationMs = 55_000L
+            )
+        )
+        assertEquals(listOf(2, 4, 8, 16), availLong.allowedBars)
+        assertNull(availLong.lockReason)
+
+        val pctA = TransitionCurveMath.computeTrackPercentOfDuration(boundsLong.windowMs, 357_000L)
+        val pctB = TransitionCurveMath.computeTrackPercentOfDuration(boundsLong.windowMs, 308_000L)
+        assertNotNull(pctA)
+        assertNotNull(pctB)
+        assertEquals(9.04f, pctA!!, 0.05f)
+        assertEquals(10.48f, pctB!!, 0.05f)
+        assertNull(TransitionCurveMath.computeTrackPercentOfDuration(8_000L, 0L))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `opsi A bar switch auto-snaps offset clamps partial 22s buffer and locks unstable beatgrid`() {
+        val engine = newTestEngine()
+        val tA = fakeStudioTrack("snap-a", durMs = 357_000L, bpm = 1190)
+        val tB = fakeStudioTrack("snap-b", durMs = 308_000L, bpm = 1110)
+        val bufA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1190, confidence = 0.85f)
+        val bufB = fakeStudioBuf(tB, decodedMs = 55_000L, bpm = 1110, confidence = 0.85f)
+        engine.seedDeckCacheForTest(tA.id, bufA)
+        engine.seedDeckCacheForTest(tB.id, bufB)
+
+        val scope = TestScope(StandardTestDispatcher())
+        engine.openEdgePair(scope, MixEdgeKey("pl", "s1", "s2"), tA, tB, null)
+        assertEquals(listOf(2, 4, 8, 16), engine.state.value.allowedBars)
+        assertNull(engine.state.value.barLockReason)
+
+        // Start at 2 bars with a deep -40s scroll offset, then switch to 16 bars -> auto-snap onto exact 119 BPM beat
+        engine.setTransitionBars(2)
+        engine.commitWaveformDrag(isDeckA = true, targetOffsetMs = -40_000L, resumeIfWasPlaying = false)
+        assertTrue(engine.state.value.deckAOffsetMs < -30_000L)
+        engine.setTransitionBars(16)
+        val snappedA = engine.state.value.deckAOffsetMs
+        assertTrue("Expected snappedA inside [-22_732, 0], got $snappedA", snappedA in -22_732L..0L)
+        val beatMs = 600_000.0 / 1190.0
+        val nearestBeat = kotlin.math.round(snappedA / beatMs) * beatMs
+        assertTrue("Expected offset snapped to 119 BPM beatgrid (off by ${abs(snappedA - nearestBeat)} ms)", abs(snappedA - nearestBeat) <= 1.0)
+
+        // Partial 22s decoded buffer clamps both maxTransitionWindowMs and scroll zones 1:1
+        val partialBufA = fakeStudioBuf(tA, decodedMs = 22_000L, bpm = 1190, confidence = 0.85f)
+        val partialBufB = fakeStudioBuf(tB, decodedMs = 22_000L, bpm = 1110, confidence = 0.85f)
+        val partialState = engine.normalizeStateForBuffers(
+            engine.state.value.copy(transitionBars = 16, deckAOffsetMs = -30_000L),
+            partialBufA,
+            partialBufB
+        )
+        assertEquals(22_000L, partialState.maxTransitionWindowMs)
+        assertEquals(22_000L, partialState.maxScrollZoneAMs)
+        assertEquals(22_000L, partialState.maxScrollZoneBMs)
+        assertEquals(22_000L, partialState.transitionWindowMs)
+        assertEquals(0L, partialState.deckAOffsetMs)
+
+        // Low beatgrid confidence locks 8/16 with clear Indonesian reason
+        val lowConfBufA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1190, confidence = 0.20f)
+        val lowConfAvail = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(deckATrack = tA, deckBTrack = tB, deckABpmTenths = 1190, deckBBpmTenths = 1110),
+            lowConfBufA,
+            bufB
+        )
+        assertEquals(listOf(2, 4), lowConfAvail.allowedBars)
+        assertTrue(lowConfAvail.lockReason?.contains("Beatgrid", ignoreCase = true) == true)
+
+        // Wide BPM ratio reports both BPMs in lock reason
+        val ratioAvail = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(deckABpmTenths = 1000, deckBBpmTenths = 1450)
+        )
+        assertEquals(listOf(2, 4), ratioAvail.allowedBars)
+        assertTrue(ratioAvail.lockReason?.contains("100") == true && ratioAvail.lockReason?.contains("145") == true)
+
+        // Missing BPM reports detection reason
+        val missingAvail = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(deckABpmTenths = null, deckBBpmTenths = 1200)
+        )
+        assertEquals(listOf(2, 4), missingAvail.allowedBars)
+        assertTrue(missingAvail.lockReason?.contains("BPM belum terdeteksi", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `opsi A wider -28s and +28s offsets map 1 to 1 into renderMixBlock PCM frames inside 55s buffer`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val frames55s = sr * 55
+        val bufAPcm = ShortArray(frames55s * 2)
+        val bufBPcm = ShortArray(frames55s * 2)
+        // Deck A marker tone (440 Hz) strictly at 11.0s..12.0s (aStart when offsetA = -28s, win = 16s)
+        val aMarkerStart = sr * 11
+        val aMarkerEnd = sr * 12
+        for (f in aMarkerStart until aMarkerEnd) {
+            val s = (sin(2.0 * PI * 440.0 * f / sr) * 16_000.0).toInt().toShort()
+            bufAPcm[f * 2] = s
+            bufAPcm[f * 2 + 1] = s
+        }
+        // Deck B marker tone (660 Hz) strictly at 28.0s..29.0s (bIntro when offsetB = +28s)
+        val bMarkerStart = sr * 28
+        val bMarkerEnd = sr * 29
+        for (f in bMarkerStart until bMarkerEnd) {
+            val s = (sin(2.0 * PI * 660.0 * f / sr) * 16_000.0).toInt().toShort()
+            bufBPcm[f * 2] = s
+            bufBPcm[f * 2 + 1] = s
+        }
+
+        val tA = fakeStudioTrack("pcm-a", durMs = 240_000L, bpm = 1200)
+        val tB = fakeStudioTrack("pcm-b", durMs = 240_000L, bpm = 1200)
+        val bufA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1200, pcm = bufAPcm)
+        val bufB = fakeStudioBuf(tB, decodedMs = 55_000L, bpm = 1200, pcm = bufBPcm)
+        val st = StudioUiState(
+            deckATrack = tA,
+            deckBTrack = tB,
+            deckABpmTenths = 1200,
+            deckBBpmTenths = 1200,
+            deckADecodedDurationMs = 55_000L,
+            deckBDecodedDurationMs = 55_000L,
+            transitionBars = 8, // 16s window -> offset bounds [-39s..0] and [0..+39s]
+            deckAOffsetMs = -28_000L,
+            deckBOffsetMs = 28_000L,
+            volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE,
+            bassStyle = BassSwapStyle.NONE,
+            eqStyle = EqTransitionStyle.NONE,
+            filterStyle = FilterTransitionStyle.NONE,
+            effectStyle = EffectTransitionStyle.NONE
+        )
+        val engine = newTestEngine()
+        val (aStart, winFrames) = engine.computeTransitionWindowFrames(st, bufA, bufB)
+        val bIntro = engine.computeDeckBIntroStartFrame(st, bufA, bufB)
+        assertEquals(sr * 16, winFrames)
+        assertEquals(aMarkerStart, aStart)
+        assertEquals(bMarkerStart, bIntro)
+
+        val block = 512
+        val out = FloatArray(block * 2)
+        // Progress 0f -> pure Deck A marker at exact frame aStart
+        val dspA = TransitionDspKernel.TransitionDspState(sr)
+        TransitionDspKernel.renderMixBlock(
+            bufA = bufAPcm, bufB = bufBPcm, framesA = frames55s, framesB = frames55s,
+            startFrameA = aStart, startFrameB = bIntro, tempoRatioB = 1f,
+            numFrames = block, progress = 0f, st = st, dsp = dspA, outInterleaved = out
+        )
+        for (i in 0 until block) {
+            val expected = bufAPcm[(aStart + i) * 2] / 32_768f
+            assertEquals("Deck A PCM mismatch at frame $i", expected, out[i * 2], 1e-4f)
+        }
+
+        // Progress 1f -> pure Deck B marker at exact frame bIntro
+        val dspB = TransitionDspKernel.TransitionDspState(sr)
+        TransitionDspKernel.renderMixBlock(
+            bufA = bufAPcm, bufB = bufBPcm, framesA = frames55s, framesB = frames55s,
+            startFrameA = aStart, startFrameB = bIntro, tempoRatioB = 1f,
+            numFrames = block, progress = 1f, st = st, dsp = dspB, outInterleaved = out
+        )
+        for (i in 0 until block) {
+            val expected = bufBPcm[(bMarkerStart + i) * 2] / 32_768f
+            assertEquals("Deck B PCM mismatch at frame $i", expected, out[i * 2], 1e-4f)
+        }
+
+        // Edge safety: tempo-stretched Deck B past 55s EOF stays finite and bounded
+        val dspEdge = TransitionDspKernel.TransitionDspState(sr)
+        TransitionDspKernel.renderMixBlock(
+            bufA = bufAPcm, bufB = bufBPcm, framesA = frames55s, framesB = frames55s,
+            startFrameA = sr * 54, startFrameB = frames55s - 100, tempoRatioB = 1.15f,
+            numFrames = block, progress = 0.9f, st = st, dsp = dspEdge, outInterleaved = out
+        )
+        assertTrue(out.all { it.isFinite() && abs(it) <= 0.892f })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `sourceDurationMs preserves real 313s and 235s track durations when caller passes 0ms and resets stale offset on track swap`() = kotlinx.coroutines.test.runTest {
+        val engine = newTestEngine()
+        // Callers from Home/Search often pass durationMs = 0L; decoded buffer retains only 55s PCM slice
+        val passedA = fakeStudioTrack("ytm:negoro", durMs = 0L, bpm = 1247)
+        val passedB = fakeStudioTrack("ytm:iqro", durMs = 0L, bpm = 1326)
+        val bufA = DecodedDeckBuffer(
+            track = passedA.copy(durationMs = 313_000L),
+            interleavedStereo44k = ShortArray(44_100 * 2),
+            durationMs = 55_000L,
+            analysis = com.spofy.app.audio.analysis.CuepointAnalysis(1247, 0L, 55_000L, beatGridConfidence = 0.65f),
+            waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
+            keyLabel = "12B",
+            sourceDurationMs = 313_000L
+        )
+        val bufB = DecodedDeckBuffer(
+            track = passedB.copy(durationMs = 235_000L),
+            interleavedStereo44k = ShortArray(44_100 * 2),
+            durationMs = 55_000L,
+            analysis = com.spofy.app.audio.analysis.CuepointAnalysis(1326, 0L, 55_000L, beatGridConfidence = 0.62f),
+            waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
+            keyLabel = "8B",
+            sourceDurationMs = 235_000L
+        )
+
+        // Preload short 30s pair with non-zero offset, then replace decks via loadTrackToDeck(durMs = 0L)
+        val shortA = fakeStudioTrack("short-a", durMs = 30_000L, bpm = 1200)
+        val shortB = fakeStudioTrack("short-b", durMs = 30_000L, bpm = 1240)
+        engine.seedDeckCacheForTest(shortA.id, fakeStudioBuf(shortA, decodedMs = 30_000L, bpm = 1200))
+        engine.seedDeckCacheForTest(shortB.id, fakeStudioBuf(shortB, decodedMs = 30_000L, bpm = 1240))
+        engine.openEdgePair(this, MixEdgeKey("pl", "1", "2"), shortA, shortB, null)
+        engine.commitWaveformDrag(isDeckA = true, targetOffsetMs = -10_500L, resumeIfWasPlaying = false)
+        engine.commitWaveformDrag(isDeckA = false, targetOffsetMs = 10_500L, resumeIfWasPlaying = false)
+
+        engine.seedDeckCacheForTest(passedA.id, bufA)
+        engine.seedDeckCacheForTest(passedB.id, bufB)
+        engine.loadTrackToDeck(isDeckA = true, track = passedA)
+        engine.loadTrackToDeck(isDeckA = false, track = passedB)
+
+        val st = engine.state.value
+        assertEquals(313_000L, st.deckATrack?.durationMs)
+        assertEquals(235_000L, st.deckBTrack?.durationMs)
+        assertEquals(55_000L, st.deckADecodedDurationMs)
+        assertEquals(55_000L, st.deckBDecodedDurationMs)
+        assertEquals(156_500L, st.targetMaxScrollZoneAMs)
+        assertEquals(117_500L, st.targetMaxScrollZoneBMs)
+        assertEquals(55_000L, st.maxScrollZoneAMs)
+        assertEquals(55_000L, st.maxScrollZoneBMs)
+        assertEquals(35_000L, st.maxTransitionWindowMs)
+        assertEquals(listOf(2, 4, 8, 16), st.allowedBars)
+        assertNull(st.barLockReason)
+        assertEquals(0L, st.deckAOffsetMs)
+        assertEquals(0L, st.deckBOffsetMs)
+
+        // Distinct per-track percentages at 16 bars @ 124.7 BPM (~30.79s)
+        val win16 = TransitionCurveMath.computeTransitionWindowMs(16, 313_000L, 235_000L, 1247, 1326, 55_000L)
+        val pctA = TransitionCurveMath.computeTrackPercentOfDuration(win16, st.deckATrack!!.durationMs)!!
+        val pctB = TransitionCurveMath.computeTrackPercentOfDuration(win16, st.deckBTrack!!.durationMs)!!
+        assertTrue("Expected distinct A/B percentages: A=$pctA B=$pctB", abs(pctA - pctB) >= 2.0f)
+    }
+
+    @Test
+    fun `computePlaylistTransitionTiming matches trigger handoff loop and NO_TRANSITION rules`() {
+        val engine = newTestEngine()
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        val shortA = fakeStudioTrack("pl-a", durMs = 30_000L, bpm = 1200)
+        val shortB = fakeStudioTrack("pl-b", durMs = 30_000L, bpm = 1200)
+        val bufA = fakeStudioBuf(shortA, decodedMs = 30_000L, bpm = 1200, pcm = ShortArray(sr * 30 * 2))
+        val bufB = fakeStudioBuf(shortB, decodedMs = 30_000L, bpm = 1200, pcm = ShortArray(sr * 30 * 2))
+
+        // 4 bars @ 120 BPM on 30s track -> maxCap 4.5s, win = 4.5s, offA = -4s -> trigger = 21.5s, offB = +2s -> handoff = 6.5s
+        val stFade = StudioUiState(
+            deckATrack = shortA,
+            deckBTrack = shortB,
+            deckABpmTenths = 1200,
+            deckBBpmTenths = 1200,
+            deckADecodedDurationMs = 30_000L,
+            deckBDecodedDurationMs = 30_000L,
+            preset = TransitionPreset.FADE,
+            transitionBars = 4,
+            beatmatchingEnabled = false,
+            deckAOffsetMs = -4_000L,
+            deckBOffsetMs = 2_000L,
+            effectStyle = EffectTransitionStyle.NONE,
+            loopingStyle = LoopingTransitionStyle.NONE
+        )
+        val tFade = engine.computePlaylistTransitionTiming(stFade, bufA, bufB)
+        assertFalse(tFade.skipTransition)
+        assertEquals(4_500L, tFade.transitionWindowMs)
+        assertEquals(0L, tFade.fxTailMs)
+        assertEquals(21_500L, tFade.triggerPosAMs)
+        assertEquals(6_500L, tFade.handoffPosBMs)
+
+        // INTRO_B 1-bar loop (2s @ 120 BPM) with REVERB_OUT tail -> handoff advances by loopSpan + fxTail, NOT full win + fxTail
+        val longA = fakeStudioTrack("pl-la", durMs = 180_000L, bpm = 1200)
+        val longB = fakeStudioTrack("pl-lb", durMs = 180_000L, bpm = 1200)
+        val bufLA = fakeStudioBuf(longA, decodedMs = 55_000L, bpm = 1200, pcm = ShortArray(sr * 20 * 2))
+        val bufLB = fakeStudioBuf(longB, decodedMs = 55_000L, bpm = 1200, pcm = ShortArray(sr * 20 * 2))
+        val stLoopFx = StudioUiState(
+            deckATrack = longA,
+            deckBTrack = longB,
+            deckABpmTenths = 1200,
+            deckBBpmTenths = 1200,
+            deckADecodedDurationMs = 55_000L,
+            deckBDecodedDurationMs = 55_000L,
+            preset = TransitionPreset.CUSTOM,
+            transitionBars = 4,
+            beatmatchingEnabled = false,
+            deckAOffsetMs = 0L,
+            deckBOffsetMs = 1_000L,
+            effectStyle = EffectTransitionStyle.REVERB_OUT_END,
+            loopingStyle = LoopingTransitionStyle.BEAT_1,
+            loopTarget = LoopTarget.INTRO_B
+        )
+        val tLoopFx = engine.computePlaylistTransitionTiming(stLoopFx, bufLA, bufLB)
+        assertEquals(8_000L, tLoopFx.transitionWindowMs)
+        assertTrue("Expected positive FX tail for REVERB_OUT, got ${tLoopFx.fxTailMs}", tLoopFx.fxTailMs > 0L)
+        assertTrue(
+            "Expected handoff ~${1_000L + 2_000L + tLoopFx.fxTailMs}ms, got ${tLoopFx.handoffPosBMs}ms",
+            abs(tLoopFx.handoffPosBMs - (1_000L + 2_000L + tLoopFx.fxTailMs)) <= 10L
+        )
+
+        // NO_TRANSITION skips bridge completely
+        val tSkip = engine.computePlaylistTransitionTiming(stFade.copy(preset = TransitionPreset.NO_TRANSITION), bufA, bufB)
+        assertTrue(tSkip.skipTransition)
     }
 }

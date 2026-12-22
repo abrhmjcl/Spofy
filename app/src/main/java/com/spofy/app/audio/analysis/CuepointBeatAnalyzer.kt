@@ -11,7 +11,18 @@ import kotlin.math.sqrt
 data class CuepointAnalysis(
     val estimatedBpmTenths: Int,
     val introCueInMs: Long,
-    val outroCueOutMs: Long
+    val outroCueOutMs: Long,
+    val beatGridConfidence: Float = 1f
+)
+
+data class CuepointAnalysisDiagnostics(
+    val analysis: CuepointAnalysis,
+    val acPeakCorr: Float = 0f,
+    val acNoiseFloor: Float = 0f,
+    val acSignal: Float = 0f,
+    val ioiDensity: Float = 0f,
+    val acPeakClarity: Float = 0f,
+    val onsetCount: Int = 0
 )
 
 /**
@@ -20,9 +31,21 @@ data class CuepointAnalysis(
  */
 object CuepointBeatAnalyzer {
     const val ANALYSIS_SAMPLE_RATE = 22_050
+    const val MIN_CONFIDENT_BEATGRID = 0.35f
     private const val MIN_BPM = 70
     private const val MAX_BPM = 175
     private const val ONSET_REFRACTORY_SEC = 0.220
+
+    private data class BpmEstimate(
+        val bpmTenths: Int,
+        val confidence: Float,
+        val acPeakCorr: Float = 0f,
+        val acNoiseFloor: Float = 0f,
+        val acSignal: Float = 0f,
+        val ioiDensity: Float = 0f,
+        val acPeakClarity: Float = 0f,
+        val onsetCount: Int = 0
+    )
 
     fun downmixToMono22050(interleavedStereo: FloatArray, sourceSampleRate: Int): FloatArray {
         if (interleavedStereo.isEmpty() || sourceSampleRate <= 0) return FloatArray(0)
@@ -41,12 +64,38 @@ object CuepointBeatAnalyzer {
         }
     }
 
-    fun analyze(mono22050: FloatArray, totalDurationMs: Long): CuepointAnalysis {
+    /**
+     * Anti-aliased 2:1 downmix from 44.1 kHz interleaved 16-bit stereo PCM to 22.05 kHz mono float
+     * using a 3-tap [0.25, 0.5, 0.25] binomial low-pass kernel without allocating a 44.1k float buffer.
+     */
+    fun downmixPcm16StereoToMono22050(interleavedStereo44k: ShortArray): FloatArray {
+        val totalFrames = interleavedStereo44k.size / 2
+        if (totalFrames <= 0) return FloatArray(0)
+        val outCount = max(1, totalFrames / 2)
+        val invScale = 1f / (2f * 32_768f)
+        return FloatArray(outCount) { i ->
+            val center = i * 2
+            val prev = (center - 1).coerceAtLeast(0)
+            val next = (center + 1).coerceAtMost(totalFrames - 1)
+            val mPrev = (interleavedStereo44k[prev * 2].toFloat() + interleavedStereo44k[prev * 2 + 1].toFloat()) * invScale
+            val mCenter = (interleavedStereo44k[center * 2].toFloat() + interleavedStereo44k[center * 2 + 1].toFloat()) * invScale
+            val mNext = (interleavedStereo44k[next * 2].toFloat() + interleavedStereo44k[next * 2 + 1].toFloat()) * invScale
+            0.25f * mPrev + 0.5f * mCenter + 0.25f * mNext
+        }
+    }
+
+    fun analyze(mono22050: FloatArray, totalDurationMs: Long): CuepointAnalysis =
+        analyzeWithDiagnostics(mono22050, totalDurationMs).analysis
+
+    fun analyzeWithDiagnostics(mono22050: FloatArray, totalDurationMs: Long): CuepointAnalysisDiagnostics {
         if (mono22050.size < ANALYSIS_SAMPLE_RATE) {
-            return CuepointAnalysis(
-                estimatedBpmTenths = 1200,
-                introCueInMs = 0L,
-                outroCueOutMs = max(0L, totalDurationMs - 12_000L)
+            return CuepointAnalysisDiagnostics(
+                analysis = CuepointAnalysis(
+                    estimatedBpmTenths = 1200,
+                    introCueInMs = 0L,
+                    outroCueOutMs = max(0L, totalDurationMs - 12_000L),
+                    beatGridConfidence = 0f
+                )
             )
         }
 
@@ -54,10 +103,13 @@ object CuepointBeatAnalyzer {
         val hopSize = 512
         val numFrames = (mono22050.size - frameSize) / hopSize
         if (numFrames < 8) {
-            return CuepointAnalysis(
-                estimatedBpmTenths = 1200,
-                introCueInMs = 0L,
-                outroCueOutMs = max(0L, totalDurationMs - 12_000L)
+            return CuepointAnalysisDiagnostics(
+                analysis = CuepointAnalysis(
+                    estimatedBpmTenths = 1200,
+                    introCueInMs = 0L,
+                    outroCueOutMs = max(0L, totalDurationMs - 12_000L),
+                    beatGridConfidence = 0f
+                )
             )
         }
 
@@ -80,7 +132,7 @@ object CuepointBeatAnalyzer {
         }
 
         val avgEnergy = (energySum / numFrames).toFloat().coerceAtLeast(1e-4f)
-        val bpmTenths = estimateBpmTenths(energies, hopSize, avgEnergy, maxEnergy)
+        val estimate = estimateBpmTenths(energies, hopSize, avgEnergy, maxEnergy)
 
         // Find first non-silent intro frame and trailing active outro frame
         val threshold = avgEnergy * 0.25f
@@ -93,10 +145,19 @@ object CuepointBeatAnalyzer {
         val defaultOutroMs = max(introMs, totalDurationMs - 12_000L)
         val outroMs = max(introMs, minOf(defaultOutroMs, analyzedTailMs))
 
-        return CuepointAnalysis(
-            estimatedBpmTenths = bpmTenths,
-            introCueInMs = introMs,
-            outroCueOutMs = outroMs
+        return CuepointAnalysisDiagnostics(
+            analysis = CuepointAnalysis(
+                estimatedBpmTenths = estimate.bpmTenths,
+                introCueInMs = introMs,
+                outroCueOutMs = outroMs,
+                beatGridConfidence = estimate.confidence
+            ),
+            acPeakCorr = estimate.acPeakCorr,
+            acNoiseFloor = estimate.acNoiseFloor,
+            acSignal = estimate.acSignal,
+            ioiDensity = estimate.ioiDensity,
+            acPeakClarity = estimate.acPeakClarity,
+            onsetCount = estimate.onsetCount
         )
     }
 
@@ -105,9 +166,9 @@ object CuepointBeatAnalyzer {
         hopSize: Int,
         avgEnergy: Float,
         maxEnergy: Float
-    ): Int {
+    ): BpmEstimate {
         val numFrames = energies.size
-        if (numFrames < 8 || maxEnergy < 1e-4f) return 1200
+        if (numFrames < 8 || maxEnergy < 1e-4f) return BpmEstimate(1200, 0f)
 
         // Half-wave rectified energy flux (onset novelty curve)
         val novelty = FloatArray(numFrames)
@@ -119,7 +180,7 @@ object CuepointBeatAnalyzer {
                 if (diff > maxNovelty) maxNovelty = diff
             }
         }
-        if (maxNovelty < max(1e-4f, avgEnergy * 0.05f)) return 1200
+        if (maxNovelty < max(1e-4f, avgEnergy * 0.05f)) return BpmEstimate(1200, 0f)
 
         // Local peak-picking with adaptive threshold and 220 ms refractory period
         val minOnsetGapHops = ceil(ONSET_REFRACTORY_SEC * ANALYSIS_SAMPLE_RATE / hopSize.toDouble()).toInt()
@@ -191,6 +252,8 @@ object CuepointBeatAnalyzer {
 
         val acScores = FloatArray(numBins)
         var maxAc = 0f
+        var acSum = 0.0
+        var validAcCount = 0
         for (idx in 0 until numBins) {
             val bpm = MIN_BPM + idx
             val lagF = (60.0 * ANALYSIS_SAMPLE_RATE) / (hopSize.toDouble() * bpm.toDouble())
@@ -205,10 +268,12 @@ object CuepointBeatAnalyzer {
             }
             val score = (sum / count).toFloat()
             acScores[idx] = score
+            acSum += score.toDouble()
+            validAcCount++
             if (score > maxAc) maxAc = score
         }
 
-        if (maxIoi <= 0f && maxAc <= 0f) return 1200
+        if (maxIoi <= 0f && maxAc <= 0f) return BpmEstimate(1200, 0f)
 
         var bestIdx = 50 // 120 BPM fallback
         var bestScore = -1f
@@ -253,6 +318,68 @@ object CuepointBeatAnalyzer {
             }
         }
 
-        return (refinedBpm * 10.0).roundToInt().coerceIn(MIN_BPM * 10, MAX_BPM * 10)
+        // Length-normalized centered Pearson autocorrelation at refined tempo lag + IOI histogram density.
+        // Real compressed songs with vocals/fades show moderate raw r (~0.20..0.55) over 55s (~2340 frames),
+        // which is strongly significant above the 2.8/sqrt(N) (~0.058) noise floor, unlike irregular bursts.
+        var smoothSum = 0.0
+        for (i in 0 until numFrames) smoothSum += smoothNov[i].toDouble()
+        val smoothMean = smoothSum / numFrames
+        val winLagF = (60.0 * ANALYSIS_SAMPLE_RATE) / (hopSize.toDouble() * refinedBpm)
+        val winLag0 = winLagF.toInt()
+        var validLagCount = 0
+        val acPeakCorr = if (winLag0 >= 1 && winLag0 + 1 < numFrames) {
+            val winFrac = (winLagF - winLag0).toFloat()
+            val count = numFrames - winLag0 - 1
+            validLagCount = count
+            var num = 0.0
+            var den0 = 0.0
+            var den1 = 0.0
+            for (i in 0 until count) {
+                val a = smoothNov[i].toDouble() - smoothMean
+                val b = (smoothNov[i + winLag0] * (1f - winFrac) + smoothNov[i + winLag0 + 1] * winFrac).toDouble() - smoothMean
+                num += a * b
+                den0 += a * a
+                den1 += b * b
+            }
+            if (den0 > 1e-12 && den1 > 1e-12) {
+                (num / sqrt(den0 * den1)).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        } else {
+            0f
+        }
+        val acNoiseFloor = if (validLagCount > 0) {
+            min(0.22f, 2.8f / sqrt(validLagCount.toFloat()))
+        } else {
+            0.22f
+        }
+        val acSignal = ((acPeakCorr - acNoiseFloor) / 0.25f).coerceIn(0f, 1f)
+        val acPeakClarity = if (maxAc > 0f && validAcCount > 1) {
+            val meanAc = (acSum / validAcCount).toFloat()
+            (1f - (meanAc / maxAc)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val ioiPairCount = (onsetTimesSec.size - 1).coerceAtLeast(0)
+        val ioiDensity = if (ioiPairCount > 0) {
+            val support = min(1f, ioiPairCount / 4f)
+            ((ioiScores[bestIdx] / ioiPairCount.toFloat()) * support).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val rawConfidence = 0.50f * acSignal + 0.30f * ioiDensity + 0.20f * acPeakClarity
+        val confidence = if (rawConfidence.isFinite()) rawConfidence.coerceIn(0f, 1f) else 0f
+
+        return BpmEstimate(
+            bpmTenths = (refinedBpm * 10.0).roundToInt().coerceIn(MIN_BPM * 10, MAX_BPM * 10),
+            confidence = confidence,
+            acPeakCorr = acPeakCorr,
+            acNoiseFloor = acNoiseFloor,
+            acSignal = acSignal,
+            ioiDensity = ioiDensity,
+            acPeakClarity = acPeakClarity,
+            onsetCount = onsetTimesSec.size
+        )
     }
 }

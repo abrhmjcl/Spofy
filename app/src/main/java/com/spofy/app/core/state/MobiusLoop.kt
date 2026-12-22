@@ -80,6 +80,13 @@ sealed interface PlaybackEvent {
     data class Seek(val targetMs: Long) : PlaybackEvent
     data class ProgressTick(val positionMs: Long, val durationMs: Long = 0L) : PlaybackEvent
     data class EndOfTrack(val nextTrackId: String?, val nextDurationMs: Long) : PlaybackEvent
+    data class SeamlessTrackHandoff(
+        val fromTrackId: String?,
+        val fromDurationMs: Long,
+        val nextTrackId: String,
+        val nextDurationMs: Long,
+        val positionMs: Long
+    ) : PlaybackEvent
     data class SetPlaybackMode(val mode: PlaybackMode) : PlaybackEvent
 }
 
@@ -223,6 +230,25 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
                     )
                 }
             }
+        }
+
+        is PlaybackEvent.SeamlessTrackHandoff -> {
+            val historyEffect = event.fromTrackId?.let {
+                setOf(PlaybackEffect.RecordHistoryIfValid(it, event.fromDurationMs, event.fromDurationMs))
+            } ?: emptySet()
+            val safeDur = event.nextDurationMs.coerceAtLeast(0L)
+            val safePos = if (safeDur > 0L) event.positionMs.coerceIn(0L, safeDur) else event.positionMs.coerceAtLeast(0L)
+            Next(
+                model.copy(
+                    state = PlaybackLifecycleState.PLAYING,
+                    activeTrackId = event.nextTrackId,
+                    positionMs = safePos,
+                    durationMs = safeDur,
+                    errorCode = null,
+                    errorMessage = null
+                ),
+                historyEffect
+            )
         }
 
         is PlaybackEvent.SetPlaybackMode -> Next(model.copy(playbackMode = event.mode))

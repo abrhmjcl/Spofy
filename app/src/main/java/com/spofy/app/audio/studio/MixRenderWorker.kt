@@ -70,7 +70,7 @@ class MixRenderWorker(
             } catch (_: Throwable) {
                 return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck B setelah proses restart."))
             }
-            val recoveryBase = studio.state.value.copy(
+            val recoveryBase = applySettingsFromData(studio.state.value, inputData).copy(
                 deckATrack = trackA.copy(
                     durationMs = if (trackA.durationMs > 0L) trackA.durationMs else bufA.durationMs,
                     bpmTenths = bufA.analysis.estimatedBpmTenths,
@@ -84,7 +84,9 @@ class MixRenderWorker(
                 deckABpmTenths = bufA.analysis.estimatedBpmTenths,
                 deckBBpmTenths = bufB.analysis.estimatedBpmTenths,
                 deckAKeyLabel = bufA.keyLabel,
-                deckBKeyLabel = bufB.keyLabel
+                deckBKeyLabel = bufB.keyLabel,
+                deckADecodedDurationMs = bufA.durationMs,
+                deckBDecodedDurationMs = bufB.durationMs
             )
             DualDeckStudioEngine.OfflineRenderSnapshot(
                 bufA = bufA,
@@ -216,5 +218,126 @@ class MixRenderWorker(
         const val KEY_PROGRESS = "render_progress"
         const val KEY_OUTPUT_URI = "output_uri"
         const val KEY_ERROR = "error_message"
+
+        // Optional serialized transition config keys for process-death recovery
+        const val KEY_PRESET_NAME = "transition_preset_name"
+        const val KEY_TRANSITION_BARS = "transition_bars"
+        const val KEY_VOLUME_STYLE = "transition_volume_style"
+        const val KEY_BASS_STYLE = "transition_bass_style"
+        const val KEY_EQ_STYLE = "transition_eq_style"
+        const val KEY_FILTER_STYLE = "transition_filter_style"
+        const val KEY_EFFECT_STYLE = "transition_effect_style"
+        const val KEY_LOOPING_STYLE = "transition_looping_style"
+        const val KEY_LOOP_TARGET = "transition_loop_target"
+        const val KEY_BEATMATCHING_ENABLED = "transition_beatmatching_enabled"
+        const val KEY_DECK_A_OFFSET_MS = "transition_deck_a_offset_ms"
+        const val KEY_DECK_B_OFFSET_MS = "transition_deck_b_offset_ms"
+        const val KEY_CUSTOM_VOL_MIDPOINT = "transition_custom_vol_midpoint"
+        const val KEY_CUSTOM_VOL_FLOOR_B = "transition_custom_vol_floor_b"
+        const val KEY_CUSTOM_EQ_SWAP_POS = "transition_custom_eq_swap_pos"
+        const val KEY_CUSTOM_FILTER_INTENSITY = "transition_custom_filter_intensity"
+        const val KEY_CUSTOM_EFFECT_MIX = "transition_custom_effect_mix"
+        const val KEY_PREVIEW_LOOP_ENABLED = "transition_preview_loop_enabled"
+
+        fun writeSettingsToData(builder: Data.Builder, state: StudioUiState): Data.Builder {
+            fun safeFloat(v: Float, fallback: Float, minV: Float, maxV: Float): Float =
+                (if (v.isFinite()) v else fallback).coerceIn(minV, maxV)
+            return builder
+                .putString(KEY_PRESET_NAME, state.preset.name)
+                .putInt(KEY_TRANSITION_BARS, state.transitionBars.coerceIn(2, 16))
+                .putString(KEY_VOLUME_STYLE, state.volumeStyle.name)
+                .putString(KEY_BASS_STYLE, state.bassStyle.name)
+                .putString(KEY_EQ_STYLE, state.eqStyle.name)
+                .putString(KEY_FILTER_STYLE, state.filterStyle.name)
+                .putString(KEY_EFFECT_STYLE, state.effectStyle.name)
+                .putString(KEY_LOOPING_STYLE, state.loopingStyle.name)
+                .putString(KEY_LOOP_TARGET, state.loopTarget.name)
+                .putBoolean(KEY_BEATMATCHING_ENABLED, state.beatmatchingEnabled)
+                .putLong(KEY_DECK_A_OFFSET_MS, state.deckAOffsetMs)
+                .putLong(KEY_DECK_B_OFFSET_MS, state.deckBOffsetMs)
+                .putFloat(KEY_CUSTOM_VOL_MIDPOINT, safeFloat(state.customVolumeMidpoint, 0.5f, 0.2f, 0.8f))
+                .putFloat(KEY_CUSTOM_VOL_FLOOR_B, safeFloat(state.customVolumeFloorB, 0f, 0f, 0.35f))
+                .putFloat(KEY_CUSTOM_EQ_SWAP_POS, safeFloat(state.customEqSwapPos, 0.5f, 0.25f, 0.75f))
+                .putFloat(KEY_CUSTOM_FILTER_INTENSITY, safeFloat(state.customFilterIntensity, 1f, 0.2f, 1f))
+                .putFloat(KEY_CUSTOM_EFFECT_MIX, safeFloat(state.customEffectMix, 0.65f, 0.15f, 1f))
+                .putBoolean(KEY_PREVIEW_LOOP_ENABLED, state.previewLoopEnabled)
+        }
+
+        fun applySettingsFromData(base: StudioUiState, data: Data): StudioUiState {
+            val map = data.keyValueMap
+            fun safeFloat(key: String, fallback: Float, minV: Float, maxV: Float): Float {
+                val raw = if (map.containsKey(key)) data.getFloat(key, fallback) else fallback
+                return (if (raw.isFinite()) raw else fallback).coerceIn(minV, maxV)
+            }
+            val preset = data.getString(KEY_PRESET_NAME)?.let { n ->
+                TransitionPreset.entries.firstOrNull { it.name == n }
+            } ?: base.preset
+            val bars = if (map.containsKey(KEY_TRANSITION_BARS)) {
+                data.getInt(KEY_TRANSITION_BARS, base.transitionBars).coerceIn(2, 16)
+            } else {
+                base.transitionBars
+            }
+            val vol = data.getString(KEY_VOLUME_STYLE)?.let { n ->
+                VolumeTransitionStyle.entries.firstOrNull { it.name == n }
+            } ?: base.volumeStyle
+            val bass = data.getString(KEY_BASS_STYLE)?.let { n ->
+                BassSwapStyle.entries.firstOrNull { it.name == n }
+            } ?: base.bassStyle
+            val eq = data.getString(KEY_EQ_STYLE)?.let { n ->
+                EqTransitionStyle.entries.firstOrNull { it.name == n }
+            } ?: base.eqStyle
+            val flt = data.getString(KEY_FILTER_STYLE)?.let { n ->
+                FilterTransitionStyle.entries.firstOrNull { it.name == n }
+            } ?: base.filterStyle
+            val fx = data.getString(KEY_EFFECT_STYLE)?.let { n ->
+                EffectTransitionStyle.entries.firstOrNull { it.name == n }
+            } ?: base.effectStyle
+            val loop = data.getString(KEY_LOOPING_STYLE)?.let { n ->
+                LoopingTransitionStyle.entries.firstOrNull { it.name == n }
+            } ?: base.loopingStyle
+            val loopTarget = data.getString(KEY_LOOP_TARGET)?.let { n ->
+                LoopTarget.entries.firstOrNull { it.name == n }
+            } ?: base.loopTarget
+            val beatmatch = if (map.containsKey(KEY_BEATMATCHING_ENABLED)) {
+                data.getBoolean(KEY_BEATMATCHING_ENABLED, base.beatmatchingEnabled)
+            } else {
+                base.beatmatchingEnabled
+            }
+            val offsetA = if (map.containsKey(KEY_DECK_A_OFFSET_MS)) {
+                data.getLong(KEY_DECK_A_OFFSET_MS, base.deckAOffsetMs).coerceAtMost(0L)
+            } else {
+                base.deckAOffsetMs
+            }
+            val offsetB = if (map.containsKey(KEY_DECK_B_OFFSET_MS)) {
+                data.getLong(KEY_DECK_B_OFFSET_MS, base.deckBOffsetMs).coerceAtLeast(0L)
+            } else {
+                base.deckBOffsetMs
+            }
+            val previewLoop = if (map.containsKey(KEY_PREVIEW_LOOP_ENABLED)) {
+                data.getBoolean(KEY_PREVIEW_LOOP_ENABLED, base.previewLoopEnabled)
+            } else {
+                base.previewLoopEnabled
+            }
+            return base.copy(
+                preset = preset,
+                transitionBars = bars,
+                volumeStyle = vol,
+                bassStyle = bass,
+                eqStyle = eq,
+                filterStyle = flt,
+                effectStyle = fx,
+                loopingStyle = loop,
+                loopTarget = loopTarget,
+                beatmatchingEnabled = beatmatch,
+                deckAOffsetMs = offsetA,
+                deckBOffsetMs = offsetB,
+                customVolumeMidpoint = safeFloat(KEY_CUSTOM_VOL_MIDPOINT, base.customVolumeMidpoint, 0.2f, 0.8f),
+                customVolumeFloorB = safeFloat(KEY_CUSTOM_VOL_FLOOR_B, base.customVolumeFloorB, 0f, 0.35f),
+                customEqSwapPos = safeFloat(KEY_CUSTOM_EQ_SWAP_POS, base.customEqSwapPos, 0.25f, 0.75f),
+                customFilterIntensity = safeFloat(KEY_CUSTOM_FILTER_INTENSITY, base.customFilterIntensity, 0.2f, 1f),
+                customEffectMix = safeFloat(KEY_CUSTOM_EFFECT_MIX, base.customEffectMix, 0.15f, 1f),
+                previewLoopEnabled = previewLoop
+            )
+        }
     }
 }

@@ -134,4 +134,152 @@ class TransitionCurveMathTest {
         assertTrue("Expected smooth bass B across swapX, diff=${kotlin.math.abs(left.curveB - right.curveB)}",
             kotlin.math.abs(left.curveB - right.curveB) < 0.25f)
     }
+
+    @Test
+    fun `LPF sweeps exponentially from 18000 Hz down to 250 Hz`() {
+        val f0 = TransitionDspKernel.computeLowPassCutoffHz(0f)
+        val fMid = TransitionDspKernel.computeLowPassCutoffHz(0.5f)
+        val f1 = TransitionDspKernel.computeLowPassCutoffHz(1f)
+        assertEquals(18_000f, f0, 1f)
+        assertTrue("Expected geometric midpoint near 2121 Hz, got $fMid", kotlin.math.abs(fMid - 2_121.3f) < 50f)
+        assertTrue("Expected LPF floor <= 350 Hz (target 250 Hz), got $f1", f1 <= 350f)
+        assertEquals(250f, f1, 1f)
+        assertTrue("Expected finite NaN fallback", TransitionDspKernel.computeLowPassCutoffHz(Float.NaN).isFinite())
+        assertTrue("FILTER_SAFE_Q must stay gentle (0.707..0.95)", DualDeckStudioEngine.FILTER_SAFE_Q in 0.707f..0.95f)
+    }
+
+    @Test
+    fun `presetDefaults preserves valid transitionBars and user offsets across presets`() {
+        val base = StudioUiState(
+            transitionBars = 2,
+            deckABpmTenths = 1200,
+            deckBBpmTenths = 1240,
+            deckAOffsetMs = -1_500L,
+            deckBOffsetMs = 1_000L
+        )
+        for (preset in listOf(TransitionPreset.FADE, TransitionPreset.RISE, TransitionPreset.BLEND, TransitionPreset.AUTO)) {
+            val snap = TransitionCurveMath.presetDefaults(preset, base)
+            assertEquals("Preset $preset must keep user bar count", 2, snap.transitionBars)
+            assertEquals("Preset $preset must keep Deck A offset", -1_500L, snap.deckAOffsetMs)
+            assertEquals("Preset $preset must keep Deck B offset", 1_000L, snap.deckBOffsetMs)
+        }
+    }
+
+    @Test
+    fun `filter conflict warning covers both THREE_BAND_FADE and VOCAL_MID_DUCK`() {
+        val vocalWarn = TransitionCurveMath.computeFilterEqConflictWarning(
+            EqTransitionStyle.VOCAL_MID_DUCK,
+            FilterTransitionStyle.LOW_PASS_OUT
+        )
+        assertTrue(vocalWarn != null && vocalWarn.contains("Vocal/Mid duck", ignoreCase = true))
+        val unsoftened = TransitionCurveMath.evalEq(EqTransitionStyle.VOCAL_MID_DUCK, 0.5f, 8, 0.5f, filterStyle = FilterTransitionStyle.NONE)
+        val softened = TransitionCurveMath.evalEq(EqTransitionStyle.VOCAL_MID_DUCK, 0.5f, 8, 0.5f, filterStyle = FilterTransitionStyle.HIGH_PASS_OUT)
+        assertTrue(softened.midHighOutA > unsoftened.midHighOutA)
+    }
+
+    @Test
+    fun `MixRenderWorker settings round-trip preserves preset bars styles offsets sliders and sanitizes NaN`() {
+        val original = StudioUiState(
+            preset = TransitionPreset.DISSOLVE,
+            transitionBars = 16,
+            volumeStyle = VolumeTransitionStyle.FADE_IN_CUT_OUT,
+            bassStyle = BassSwapStyle.START_BASS_SWAP,
+            eqStyle = EqTransitionStyle.VOCAL_MID_DUCK,
+            filterStyle = FilterTransitionStyle.HIGH_PASS_HALF_OUT,
+            effectStyle = EffectTransitionStyle.ECHO_3_4_OUT_END,
+            loopingStyle = LoopingTransitionStyle.BEAT_4,
+            loopTarget = LoopTarget.INTRO_B,
+            beatmatchingEnabled = false,
+            deckAOffsetMs = -3_500L,
+            deckBOffsetMs = 2_000L,
+            customVolumeMidpoint = 0.62f,
+            customVolumeFloorB = 0.20f,
+            customEqSwapPos = 0.35f,
+            customFilterIntensity = 0.78f,
+            customEffectMix = 0.88f,
+            previewLoopEnabled = true
+        )
+        val data = MixRenderWorker.writeSettingsToData(androidx.work.Data.Builder(), original).build()
+        val restored = MixRenderWorker.applySettingsFromData(StudioUiState(), data)
+        assertEquals(original.preset, restored.preset)
+        assertEquals(original.transitionBars, restored.transitionBars)
+        assertEquals(original.volumeStyle, restored.volumeStyle)
+        assertEquals(original.bassStyle, restored.bassStyle)
+        assertEquals(original.eqStyle, restored.eqStyle)
+        assertEquals(original.filterStyle, restored.filterStyle)
+        assertEquals(original.effectStyle, restored.effectStyle)
+        assertEquals(original.loopingStyle, restored.loopingStyle)
+        assertEquals(original.loopTarget, restored.loopTarget)
+        assertEquals(original.beatmatchingEnabled, restored.beatmatchingEnabled)
+        assertEquals(original.deckAOffsetMs, restored.deckAOffsetMs)
+        assertEquals(original.deckBOffsetMs, restored.deckBOffsetMs)
+        assertEquals(original.customVolumeMidpoint, restored.customVolumeMidpoint, 1e-5f)
+        assertEquals(original.customVolumeFloorB, restored.customVolumeFloorB, 1e-5f)
+        assertEquals(original.customEqSwapPos, restored.customEqSwapPos, 1e-5f)
+        assertEquals(original.customFilterIntensity, restored.customFilterIntensity, 1e-5f)
+        assertEquals(original.customEffectMix, restored.customEffectMix, 1e-5f)
+        assertEquals(original.previewLoopEnabled, restored.previewLoopEnabled)
+
+        // NaN floats in Data must sanitize cleanly to defaults
+        val nanData = androidx.work.Data.Builder()
+            .putFloat(MixRenderWorker.KEY_CUSTOM_VOL_MIDPOINT, Float.NaN)
+            .putFloat(MixRenderWorker.KEY_CUSTOM_VOL_FLOOR_B, Float.NaN)
+            .putFloat(MixRenderWorker.KEY_CUSTOM_EQ_SWAP_POS, Float.NaN)
+            .putFloat(MixRenderWorker.KEY_CUSTOM_FILTER_INTENSITY, Float.NaN)
+            .putFloat(MixRenderWorker.KEY_CUSTOM_EFFECT_MIX, Float.NaN)
+            .build()
+        val sanitized = MixRenderWorker.applySettingsFromData(StudioUiState(), nanData)
+        assertTrue(sanitized.customVolumeMidpoint.isFinite())
+        assertTrue(sanitized.customVolumeFloorB.isFinite())
+        assertTrue(sanitized.customEqSwapPos.isFinite())
+        assertTrue(sanitized.customFilterIntensity.isFinite())
+        assertTrue(sanitized.customEffectMix.isFinite())
+    }
+
+    @Test
+    fun `opsi A pure math helpers separate transition window cap from scroll zone bounds`() {
+        assertEquals(35_000L, TransitionCurveMath.computeMaxTransitionWindowMs(357_000L, 308_000L, 55_000L))
+        assertEquals(22_000L, TransitionCurveMath.computeMaxTransitionWindowMs(357_000L, 308_000L, 22_000L))
+        assertEquals(27_000L, TransitionCurveMath.computeMaxTransitionWindowMs(180_000L, 180_000L, 55_000L))
+        assertEquals(4_500L, TransitionCurveMath.computeMaxTransitionWindowMs(30_000L, 30_000L, 30_000L))
+
+        assertEquals(15_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(30_000L))
+        assertEquals(90_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(180_000L))
+        assertEquals(0L, TransitionCurveMath.computeTargetMaxScrollZoneMs(0L))
+
+        assertEquals(55_000L, TransitionCurveMath.computeEffectiveScrollZoneMs(180_000L, 55_000L))
+        assertEquals(15_000L, TransitionCurveMath.computeEffectiveScrollZoneMs(30_000L, 55_000L))
+
+        val pctA = TransitionCurveMath.computeTrackPercentOfDuration(32_268L, 357_000L)
+        val pctB = TransitionCurveMath.computeTrackPercentOfDuration(32_268L, 308_000L)
+        assertEquals(9.04f, pctA!!, 0.05f)
+        assertEquals(10.48f, pctB!!, 0.05f)
+        assertEquals(null, TransitionCurveMath.computeTrackPercentOfDuration(10_000L, -1L))
+
+        val avail119 = TransitionCurveMath.evaluateBarAvailability(
+            StudioUiState(
+                deckABpmTenths = 1190,
+                deckBBpmTenths = 1110,
+                deckADecodedDurationMs = 55_000L,
+                deckBDecodedDurationMs = 55_000L
+            )
+        )
+        assertEquals(listOf(2, 4, 8, 16), avail119.allowedBars)
+        assertEquals(null, avail119.lockReason)
+
+        val bounds = TransitionCurveMath.computeDeckOffsetBoundsMs(
+            bars = 16,
+            durAMs = 357_000L,
+            durBMs = 308_000L,
+            bpmATenths = 1190,
+            bpmBTenths = 1110,
+            maxUsableZoneAMs = 55_000L,
+            maxUsableZoneBMs = 55_000L
+        )
+        assertEquals(35_000L, bounds.maxTransitionWindowMs)
+        assertEquals(55_000L, bounds.maxScrollZoneAMs)
+        assertEquals(55_000L, bounds.maxScrollZoneBMs)
+        assertEquals(178_500L, bounds.targetMaxScrollZoneAMs)
+        assertEquals(154_000L, bounds.targetMaxScrollZoneBMs)
+    }
 }

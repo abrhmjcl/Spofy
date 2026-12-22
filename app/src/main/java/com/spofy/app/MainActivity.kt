@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -257,8 +256,7 @@ class MainActivity : ComponentActivity() {
 private enum class SpofyTab(val title: String, val navLabel: String, val icon: ImageVector) {
     HOME("Spofy", "Home", Icons.Rounded.Home),
     SEARCH("Cari", "Cari", Icons.Rounded.Search),
-    LIBRARY("Koleksi Kamu", "Koleksi", Icons.Rounded.LibraryMusic),
-    STUDIO("Studio", "Studio", Icons.Rounded.GraphicEq)
+    LIBRARY("Koleksi Kamu", "Koleksi", Icons.Rounded.LibraryMusic)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -314,6 +312,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val homeListState = rememberLazyListState()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(selectedTabIndex) {
+        if (selectedTabIndex !in SpofyTab.entries.indices) {
+            selectedTabIndex = SpofyTab.HOME.ordinal
+        }
+    }
     val selectedTab = SpofyTab.entries.getOrElse(selectedTabIndex) { SpofyTab.HOME }
     var libraryInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
     var libraryCreateTrigger by rememberSaveable { mutableIntStateOf(0) }
@@ -338,12 +341,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
         }
     }
-    var prevSelectedTab by remember { mutableStateOf(selectedTab) }
     LaunchedEffect(selectedTabIndex) {
-        if (prevSelectedTab == SpofyTab.STUDIO && selectedTab != SpofyTab.STUDIO) {
-            viewModel.disposeStudioPreview("tab_switch")
-        }
-        prevSelectedTab = selectedTab
         if (selectedTab != SpofyTab.LIBRARY) {
             showFavoritesView = false
             isEditingPlaylistOverlay = false
@@ -544,18 +542,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             .hazeSource(state = dockHazeState)
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                        if (selectedTab == SpofyTab.STUDIO) {
-                            SpofyTopHeader(
-                                selectedTab = selectedTab,
-                                dspActive = !prefs.dspBypass,
-                                onOpenDrawer = { scope.launch { drawerState.open() } },
-                                onOpenDiagnostics = { showDiagnosticsSheet = true },
-                                onQuickSearch = { selectedTabIndex = SpofyTab.SEARCH.ordinal },
-                                onQuickCreatePlaylist = { libraryCreateTrigger++ }
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
-                        }
+                        Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
 
                         // Warm tab container with short directional nav slide + SaveableStateHolder scroll preservation
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -728,53 +715,6 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             viewModel.selectPlaylist(null)
                                             showFavoritesView = true
                                         }
-                                    )
-
-                                    SpofyTab.STUDIO -> StudioScreen(
-                                        studioState = studioState,
-                                        availableTracks = availableStudioTracks,
-                                        reduceMotion = reduceMotion,
-                                        bottomReserve = bottomReserve,
-                                        mixRenderStatus = mixRenderStatus,
-                                        mixRenderError = mixRenderError,
-                                        onLoadDeck = viewModel::loadStudioDeck,
-                                        onSelectPreset = viewModel.studioEngine::selectPreset,
-                                        onSelectBars = viewModel.studioEngine::setTransitionBars,
-                                        onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
-                                        onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
-                                        onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
-                                        onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
-                                        onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
-                                        onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
-                                        onSelectLoopTarget = viewModel.studioEngine::selectLoopTarget,
-                                        onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
-                                        onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
-                                        onCustomVolumeFloorBChange = viewModel.studioEngine::setCustomVolumeFloorB,
-                                        onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
-                                        onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
-                                        onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
-                                        onUndo = viewModel.studioEngine::undo,
-                                        onRedo = viewModel.studioEngine::redo,
-                                        onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
-                                        onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
-                                        onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
-                                        onResetTransition = viewModel.studioEngine::resetTransition,
-                                        onTogglePlay = viewModel::toggleStudioPreviewPlayback,
-                                        onExportMix = { title, leadSec, tailSec ->
-                                            viewModel.exportStudioMix(title, leadSec, tailSec)
-                                        },
-                                        onClearMixError = viewModel::clearMixMessages,
-                                        estimateExportDurationMs = viewModel.studioEngine::estimateExportDurationMs,
-                                        onlineSearchResults = studioSearchResults,
-                                        onlineSearchLoading = studioSearchLoading,
-                                        onSearchOnlineTracks = viewModel::searchTracksForStudio,
-                                        onClearOnlineSearch = viewModel::clearStudioSearch,
-                                        playheadStateFlow = viewModel.studioPlayheadState,
-                                        onBeginWaveformDrag = viewModel.studioEngine::beginWaveformDrag,
-                                        onCommitWaveformDrag = viewModel.studioEngine::commitWaveformDrag,
-                                        onTogglePreviewLoop = viewModel.studioEngine::setPreviewLoopEnabled,
-                                        onDisposePreview = { viewModel.disposeStudioPreview("studio_tab_unmount") },
-                                        onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
                                     )
                                 }
                                 }
@@ -1019,7 +959,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onOpenDiagnostics = { showDiagnosticsSheet = true },
                         onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
                         onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
-                        onPlayQueueTrack = { viewModel.playTrack(it, queue) },
+                        onPlayQueueTrack = {
+                            viewModel.playTrack(it, queue, fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value)
+                        },
                         onMoveQueueItem = viewModel::moveQueueItem,
                         onMoveQueueItemById = viewModel::moveQueueItemById,
                         onRemoveQueueItem = viewModel::removeFromQueue,
@@ -1098,7 +1040,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             },
             onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
             onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
-            onPlayQueueTrack = { viewModel.playTrack(it, queue) },
+            onPlayQueueTrack = {
+                            viewModel.playTrack(it, queue, fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value)
+                        },
             onMoveQueueItem = viewModel::moveQueueItem,
             onMoveQueueItemById = viewModel::moveQueueItemById,
             onRemoveQueueItem = viewModel::removeFromQueue,
@@ -1774,82 +1718,6 @@ private fun DrawerActionRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun SpofyTopHeader(
-    selectedTab: SpofyTab,
-    dspActive: Boolean,
-    onOpenDrawer: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-    onQuickSearch: () -> Unit,
-    onQuickCreatePlaylist: () -> Unit
-) {
-    val colors = LocalSpofyColors.current
-    val reduceMotion = LocalReduceMotion.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.statusBars)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                ProfileAvatarButton(onClick = onOpenDrawer)
-                Text(
-                    text = selectedTab.title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    modifier = Modifier.semantics { heading() }
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AnimatedVisibility(
-                    visible = selectedTab == SpofyTab.LIBRARY,
-                    enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)) + expandHorizontally(),
-                    exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(150)) + shrinkHorizontally()
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onQuickSearch, modifier = Modifier.size(48.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Cari lagu",
-                                tint = colors.textPrimary
-                            )
-                        }
-                        IconButton(onClick = onQuickCreatePlaylist, modifier = Modifier.size(48.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Buat playlist baru",
-                                tint = colors.textPrimary
-                            )
-                        }
-                    }
-                }
-                IconButton(
-                    onClick = onOpenDiagnostics,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = "Buka Equalizer dan Sinyal Audio",
-                        tint = if (dspActive) colors.accentPrimary else colors.textPrimary
-                    )
-                }
-            }
-        }
     }
 }
 

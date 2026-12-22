@@ -265,7 +265,9 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         }
 
         val startNormGain = if (smoothedNormGain.isFinite()) smoothedNormGain else desiredNorm
-        val nextSmoothed = startNormGain + (desiredNorm - startNormGain) * 0.25f
+        val normBlockSec = totalFrames / sr
+        val normAlpha = (1f - exp(-normBlockSec / 0.015f)).coerceIn(0.02f, 1f)
+        val nextSmoothed = startNormGain + (desiredNorm - startNormGain) * normAlpha
         val endNormGain = when {
             !nextSmoothed.isFinite() -> 1.0f
             abs(desiredNorm - nextSmoothed) <= 1e-4f -> desiredNorm

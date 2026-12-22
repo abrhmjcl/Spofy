@@ -433,9 +433,12 @@ interface SpofyDao {
 
     @Transaction
     suspend fun savePlaylistTransitionAtomic(entity: PlaylistTransitionEntity) {
-        val existing = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
-        if (existing != null && existing.id != entity.id) {
-            deletePlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
+        val existingById = getPlaylistTransitionById(entity.id)
+        if (existingById == null && entity.id.contains("->")) {
+            val legacy = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
+            if (legacy != null && !legacy.id.contains("->")) {
+                deletePlaylistTransitionById(legacy.id)
+            }
         }
         upsertPlaylistTransition(entity)
         touchPlaylistUpdatedAt(entity.playlistId, entity.updatedAtMs)
@@ -443,6 +446,12 @@ interface SpofyDao {
 
     @Upsert
     suspend fun upsertPlaylistTransition(transition: PlaylistTransitionEntity)
+
+    @Query("SELECT * FROM playlist_transitions WHERE id = :id LIMIT 1")
+    suspend fun getPlaylistTransitionById(id: String): PlaylistTransitionEntity?
+
+    @Query("DELETE FROM playlist_transitions WHERE id = :id")
+    suspend fun deletePlaylistTransitionById(id: String)
 
     @Query("SELECT * FROM playlist_transitions WHERE playlist_id = :playlistId")
     fun observePlaylistTransitions(playlistId: String): Flow<List<PlaylistTransitionEntity>>

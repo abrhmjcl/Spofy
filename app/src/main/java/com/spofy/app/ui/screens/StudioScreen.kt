@@ -139,6 +139,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.spofy.app.audio.studio.BassSwapStyle
@@ -175,6 +176,50 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.round
+
+private const val MAX_STUDIO_DECODE_MS = 55_000L
+private const val MIN_WINDOW_FRAC = 0.005f
+
+private fun FilterTransitionStyle.compactRowLabel(): String = when (this) {
+    FilterTransitionStyle.NONE -> "None"
+    FilterTransitionStyle.LOW_PASS_OUT -> "LPF out"
+    FilterTransitionStyle.LOW_PASS_IN -> "LPF in"
+    FilterTransitionStyle.LPF_IN_LPF_OUT -> "LPF in · LPF out"
+    FilterTransitionStyle.LPF_IN_HPF_OUT -> "LPF in · HPF out"
+    FilterTransitionStyle.HIGH_PASS_OUT -> "HPF out"
+    FilterTransitionStyle.HIGH_PASS_IN -> "HPF in"
+    FilterTransitionStyle.HPF_IN_HPF_OUT -> "HPF in · HPF out"
+    FilterTransitionStyle.HPF_IN_LPF_OUT -> "HPF in · LPF out"
+    FilterTransitionStyle.HIGH_PASS_HALF_OUT -> "HPF half-out"
+    FilterTransitionStyle.NOISE_OUT_END -> "Noise out end"
+}
+
+private fun oneBeatMs(bpmTenths: Int?, fallbackMs: Long = 500L): Long =
+    if (bpmTenths != null && bpmTenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS) {
+        round(600_000.0 / bpmTenths.toDouble()).toLong().coerceAtLeast(100L)
+    } else {
+        fallbackMs
+    }
+
+private fun computeActualLoopRepeats(
+    item: LoopingTransitionStyle,
+    windowMs: Long,
+    targetBpmTenths: Int?,
+    fallbackBars: Int
+): Int {
+    if (item == LoopingTransitionStyle.NONE || item.barLength <= 0 || item.beats <= 0) return 0
+    if (targetBpmTenths != null &&
+        targetBpmTenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS &&
+        windowMs > 0L
+    ) {
+        val loopLenMs = item.beats * (600_000.0 / targetBpmTenths.toDouble())
+        if (loopLenMs <= 0.0 || loopLenMs > windowMs.toDouble() + 1.0) return 0
+        return floor((windowMs.toDouble() + 1.0) / loopLenMs).toInt()
+    }
+    return TransitionCurveMath.loopRepeatCount(item, fallbackBars)
+}
 
 private val VolumeBlue = Color(0xFF42A8E8)
 private val BassCoral = Color(0xFFFF6B4A)
@@ -354,6 +399,8 @@ fun StudioScreen(
         }
     }
 
+    val hasBothDecks = studioState.deckATrack != null && studioState.deckBTrack != null
+
     // Inline expandable accordion replaces the bottom floating sheet so Deck A/B stays visible.
     Box(
         modifier = Modifier
@@ -366,9 +413,9 @@ fun StudioScreen(
                 start = 12.dp,
                 end = 12.dp,
                 top = 2.dp,
-                bottom = bottomReserve + 16.dp
+                bottom = bottomReserve + 48.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Top Chrome Bar matching Spotify Mix: [X / Reset] | [↺ | ↻] | [⋮] [Save]
             item(key = "spotify-mix-topbar") {
@@ -610,18 +657,19 @@ fun StudioScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .alpha(if (hasBothDecks) 1f else 0.42f)
+                        .padding(top = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        Text(
-                            text = "Preset",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.textSecondary
-                        )
-                    }
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    Text(
+                        text = "Preset",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textSecondary
+                    )
                 }
+            }
 
                 // 12 Spotify Presets Horizontal Strip with gliding crystal selection pill
                 item(key = "presets-carousel") {
@@ -671,6 +719,7 @@ fun StudioScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .alpha(if (hasBothDecks) 1f else 0.42f)
                             .horizontalScroll(presetScrollState)
                             .padding(horizontal = 2.dp)
                             .drawBehind {
@@ -717,6 +766,7 @@ fun StudioScreen(
                                         }
                                         .clip(CircleShape)
                                         .clickable(
+                                            enabled = hasBothDecks,
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
                                         ) { onSelectPreset(preset) }
@@ -751,14 +801,21 @@ fun StudioScreen(
                 // Stacked 6 Color-Coded Rows with inline expandable option accordions (keeps Deck A/B unobstructed)
                 item(key = "param-rows-stack") {
                     val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
-                    val eqOverridesBass = !isNoTransition &&
+                    val eqOverridesBass = hasBothDecks &&
+                        !isNoTransition &&
                         studioState.bassStyle != BassSwapStyle.NONE &&
-                        studioState.eqStyle != EqTransitionStyle.NONE &&
-                        studioState.eqStyle != EqTransitionStyle.THREE_BAND_FADE &&
-                        studioState.eqStyle != EqTransitionStyle.VOCAL_MID_DUCK
-                    val loopRepeats = TransitionCurveMath.loopRepeatCount(
-                        studioState.loopingStyle,
-                        studioState.transitionBars
+                        (studioState.eqStyle == EqTransitionStyle.THREE_BAND_FADE ||
+                            studioState.eqStyle == EqTransitionStyle.VOCAL_MID_DUCK)
+                    val targetLoopBpm = if (studioState.loopTarget == LoopTarget.OUTRO_A) {
+                        studioState.deckABpmTenths
+                    } else {
+                        studioState.deckBBpmTenths
+                    }
+                    val loopRepeats = computeActualLoopRepeats(
+                        item = studioState.loopingStyle,
+                        windowMs = studioState.transitionWindowMs,
+                        targetBpmTenths = targetLoopBpm,
+                        fallbackBars = studioState.transitionBars
                     )
                     val loopOverviewLabel = when {
                         isNoTransition -> "None"
@@ -772,7 +829,7 @@ fun StudioScreen(
                         Triple(TransitionParamTab.VOLUME, if (isNoTransition) "None" else studioState.volumeStyle.label, VolumeBlue),
                         Triple(TransitionParamTab.BASS, if (isNoTransition) "None" else studioState.bassStyle.label, BassCoral),
                         Triple(TransitionParamTab.EQ, if (isNoTransition) "None" else studioState.eqStyle.label, EqAmber),
-                        Triple(TransitionParamTab.FILTER, if (isNoTransition) "None" else studioState.filterStyle.label, FilterViolet),
+                        Triple(TransitionParamTab.FILTER, if (isNoTransition) "None" else studioState.filterStyle.compactRowLabel(), FilterViolet),
                         Triple(TransitionParamTab.EFFECTS, if (isNoTransition) "None" else studioState.effectStyle.label, effectBarColor),
                         Triple(TransitionParamTab.LOOPING, loopOverviewLabel, LoopGold)
                     )
@@ -786,7 +843,8 @@ fun StudioScreen(
                                 valueLabel = valueLabel,
                                 barColor = barColor,
                                 reduceMotion = reduceMotion,
-                                dimmed = isNoTransition,
+                                enabled = hasBothDecks,
+                                dimmed = !hasBothDecks || isNoTransition,
                                 expanded = isSelectedTab,
                                 badgeText = badge,
                                 badgeColor = BassCoral,
@@ -799,7 +857,8 @@ fun StudioScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (isNoTransition) 60.dp else 52.dp)
+                                .height(if (isNoTransition) 56.dp else 48.dp)
+                                .alpha(if (hasBothDecks && !isNoTransition) 1f else 0.45f)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -808,7 +867,7 @@ fun StudioScreen(
                                 Text(
                                     text = "Beatmatching",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = if (isNoTransition) colors.textPrimary.copy(alpha = 0.45f) else colors.textPrimary
+                                    color = colors.textPrimary
                                 )
                                 if (isNoTransition) {
                                     Text(
@@ -820,7 +879,7 @@ fun StudioScreen(
                             }
                             Switch(
                                 checked = !isNoTransition && studioState.beatmatchingEnabled,
-                                enabled = !isNoTransition,
+                                enabled = hasBothDecks && !isNoTransition,
                                 onCheckedChange = onToggleBeatmatching,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = colors.onAccent,
@@ -917,7 +976,7 @@ fun StudioScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -983,11 +1042,27 @@ fun StudioScreen(
         }
     }
 
-    // Bar Length Selector Sheet (2, 4, 8, 16 bars with seconds, % of shorter track, and lock rules)
+    // Bar Length Selector Sheet (2, 4, 8, 16 bars with seconds, per-track %, and lock rules)
     if (showBarLengthSheet) {
         val barSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val durAMs = studioState.deckATrack?.durationMs ?: 0L
-        val durBMs = studioState.deckBTrack?.durationMs ?: 0L
+        val baseWinMs = studioState.transitionWindowMs.coerceAtLeast(0L)
+        val impliedZoneA = if (baseWinMs > 0L) baseWinMs + (-studioState.deckAMinOffsetMs.coerceAtMost(0L)) else 0L
+        val impliedZoneB = if (baseWinMs > 0L) baseWinMs + studioState.deckBMaxOffsetMs.coerceAtLeast(0L) else 0L
+        val rawDecodedCapA = studioState.deckADecodedDurationMs.takeIf { it > 0L } ?: MAX_STUDIO_DECODE_MS
+        val rawDecodedCapB = studioState.deckBDecodedDurationMs.takeIf { it > 0L } ?: MAX_STUDIO_DECODE_MS
+        val minDecodedCapMs = minOf(rawDecodedCapA, rawDecodedCapB)
+        val rawDurAMs = studioState.deckATrack?.durationMs?.takeIf { it > 0L } ?: 0L
+        val rawDurBMs = studioState.deckBTrack?.durationMs?.takeIf { it > 0L } ?: 0L
+        val fallbackDurAMs = maxOf(
+            studioState.deckADecodedDurationMs.takeIf { it > 0L } ?: 0L,
+            impliedZoneA
+        )
+        val fallbackDurBMs = maxOf(
+            studioState.deckBDecodedDurationMs.takeIf { it > 0L } ?: 0L,
+            impliedZoneB
+        )
+        val durAMs = if (rawDurAMs > 0L) maxOf(rawDurAMs, impliedZoneA) else fallbackDurAMs
+        val durBMs = if (rawDurBMs > 0L) maxOf(rawDurBMs, impliedZoneB) else fallbackDurBMs
         val shorterTrackMs = when {
             durAMs > 0L && durBMs > 0L -> minOf(durAMs, durBMs)
             durAMs > 0L -> durAMs
@@ -1011,7 +1086,7 @@ fun StudioScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(2, 4, 8, 16).forEach { barCount ->
                         val isAllowed = barCount in studioState.allowedBars
@@ -1021,18 +1096,22 @@ fun StudioScreen(
                             durAMs = durAMs,
                             durBMs = durBMs,
                             bpmATenths = studioState.deckABpmTenths,
-                            bpmBTenths = studioState.deckBBpmTenths
+                            bpmBTenths = studioState.deckBBpmTenths,
+                            maxUsableZoneMs = minDecodedCapMs
                         )
                         val secText = if (previewMs >= 1_000L) {
-                            "%.1f dtk".format(previewMs / 1000f)
+                            String.format(java.util.Locale.US, "%.1f dtk", previewMs / 1000f)
                         } else {
                             "${previewMs} ms"
                         }
-                        val pctText = if (shorterTrackMs > 0L) {
-                            val pct = ((previewMs.toFloat() / shorterTrackMs.toFloat()) * 100f).coerceIn(0f, 100f)
-                            "%.1f%%".format(pct)
-                        } else {
-                            null
+                        val pctA = TransitionCurveMath.computeTrackPercentOfDuration(previewMs, durAMs)
+                        val pctB = TransitionCurveMath.computeTrackPercentOfDuration(previewMs, durBMs)
+                        val showSplitPct = pctA != null && pctB != null && abs(pctA - pctB) >= 0.1f
+                        val pctText = when {
+                            showSplitPct -> String.format(java.util.Locale.US, "A %.1f%% · B %.1f%%", pctA, pctB)
+                            pctA != null -> String.format(java.util.Locale.US, "%.1f%%", pctA)
+                            pctB != null -> String.format(java.util.Locale.US, "%.1f%%", pctB)
+                            else -> null
                         }
                         val cardBg = when {
                             selected && isAllowed -> colors.textPrimary
@@ -1064,7 +1143,7 @@ fun StudioScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                                    .padding(horizontal = 3.dp, vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
@@ -1097,9 +1176,18 @@ fun StudioScreen(
                                 if (pctText != null) {
                                     Text(
                                         text = pctText,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = if (showSplitPct) {
+                                            MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                letterSpacing = (-0.2).sp
+                                            )
+                                        } else {
+                                            MaterialTheme.typography.labelSmall
+                                        },
                                         color = fgSecondary,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1124,16 +1212,49 @@ fun StudioScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Selisih BPM terlalu jauh atau beatgrid belum stabil",
+                            text = studioState.barLockReason ?: "Selisih BPM terlalu jauh atau beatgrid belum stabil",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (colors.background.luminance() < 0.5f) Color(0xFFFDE68A) else Color(0xFF92400E)
                         )
                     }
                 }
+                val activeWinText = if (studioState.transitionWindowMs < 1_000L) {
+                    "${studioState.transitionWindowMs} ms"
+                } else {
+                    String.format(java.util.Locale.US, "%.1f dtk", studioState.transitionWindowMs / 1000f)
+                }
+                val maxWinCapSec = DualDeckStudioEngine.MAX_TRANSITION_WINDOW_CAP_MS / 1000L
+                val maxMixPct = (DualDeckStudioEngine.MAX_MIX_RATIO * 100f).toInt()
+                val maxScrollPct = (DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO * 100f).toInt()
+                val rawWinLimitMs = if (shorterTrackMs > 0L) {
+                    minOf(
+                        DualDeckStudioEngine.MAX_TRANSITION_WINDOW_CAP_MS,
+                        (shorterTrackMs * DualDeckStudioEngine.MAX_MIX_RATIO).toLong()
+                    )
+                } else {
+                    DualDeckStudioEngine.MAX_TRANSITION_WINDOW_CAP_MS
+                }
+                val decodedWinCapNote = if (minDecodedCapMs < rawWinLimitMs) {
+                    val decSec = String.format(java.util.Locale.US, "%.0f", minDecodedCapMs / 1000f)
+                    " (buffer $decSec dtk)"
+                } else {
+                    ""
+                }
+                val isScrollBufferCapped =
+                    (studioState.targetMaxScrollZoneAMs > studioState.maxScrollZoneAMs && studioState.maxScrollZoneAMs > 0L) ||
+                        (studioState.targetMaxScrollZoneBMs > studioState.maxScrollZoneBMs && studioState.maxScrollZoneBMs > 0L)
+                val bufferNote = if (isScrollBufferCapped) {
+                    val cappedScrollMs = listOfNotNull(
+                        studioState.maxScrollZoneAMs.takeIf { studioState.targetMaxScrollZoneAMs > it && it > 0L },
+                        studioState.maxScrollZoneBMs.takeIf { studioState.targetMaxScrollZoneBMs > it && it > 0L }
+                    ).minOrNull() ?: MAX_STUDIO_DECODE_MS
+                    val capSec = String.format(java.util.Locale.US, "%.0f", cappedScrollMs / 1000f)
+                    " Ruang geser diselaraskan ke buffer $capSec dtk (target $maxScrollPct%)."
+                } else {
+                    ""
+                }
                 Text(
-                    text = "Pilih panjang transisi (dibatasi maks 15%% dari durasi lagu terpendek). Jendela aktif: %.1f dtk.".format(
-                        studioState.transitionWindowMs / 1000f
-                    ),
+                    text = "Pilih panjang transisi (maks $maxWinCapSec dtk / $maxMixPct% lagu terpendek$decodedWinCapNote). Jendela aktif: $activeWinText.$bufferNote",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -1249,6 +1370,10 @@ fun StudioScreen(
             studioState.transitionBars,
             studioState.deckABpmTenths,
             studioState.deckBBpmTenths,
+            studioState.deckAOffsetMs,
+            studioState.deckBOffsetMs,
+            studioState.loopingStyle,
+            studioState.loopTarget,
             exportLeadSec,
             exportTailSec
         ) {
@@ -1256,6 +1381,28 @@ fun StudioScreen(
         }
         val leadOptions = listOf(0, 4, 8, 15)
         val tailOptions = listOf(0, 6, 12, 20)
+        val activeOffsetSummary = if (studioState.deckAOffsetMs != 0L || studioState.deckBOffsetMs != 0L) {
+            String.format(
+                java.util.Locale.US,
+                "Offset A %+.1fs · B %+.1fs",
+                studioState.deckAOffsetMs / 1000f,
+                studioState.deckBOffsetMs / 1000f
+            )
+        } else {
+            null
+        }
+        val activeLoopSummary = if (studioState.loopingStyle != LoopingTransitionStyle.NONE) {
+            val targetShort = if (studioState.loopTarget == LoopTarget.OUTRO_A) "Outro A" else "Intro B"
+            "Loop ${studioState.loopingStyle.label} ($targetShort)"
+        } else {
+            null
+        }
+        val exportSummaryText = listOfNotNull(
+            "Transisi ${studioState.transitionBars} bar (${studioState.preset.label})",
+            "Estimasi durasi: ${formatDurationClock(estimatedTotalMs)}",
+            activeOffsetSummary,
+            activeLoopSummary
+        ).joinToString(" · ")
         SpofyConfirmDialog(
             title = "Export Transition Mix (.WAV)",
             confirmLabel = "Render WAV",
@@ -1277,7 +1424,7 @@ fun StudioScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Transisi ${studioState.transitionBars} bar (${studioState.preset.label}) · Estimasi durasi: ${formatDurationClock(estimatedTotalMs)}",
+                    text = exportSummaryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -1620,7 +1767,15 @@ private fun CompactDeckBadgeButton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (track != null) {
+                    if (isLoading) {
+                        Text(
+                            text = "Menganalisis BPM & key...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (track != null) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(3.dp))
@@ -1670,19 +1825,19 @@ private fun StudioEmptyWaveformCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(236.dp)
+            .heightIn(min = 218.dp)
             .liquidGlassContainer(colors = colors, shape = RoundedCornerShape(18.dp))
             .border(0.8.dp, colors.divider, RoundedCornerShape(18.dp))
-            .padding(horizontal = 20.dp, vertical = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(colors.accentPrimary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -1691,7 +1846,7 @@ private fun StudioEmptyWaveformCard(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
                     tint = colors.accentPrimary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Text(
@@ -1708,10 +1863,10 @@ private fun StudioEmptyWaveformCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 2.dp)
             ) {
                 val deckAMissing = !hasDeckA
                 Surface(
@@ -1772,12 +1927,24 @@ private fun sampleRgbWaveAt(samples: List<RgbWaveformBin>, normPos: Float): RgbW
     )
 }
 
-private fun formatMaxZoneBadge(maxZoneMs: Float): String {
+private fun formatMaxZoneBadge(
+    maxZoneMs: Float,
+    targetScrollMs: Long,
+    decodedCapMs: Long = MAX_STUDIO_DECODE_MS
+): String {
     val sec = maxZoneMs / 1000f
-    return if (maxZoneMs < 1_000f) {
-        String.format(java.util.Locale.US, "Maks 15%% (%.1fs)", sec)
+    val secText = if (maxZoneMs < 10_000f) {
+        String.format(java.util.Locale.US, "%.1fs", sec)
     } else {
-        String.format(java.util.Locale.US, "Maks 15%% (%.0fs)", sec)
+        String.format(java.util.Locale.US, "%.0fs", sec)
+    }
+    val isBufferCapped = targetScrollMs > maxZoneMs + 100f ||
+        (decodedCapMs > 0L && maxZoneMs <= decodedCapMs.toFloat() + 1f && targetScrollMs > decodedCapMs + 100L)
+    val maxScrollPct = (DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO * 100f).toInt()
+    return if (isBufferCapped) {
+        "Geser $secText (buffer)"
+    } else {
+        "Geser $secText ($maxScrollPct%)"
     }
 }
 
@@ -1800,8 +1967,8 @@ private fun SpotifyDualWaveformWindow(
     val scope = rememberCoroutineScope()
     val waveA = studioState.deckAWaveform
     val waveB = studioState.deckBWaveform
-    val isDeckALoadingWave = studioState.deckALoading && waveA.isEmpty()
-    val isDeckBLoadingWave = studioState.deckBLoading && waveB.isEmpty()
+    val isDeckALoadingWave = studioState.deckALoading
+    val isDeckBLoadingWave = studioState.deckBLoading
     val skeletonPhase = if ((isDeckALoadingWave || isDeckBLoadingWave) && !reduceMotion) {
         val skeletonTransition = rememberInfiniteTransition(label = "waveSkeleton")
         skeletonTransition.animateFloat(
@@ -1817,21 +1984,53 @@ private fun SpotifyDualWaveformWindow(
         0.5f
     }
 
+    val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
     val windowMs = (studioState.transitionWindowMs.takeIf { it > 0L } ?: 1_000L).coerceAtLeast(100L)
-    val fallbackDurMs = (windowMs / DualDeckStudioEngine.MAX_MIX_RATIO).toLong().coerceAtLeast(10_000L)
-    val durAMs = (studioState.deckATrack?.durationMs ?: 0L).takeIf { it > 0L } ?: fallbackDurMs
-    val durBMs = (studioState.deckBTrack?.durationMs ?: 0L).takeIf { it > 0L } ?: fallbackDurMs
-    val maxZoneAMs = (durAMs * DualDeckStudioEngine.MAX_MIX_RATIO).coerceAtLeast(windowMs.toFloat())
-    val maxZoneBMs = (durBMs * DualDeckStudioEngine.MAX_MIX_RATIO).coerceAtLeast(windowMs.toFloat())
     val minOffA = studioState.deckAMinOffsetMs.coerceAtMost(0L)
     val maxOffB = studioState.deckBMaxOffsetMs.coerceAtLeast(0L)
+    val engineImpliedZoneA = windowMs + (-minOffA)
+    val engineImpliedZoneB = windowMs + maxOffB
+    val rawTrackDurAMs = studioState.deckATrack?.durationMs?.takeIf { it > 0L } ?: 0L
+    val rawTrackDurBMs = studioState.deckBTrack?.durationMs?.takeIf { it > 0L } ?: 0L
+    val rawDecodedCapA = studioState.deckADecodedDurationMs.takeIf { it > 0L } ?: MAX_STUDIO_DECODE_MS
+    val rawDecodedCapB = studioState.deckBDecodedDurationMs.takeIf { it > 0L } ?: MAX_STUDIO_DECODE_MS
+    val fallbackDurAMs = maxOf(
+        studioState.deckADecodedDurationMs.takeIf { it > 0L } ?: 0L,
+        engineImpliedZoneA,
+        windowMs,
+        10_000L
+    )
+    val fallbackDurBMs = maxOf(
+        studioState.deckBDecodedDurationMs.takeIf { it > 0L } ?: 0L,
+        engineImpliedZoneB,
+        windowMs,
+        10_000L
+    )
+    val durAMs = if (rawTrackDurAMs > 0L) maxOf(rawTrackDurAMs, engineImpliedZoneA) else fallbackDurAMs
+    val durBMs = if (rawTrackDurBMs > 0L) maxOf(rawTrackDurBMs, engineImpliedZoneB) else fallbackDurBMs
+    val maxScrollZoneAMs = studioState.maxScrollZoneAMs.takeIf { it > 0L }
+        ?: TransitionCurveMath.computeEffectiveScrollZoneMs(durAMs, rawDecodedCapA)
+    val maxScrollZoneBMs = studioState.maxScrollZoneBMs.takeIf { it > 0L }
+        ?: TransitionCurveMath.computeEffectiveScrollZoneMs(durBMs, rawDecodedCapB)
+    val targetScrollZoneAMs = studioState.targetMaxScrollZoneAMs.takeIf { it > 0L }
+        ?: TransitionCurveMath.computeTargetMaxScrollZoneMs(durAMs)
+    val targetScrollZoneBMs = studioState.targetMaxScrollZoneBMs.takeIf { it > 0L }
+        ?: TransitionCurveMath.computeTargetMaxScrollZoneMs(durBMs)
+    val maxZoneAMs = maxOf(maxScrollZoneAMs.toFloat(), windowMs.toFloat())
+        .let { if (rawDecodedCapA > 0L) minOf(it, rawDecodedCapA.toFloat()) else it }
+    val maxZoneBMs = maxOf(maxScrollZoneBMs.toFloat(), windowMs.toFloat())
+        .let { if (rawDecodedCapB > 0L) minOf(it, rawDecodedCapB.toFloat()) else it }
+    val decodedDurAMs = minOf(durAMs, rawDecodedCapA).coerceAtLeast(windowMs)
+    val decodedDurBMs = minOf(durBMs, rawDecodedCapB).coerceAtLeast(windowMs)
 
-    val windowFracA = (windowMs.toFloat() / durAMs.toFloat()).coerceIn(0.03f, DualDeckStudioEngine.MAX_MIX_RATIO)
-    val windowFracB = (windowMs.toFloat() / durBMs.toFloat()).coerceIn(0.03f, DualDeckStudioEngine.MAX_MIX_RATIO)
-    val deckABaseStart = (1f - windowFracA).coerceIn(1f - DualDeckStudioEngine.MAX_MIX_RATIO, 0.97f)
+    val windowFracA = (windowMs.toFloat() / durAMs.toFloat()).coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
+    val windowFracB = (windowMs.toFloat() / durBMs.toFloat()).coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
+    val maxZoneFracA = (maxZoneAMs / durAMs.toFloat()).coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
+    val maxZoneFracB = (maxZoneBMs / durBMs.toFloat()).coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
+    val deckABaseStart = (1f - windowFracA).coerceIn(1f - DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO, 1f - MIN_WINDOW_FRAC)
     val deckBBaseStart = 0f
 
-    val boxHeight = if (focusedTab != null) 202.dp else 236.dp
+    val boxHeight = if (focusedTab != null) 196.dp else 212.dp
     var dragDeckIsA by remember { mutableStateOf<Boolean?>(null) }
     var dragPreviewOffsetAMs by remember { mutableStateOf<Long?>(null) }
     var dragPreviewOffsetBMs by remember { mutableStateOf<Long?>(null) }
@@ -1860,6 +2059,10 @@ private fun SpotifyDualWaveformWindow(
     val latestOnScrub by rememberUpdatedState(onScrubPlayhead)
     val latestOnBeginDrag by rememberUpdatedState(onBeginWaveformDrag)
     val latestOnCommitDrag by rememberUpdatedState(onCommitWaveformDrag)
+    val latestIsDeckALoading by rememberUpdatedState(isDeckALoadingWave)
+    val latestIsDeckBLoading by rememberUpdatedState(isDeckBLoadingWave)
+    val stepAMs = oneBeatMs(studioState.deckABpmTenths)
+    val stepBMs = oneBeatMs(studioState.deckBBpmTenths)
 
     LaunchedEffect(studioState.deckAOffsetMs, studioState.deckATrack?.id, dragDeckIsA, reduceMotion) {
         if (dragDeckIsA == true) return@LaunchedEffect
@@ -1887,8 +2090,8 @@ private fun SpotifyDualWaveformWindow(
         }
     }
 
-    LaunchedEffect(waveTouchNonce, isWaveInteracting, focusedTab) {
-        if (focusedTab != null) {
+    LaunchedEffect(waveTouchNonce, isWaveInteracting, focusedTab, isNoTransition) {
+        if (focusedTab != null || isNoTransition) {
             showWaveControls = false
             return@LaunchedEffect
         }
@@ -1902,7 +2105,7 @@ private fun SpotifyDualWaveformWindow(
     }
 
     val beatTickAlpha by animateFloatAsState(
-        targetValue = if (focusedTab == null && showWaveControls) 1f else 0f,
+        targetValue = if (focusedTab == null && showWaveControls && !isNoTransition) 1f else 0f,
         animationSpec = if (reduceMotion) tween(1) else tween(200),
         label = "beatTickAlpha"
     )
@@ -1912,19 +2115,22 @@ private fun SpotifyDualWaveformWindow(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AnimatedVisibility(
-            visible = focusedTab == null && showWaveControls,
+            visible = focusedTab == null && showWaveControls && !isNoTransition,
             enter = if (reduceMotion) fadeIn(tween(1)) else expandVertically(tween(200)) + fadeIn(tween(180)),
             exit = if (reduceMotion) fadeOut(tween(1)) else shrinkVertically(tween(220)) + fadeOut(tween(180))
         ) {
             OverviewWaveformMinimap(
                 samples = waveA,
                 durMs = durAMs,
+                decodedSpanMs = decodedDurAMs,
                 offsetMs = displayOffsetAMs,
                 minOffsetMs = minOffA,
                 maxOffsetMs = 0L,
                 baseStartFrac = deckABaseStart,
                 windowFrac = windowFracA,
+                maxZoneFrac = maxZoneFracA,
                 isDeckA = true,
+                isLoading = isDeckALoadingWave,
                 onScrubDeltaMs = { delta ->
                     waveTouchNonce++
                     onSlipDeckOffset(true, delta)
@@ -1944,6 +2150,13 @@ private fun SpotifyDualWaveformWindow(
                     }
                     latestOnCommitDrag(true, targetMs, wasPlaying)
                 },
+                onCancelDrag = { wasPlaying, startOffsetMs ->
+                    dragPreviewOffsetAMs = null
+                    dragDeckIsA = null
+                    if (wasPlaying) {
+                        latestOnCommitDrag(true, startOffsetMs, true)
+                    }
+                },
                 onInteractingChange = { interacting ->
                     isWaveInteracting = interacting
                     if (!interacting) waveTouchNonce++
@@ -1956,26 +2169,30 @@ private fun SpotifyDualWaveformWindow(
                 .fillMaxWidth()
                 .height(boxHeight)
                 .clipToBounds()
-                .pointerInput(Unit) {
+                .pointerInput(isNoTransition) {
+                    if (isNoTransition) return@pointerInput
                     val touchSlop = viewConfiguration.touchSlop
                     val maxPullPx = 42.dp.toPx()
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = true)
                         isWaveInteracting = true
                         waveTouchNonce++
                         val startPos = down.position
                         val isDeckA = startPos.y < (size.height / 2f)
+                        val isLaneLoading = if (isDeckA) latestIsDeckALoading else latestIsDeckBLoading
                         if (isDeckA) rubberJobA?.cancel() else rubberJobB?.cancel()
                         var totalDx = 0f
                         var totalDy = 0f
                         var dragged = false
                         var scrolledVertically = false
+                        var cancelledBySystem = false
                         var wasPlayingBeforeDrag = false
 
                         val minOff = if (isDeckA) latestMinOffA else 0L
                         val maxOff = if (isDeckA) 0L else latestMaxOffB
-                        var virtualOffsetMs = (if (isDeckA) latestOffsetA else latestOffsetB).toFloat()
-                        var clampedTargetMs = if (isDeckA) latestOffsetA else latestOffsetB
+                        val initialOffsetMs = if (isDeckA) latestOffsetA else latestOffsetB
+                        var virtualOffsetMs = initialOffsetMs.toFloat()
+                        var clampedTargetMs = initialOffsetMs
                         val targetRubber = if (isDeckA) rubberBandA else rubberBandB
                         val targetAnim = if (isDeckA) animOffsetAMs else animOffsetBMs
                         var lastDampedPx = targetRubber.value
@@ -1985,13 +2202,26 @@ private fun SpotifyDualWaveformWindow(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val anyPressed = event.changes.any { it.pressed }
-                                if (!anyPressed) break
+                                if (!anyPressed) {
+                                    if (event.changes.any { it.isConsumed }) {
+                                        cancelledBySystem = true
+                                    }
+                                    break
+                                }
                                 val activeChange = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                                if (activeChange.isConsumed) {
+                                    cancelledBySystem = true
+                                    break
+                                }
                                 val delta = activeChange.positionChange()
                                 totalDx += delta.x
                                 totalDy += delta.y
                                 if (!dragged && !scrolledVertically) {
                                     if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
+                                        if (isLaneLoading) {
+                                            scrolledVertically = true
+                                            break
+                                        }
                                         dragged = true
                                         dragDeckIsA = isDeckA
                                         wasPlayingBeforeDrag = latestOnBeginDrag()
@@ -2034,7 +2264,7 @@ private fun SpotifyDualWaveformWindow(
                                 }
                             }
 
-                            if (dragged) {
+                            if (dragged && !cancelledBySystem) {
                                 committedOnEnd = true
                                 val finalTargetMs = clampedTargetMs
                                 scope.launch {
@@ -2043,7 +2273,7 @@ private fun SpotifyDualWaveformWindow(
                                     dragDeckIsA = null
                                 }
                                 latestOnCommitDrag(isDeckA, finalTargetMs, wasPlayingBeforeDrag)
-                            } else if (!scrolledVertically) {
+                            } else if (!dragged && !scrolledVertically && !cancelledBySystem) {
                                 val winStart = size.width * 0.15f
                                 val winEnd = size.width * 0.85f
                                 val span = (winEnd - winStart).coerceAtLeast(1f)
@@ -2053,7 +2283,7 @@ private fun SpotifyDualWaveformWindow(
                             if (abs(lastDampedPx) > 0.5f || abs(targetRubber.value) > 0.5f) {
                                 if (isDeckA) rubberJobA?.cancel() else rubberJobB?.cancel()
                                 val settleJob = scope.launch {
-                                    if (latestReduceMotion) {
+                                    if (latestReduceMotion || cancelledBySystem) {
                                         targetRubber.snapTo(0f)
                                     } else {
                                         targetRubber.animateTo(
@@ -2066,10 +2296,31 @@ private fun SpotifyDualWaveformWindow(
                             }
                         } finally {
                             if (dragged && !committedOnEnd) {
-                                if (isDeckA) dragPreviewOffsetAMs = null else dragPreviewOffsetBMs = null
+                                if (isDeckA) {
+                                    dragPreviewOffsetAMs = null
+                                    rubberJobA?.cancel()
+                                    rubberJobA = scope.launch { rubberBandA.snapTo(0f) }
+                                } else {
+                                    dragPreviewOffsetBMs = null
+                                    rubberJobB?.cancel()
+                                    rubberJobB = scope.launch { rubberBandB.snapTo(0f) }
+                                }
                                 dragDeckIsA = null
+                                if (wasPlayingBeforeDrag) {
+                                    latestOnCommitDrag(isDeckA, initialOffsetMs, true)
+                                }
                             } else if (!dragged) {
                                 dragDeckIsA = null
+                                if (abs(lastDampedPx) > 0.5f || abs(targetRubber.value) > 0.5f) {
+                                    val resetJob = scope.launch { targetRubber.snapTo(0f) }
+                                    if (isDeckA) {
+                                        rubberJobA?.cancel()
+                                        rubberJobA = resetJob
+                                    } else {
+                                        rubberJobB?.cancel()
+                                        rubberJobB = resetJob
+                                    }
+                                }
                             }
                             isWaveInteracting = false
                             waveTouchNonce++
@@ -2118,7 +2369,7 @@ private fun SpotifyDualWaveformWindow(
                         cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
                     )
 
-                    // Subtle 15% Active Mixing Zone tints inside Deck A & Deck B lanes
+                    // Subtle active scroll zone tints inside Deck A & Deck B lanes
                     val zAL = xZoneAStart.coerceIn(0f, w)
                     val zAR = xEndA.coerceIn(0f, w)
                     if (zAR > zAL) {
@@ -2147,21 +2398,47 @@ private fun SpotifyDualWaveformWindow(
                         style = Stroke(width = 0.8.dp.toPx())
                     )
 
-                    // Dense Vertical Beatgrid Lines inside window
-                    val gridCount = (studioState.transitionBars * 4).coerceIn(8, 64)
-                    for (g in 1 until gridCount) {
-                        val gx = winLeft + (winWidth * g / gridCount.toFloat())
-                        val isBarBoundary = (g % 4 == 0)
-                        drawLine(
-                            color = Color.White.copy(alpha = if (isBarBoundary) 0.18f else 0.07f),
-                            start = Offset(gx, 8.dp.toPx()),
-                            end = Offset(gx, h - 8.dp.toPx()),
-                            strokeWidth = if (isBarBoundary) 1.1.dp.toPx() else 0.7.dp.toPx()
-                        )
+                    // Beatgrid Lines derived strictly from actual transitionWindowMs and active BPM
+                    val gridBpmTenths = when {
+                        studioState.deckABpmTenths != null &&
+                            studioState.deckABpmTenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS ->
+                            studioState.deckABpmTenths
+                        studioState.deckBBpmTenths != null &&
+                            studioState.deckBBpmTenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS ->
+                            studioState.deckBBpmTenths
+                        else -> null
+                    }
+                    val beatMs = gridBpmTenths?.let { 600_000f / it.toFloat() }
+                    val actualBeats = if (beatMs != null && beatMs > 1f) {
+                        (windowMs.toFloat() / beatMs).coerceIn(1f, 64f)
+                    } else {
+                        (studioState.transitionBars * 4).toFloat().coerceIn(2f, 64f)
+                    }
+                    val beatSpacingPx = winWidth / actualBeats
+                    val minLineGapPx = 6.dp.toPx()
+                    val drawEveryNBeats = when {
+                        beatSpacingPx >= minLineGapPx -> 1
+                        beatSpacingPx * 2f >= minLineGapPx -> 2
+                        else -> 4
+                    }
+                    val totalBeatLines = floor(actualBeats.toDouble()).toInt()
+                    var bIdx = drawEveryNBeats
+                    while (bIdx <= totalBeatLines) {
+                        val gx = winLeft + winWidth * (bIdx / actualBeats)
+                        if (gx < winRight - 2f) {
+                            val isBarBoundary = (bIdx % 4 == 0)
+                            drawLine(
+                                color = Color.White.copy(alpha = if (isBarBoundary) 0.20f else 0.08f),
+                                start = Offset(gx, 8.dp.toPx()),
+                                end = Offset(gx, h - 8.dp.toPx()),
+                                strokeWidth = if (isBarBoundary) 1.15.dp.toPx() else 0.7.dp.toPx()
+                            )
+                        }
+                        bIdx += drawEveryNBeats
                     }
                 }
 
-                // Draw Multi-Band RGB Stacked Waveforms (real PCM bins interpolated across full track time,
+                // Draw Multi-Band RGB Stacked Waveforms (real PCM bins mapped 1:1 against decoded Studio buffer,
                 // dimmed to alpha 0.22f outside the active transition window)
                 val topCenterY = h * 0.24f
                 val botCenterY = h * 0.76f
@@ -2172,13 +2449,13 @@ private fun SpotifyDualWaveformWindow(
 
                 fun drawRgbWaveLane(
                     samples: List<RgbWaveformBin>,
-                    durMs: Long,
+                    decodedLaneMs: Long,
                     xTrackStart: Float,
                     centerY: Float,
                     isDeckA: Boolean,
                     isLoading: Boolean
                 ) {
-                    if (samples.isEmpty()) {
+                    if (samples.isEmpty() || isLoading) {
                         if (isLoading) {
                             val shimmerX = skeletonPhase * w
                             val bandW = (w * 0.28f).coerceAtLeast(1f)
@@ -2206,7 +2483,7 @@ private fun SpotifyDualWaveformWindow(
                         }
                         return
                     }
-                    val trackWidthPx = (durMs.toFloat() * pxPerMs).coerceAtLeast(1f)
+                    val trackWidthPx = (decodedLaneMs.toFloat() * pxPerMs).coerceAtLeast(1f)
                     for (i in 0 until barCount) {
                         val x = i * stepW
                         val normPos = (x + barW * 0.5f - xTrackStart) / trackWidthPx
@@ -2249,11 +2526,11 @@ private fun SpotifyDualWaveformWindow(
                     }
                 }
 
-                val xStartA = xEndA - durAMs.toFloat() * pxPerMs
-                drawRgbWaveLane(waveA, durAMs, xStartA, topCenterY, isDeckA = true, isLoading = isDeckALoadingWave)
-                drawRgbWaveLane(waveB, durBMs, xStartB, botCenterY, isDeckA = false, isLoading = isDeckBLoadingWave)
+                val xStartA = xEndA - decodedDurAMs.toFloat() * pxPerMs
+                drawRgbWaveLane(waveA, decodedDurAMs, xStartA, topCenterY, isDeckA = true, isLoading = isDeckALoadingWave)
+                drawRgbWaveLane(waveB, decodedDurBMs, xStartB, botCenterY, isDeckA = false, isLoading = isDeckBLoadingWave)
 
-                // Dashed 15% zone boundary indicator lines
+                // Dashed scroll zone boundary indicator lines
                 if (!isNoTransition) {
                     if (xZoneAStart in 0f..w) {
                         drawLine(
@@ -2289,79 +2566,127 @@ private fun SpotifyDualWaveformWindow(
                     }
                 }
 
-                // Alternating White & Green Beat Phase Tick Strip (shown smoothly while touching waveform)
-                if (beatTickAlpha > 0.01f) {
+                // BPM-Accurate Dual-Row Beat Phase Tick Strip clipped cleanly inside [winLeft, winRight]
+                if (!isNoTransition && beatTickAlpha > 0.01f) {
                     val seamY = h * 0.50f
-                    val tickSpacing = (winWidth / 18f).coerceAtLeast(10f)
-                    val shiftA = (-((effOffsetAMs / 1000f) * tickSpacing * 1.4f) + rbA) % tickSpacing
-                    val shiftB = (-((effOffsetBMs / 1000f) * tickSpacing * 1.4f) + rbB) % tickSpacing
-                    val totalTicks = (w / tickSpacing).toInt() + 2
-                    for (t in -1..totalTicks) {
-                        val txA = t * tickSpacing + shiftA
-                        if (txA in 0f..w) {
-                            val isGreen = (t and 1) == 0
-                            drawLine(
-                                color = if (isGreen) {
-                                    Color(0xFF1ED760).copy(alpha = beatTickAlpha)
-                                } else {
-                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
-                                },
-                                start = Offset(txA, seamY - 7.dp.toPx()),
-                                end = Offset(txA, seamY - 1.5.dp.toPx()),
-                                strokeWidth = if (isGreen) 2.dp.toPx() else 1.2.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
+                    val minTickGapPx = 7.dp.toPx()
+                    val bpmA = studioState.deckABpmTenths?.takeIf {
+                        !isDeckALoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                    }
+                    val bpmB = studioState.deckBBpmTenths?.takeIf {
+                        !isDeckBLoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                    }
+                    clipRect(
+                        left = winLeft,
+                        top = seamY - 10.dp.toPx(),
+                        right = winRight,
+                        bottom = seamY + 10.dp.toPx()
+                    ) {
+                        if (bpmA != null) {
+                            val tickSpacingA = (600_000f / bpmA.toFloat()) * pxPerMs
+                            if (tickSpacingA >= 2f) {
+                                val stepBeatsA = if (tickSpacingA < minTickGapPx) 2 else 1
+                                val maxBeatA = ((xEndA - winLeft) / tickSpacingA).toInt().coerceAtLeast(0) + 1
+                                val minBeatA = (((xEndA - winRight) / tickSpacingA).toInt() - 1).coerceAtLeast(0)
+                                var bA = (minBeatA / stepBeatsA) * stepBeatsA
+                                while (bA <= maxBeatA) {
+                                    val txA = xEndA - bA * tickSpacingA
+                                    if (txA in winLeft..winRight) {
+                                        val isDownbeat = (bA % 4 == 0)
+                                        drawLine(
+                                            color = if (isDownbeat) {
+                                                Color(0xFF1ED760).copy(alpha = beatTickAlpha)
+                                            } else {
+                                                Color.White.copy(alpha = 0.72f * beatTickAlpha)
+                                            },
+                                            start = Offset(txA, seamY - (if (isDownbeat) 7.5f else 5.5f).dp.toPx()),
+                                            end = Offset(txA, seamY - 1.5.dp.toPx()),
+                                            strokeWidth = (if (isDownbeat) 2.0f else 1.2f).dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                    bA += stepBeatsA
+                                }
+                            }
                         }
-                        val txB = t * tickSpacing + shiftB
-                        if (txB in 0f..w) {
-                            val isGreen = (t and 1) == 0
-                            drawLine(
-                                color = if (isGreen) {
-                                    Color(0xFF1ED760).copy(alpha = beatTickAlpha)
-                                } else {
-                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
-                                },
-                                start = Offset(txB, seamY + 1.5.dp.toPx()),
-                                end = Offset(txB, seamY + 7.dp.toPx()),
-                                strokeWidth = if (isGreen) 2.dp.toPx() else 1.2.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
+                        if (bpmB != null) {
+                            val tickSpacingB = (600_000f / bpmB.toFloat()) * pxPerMs
+                            if (tickSpacingB >= 2f) {
+                                val stepBeatsB = if (tickSpacingB < minTickGapPx) 2 else 1
+                                val minBeatB = (((winLeft - xStartB) / tickSpacingB).toInt() - 1).coerceAtLeast(0)
+                                val maxBeatB = ((winRight - xStartB) / tickSpacingB).toInt().coerceAtLeast(0) + 1
+                                var bB = (minBeatB / stepBeatsB) * stepBeatsB
+                                while (bB <= maxBeatB) {
+                                    val txB = xStartB + bB * tickSpacingB
+                                    if (txB in winLeft..winRight) {
+                                        val isDownbeat = (bB % 4 == 0)
+                                        drawLine(
+                                            color = if (isDownbeat) {
+                                                Color(0xFF1ED760).copy(alpha = beatTickAlpha)
+                                            } else {
+                                                Color.White.copy(alpha = 0.72f * beatTickAlpha)
+                                            },
+                                            start = Offset(txB, seamY + 1.5.dp.toPx()),
+                                            end = Offset(txB, seamY + (if (isDownbeat) 7.5f else 5.5f).dp.toPx()),
+                                            strokeWidth = (if (isDownbeat) 2.0f else 1.2f).dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                    bB += stepBeatsB
+                                }
+                            }
                         }
                     }
                 }
 
-                // Looping Beat Block Overlay on target Deck (OUTRO_A top / INTRO_B bottom)
+                // Looping Beat Block Overlay on target Deck (actual BPM loop duration inside clamped window)
+                val targetLoopBpm = if (studioState.loopTarget == LoopTarget.OUTRO_A) {
+                    studioState.deckABpmTenths
+                } else {
+                    studioState.deckBBpmTenths
+                }
                 val showLoopOverlay = !isNoTransition &&
                     studioState.loopingStyle != LoopingTransitionStyle.NONE &&
                     (focusedTab == null || focusedTab == TransitionParamTab.LOOPING)
                 if (showLoopOverlay) {
-                    val slices = if (studioState.loopingStyle.barLength > 0) {
-                        (studioState.transitionBars / studioState.loopingStyle.barLength).coerceIn(1, 16)
-                    } else {
-                        1
-                    }
-                    val sliceW = winWidth / slices.toFloat()
-                    val pad = 2.dp.toPx()
-                    val blockTop = if (studioState.loopTarget == LoopTarget.OUTRO_A) 10.dp.toPx() else h * 0.56f
-                    val blockHeight = h * 0.38f
-                    for (s in 0 until slices) {
-                        val sx = winLeft + s * sliceW + pad * 0.5f
-                        val sw = (sliceW - pad).coerceAtLeast(4f)
-                        val isPrimaryLoop = s == 0
-                        drawRoundRect(
-                            color = LoopGold.copy(alpha = if (isPrimaryLoop) 0.24f else 0.14f),
-                            topLeft = Offset(sx, blockTop),
-                            size = Size(sw, blockHeight),
-                            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                        )
-                        if (isPrimaryLoop) {
+                    val actualSlices = computeActualLoopRepeats(
+                        item = studioState.loopingStyle,
+                        windowMs = windowMs,
+                        targetBpmTenths = targetLoopBpm,
+                        fallbackBars = studioState.transitionBars
+                    )
+                    if (actualSlices > 0) {
+                        val loopLenMs = if (targetLoopBpm != null &&
+                            targetLoopBpm in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                        ) {
+                            (studioState.loopingStyle.beats * (600_000f / targetLoopBpm.toFloat())).coerceAtLeast(100f)
+                        } else {
+                            windowMs.toFloat() / actualSlices.toFloat()
+                        }
+                        val sliceW = (loopLenMs * pxPerMs).coerceAtLeast(4f)
+                        val pad = 2.dp.toPx()
+                        val blockTop = if (studioState.loopTarget == LoopTarget.OUTRO_A) 10.dp.toPx() else h * 0.56f
+                        val blockHeight = h * 0.38f
+                        for (s in 0 until actualSlices) {
+                            val sx = winLeft + s * sliceW + pad * 0.5f
+                            if (sx >= winRight) break
+                            val sw = (minOf(sx + sliceW - pad, winRight) - sx).coerceAtLeast(4f)
+                            val isPrimaryLoop = s == 0
                             drawRoundRect(
-                                color = LoopGold,
+                                color = LoopGold.copy(alpha = if (isPrimaryLoop) 0.24f else 0.14f),
                                 topLeft = Offset(sx, blockTop),
                                 size = Size(sw, blockHeight),
-                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                                style = Stroke(width = 2.dp.toPx())
+                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
                             )
+                            if (isPrimaryLoop) {
+                                drawRoundRect(
+                                    color = LoopGold,
+                                    topLeft = Offset(sx, blockTop),
+                                    size = Size(sw, blockHeight),
+                                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                                    style = Stroke(width = 2.dp.toPx())
+                                )
+                            }
                         }
                     }
                 }
@@ -2674,12 +2999,13 @@ private fun SpotifyDualWaveformWindow(
                 )
             }
 
-            // Compact 15% mixing zone boundary badges
-            if (studioState.preset != TransitionPreset.NO_TRANSITION) {
+            // Compact scroll zone / buffer boundary badges
+            if (!isNoTransition) {
                 Text(
-                    text = formatMaxZoneBadge(maxZoneAMs),
+                    text = formatMaxZoneBadge(maxZoneAMs, targetScrollZoneAMs, rawDecodedCapA),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = VolumeBlue.copy(alpha = 0.85f),
+                    maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = badgeWinInset, top = 6.dp)
@@ -2688,12 +3014,13 @@ private fun SpotifyDualWaveformWindow(
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
                 Text(
-                    text = formatMaxZoneBadge(maxZoneBMs),
+                    text = formatMaxZoneBadge(maxZoneBMs, targetScrollZoneBMs, rawDecodedCapB),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Color(0xFFF4B6C2).copy(alpha = 0.85f),
+                    maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = badgeWinInset, bottom = if (focusedTab != null) 48.dp else 6.dp)
+                        .padding(end = badgeWinInset, bottom = if (focusedTab != null) 50.dp else 6.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xB3141518))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -2747,95 +3074,102 @@ private fun SpotifyDualWaveformWindow(
                 )
             }
 
-            // Left / Right precision cue nudge buttons revealed only while interacting with waveform
+            // Left / Right precision 1-beat cue nudge pills revealed only while interacting with waveform
             androidx.compose.animation.AnimatedVisibility(
-                visible = focusedTab == null && showWaveControls,
+                visible = focusedTab == null && showWaveControls && !isNoTransition,
                 enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
                 exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 6.dp, top = 40.dp)
+                    .padding(start = 4.dp, top = 37.dp)
             ) {
                 WaveformNudgeButton(
                     isLeft = true,
-                    contentDescription = "Geser Deck A ke kiri",
+                    contentDescription = "Geser Deck A ke kiri 1 beat",
                     reduceMotion = reduceMotion,
+                    enabled = !isDeckALoadingWave && displayOffsetAMs > minOffA,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(true, -500L)
+                        onSlipDeckOffset(true, -stepAMs)
                     }
                 )
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = focusedTab == null && showWaveControls,
+                visible = focusedTab == null && showWaveControls && !isNoTransition,
                 enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
                 exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 6.dp, top = 40.dp)
+                    .padding(end = 4.dp, top = 37.dp)
             ) {
                 WaveformNudgeButton(
                     isLeft = false,
-                    contentDescription = "Geser Deck A ke kanan",
+                    contentDescription = "Geser Deck A ke kanan 1 beat",
                     reduceMotion = reduceMotion,
+                    enabled = !isDeckALoadingWave && displayOffsetAMs < 0L,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(true, +500L)
+                        onSlipDeckOffset(true, stepAMs)
                     }
                 )
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = focusedTab == null && showWaveControls,
+                visible = focusedTab == null && showWaveControls && !isNoTransition,
                 enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
                 exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 6.dp, bottom = 40.dp)
+                    .padding(start = 4.dp, bottom = 37.dp)
             ) {
                 WaveformNudgeButton(
                     isLeft = true,
-                    contentDescription = "Geser Deck B ke kiri",
+                    contentDescription = "Geser Deck B ke kiri 1 beat",
                     reduceMotion = reduceMotion,
+                    enabled = !isDeckBLoadingWave && displayOffsetBMs > 0L,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(false, -250L)
+                        onSlipDeckOffset(false, -stepBMs)
                     }
                 )
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = focusedTab == null && showWaveControls,
+                visible = focusedTab == null && showWaveControls && !isNoTransition,
                 enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)),
                 exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 6.dp, bottom = 40.dp)
+                    .padding(end = 4.dp, bottom = 37.dp)
             ) {
                 WaveformNudgeButton(
                     isLeft = false,
-                    contentDescription = "Geser Deck B ke kanan",
+                    contentDescription = "Geser Deck B ke kanan 1 beat",
                     reduceMotion = reduceMotion,
+                    enabled = !isDeckBLoadingWave && displayOffsetBMs < maxOffB,
                     onClick = {
                         waveTouchNonce++
-                        onSlipDeckOffset(false, +250L)
+                        onSlipDeckOffset(false, stepBMs)
                     }
                 )
             }
         }
 
         AnimatedVisibility(
-            visible = focusedTab == null && showWaveControls,
+            visible = focusedTab == null && showWaveControls && !isNoTransition,
             enter = if (reduceMotion) fadeIn(tween(1)) else expandVertically(tween(200)) + fadeIn(tween(180)),
             exit = if (reduceMotion) fadeOut(tween(1)) else shrinkVertically(tween(220)) + fadeOut(tween(180))
         ) {
             OverviewWaveformMinimap(
                 samples = waveB,
                 durMs = durBMs,
+                decodedSpanMs = decodedDurBMs,
                 offsetMs = displayOffsetBMs,
                 minOffsetMs = 0L,
                 maxOffsetMs = maxOffB,
                 baseStartFrac = deckBBaseStart,
                 windowFrac = windowFracB,
+                maxZoneFrac = maxZoneFracB,
                 isDeckA = false,
+                isLoading = isDeckBLoadingWave,
                 onScrubDeltaMs = { delta ->
                     waveTouchNonce++
                     onSlipDeckOffset(false, delta)
@@ -2854,6 +3188,13 @@ private fun SpotifyDualWaveformWindow(
                         dragDeckIsA = null
                     }
                     latestOnCommitDrag(false, targetMs, wasPlaying)
+                },
+                onCancelDrag = { wasPlaying, startOffsetMs ->
+                    dragPreviewOffsetBMs = null
+                    dragDeckIsA = null
+                    if (wasPlaying) {
+                        latestOnCommitDrag(false, startOffsetMs, true)
+                    }
                 },
                 onInteractingChange = { interacting ->
                     isWaveInteracting = interacting
@@ -2883,9 +3224,10 @@ private fun SpotifyDualWaveformWindow(
             ) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
+                        .alpha(if (isNoTransition) 0.42f else 1f)
                         .liquidGlassContainer(colors = colors, shape = CircleShape)
-                        .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenBarsSheet)
+                        .tactileClickable(reduceMotion = reduceMotion, enabled = !isNoTransition, onClick = onOpenBarsSheet)
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2910,9 +3252,10 @@ private fun SpotifyDualWaveformWindow(
 
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
+                        .alpha(if (isNoTransition) 0.42f else 1f)
                         .then(
-                            if (loopEnabled) {
+                            if (loopEnabled && !isNoTransition) {
                                 Modifier
                                     .clip(CircleShape)
                                     .background(loopBg)
@@ -2920,7 +3263,7 @@ private fun SpotifyDualWaveformWindow(
                                 Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
                             }
                         )
-                        .tactileClickable(reduceMotion = reduceMotion) {
+                        .tactileClickable(reduceMotion = reduceMotion, enabled = !isNoTransition) {
                             onTogglePreviewLoop(!loopEnabled)
                         }
                         .semantics {
@@ -2979,27 +3322,32 @@ private fun SpotifyDualWaveformWindow(
 }
 
 /**
- * Full-track RGB overview minimap above Deck A and below Deck B showing the active 15% mixing
+ * Full-track RGB overview minimap above Deck A and below Deck B showing the active scroll
  * zone boundary and transition bracket position, supporting direct tap and drag scrubbing.
  */
 @Composable
 private fun OverviewWaveformMinimap(
     samples: List<RgbWaveformBin>,
     durMs: Long,
+    decodedSpanMs: Long = minOf(durMs, MAX_STUDIO_DECODE_MS),
     offsetMs: Long,
     minOffsetMs: Long,
     maxOffsetMs: Long,
     baseStartFrac: Float,
     windowFrac: Float,
+    maxZoneFrac: Float = DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO,
     isDeckA: Boolean,
+    isLoading: Boolean = false,
     onScrubDeltaMs: (Long) -> Unit,
     onBeginDrag: () -> Boolean = { false },
     onPreviewOffsetMs: (Long?) -> Unit = {},
     onCommitOffsetMs: (Long, Boolean) -> Unit = { _, _ -> },
+    onCancelDrag: (Boolean, Long) -> Unit = { _, _ -> },
     onInteractingChange: (Boolean) -> Unit = {}
 ) {
     val safeDurMs = durMs.coerceAtLeast(1_000L).toFloat()
-    val safeWinFrac = windowFrac.coerceIn(0.03f, DualDeckStudioEngine.MAX_MIX_RATIO)
+    val safeWinFrac = windowFrac.coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
+    val safeMaxZoneFrac = maxZoneFrac.coerceIn(MIN_WINDOW_FRAC, DualDeckStudioEngine.MAX_SCROLL_ZONE_RATIO)
     val startFrac = (baseStartFrac + (offsetMs.toFloat() / safeDurMs)).coerceIn(0f, (1f - safeWinFrac).coerceAtLeast(0f))
     val endFrac = (startFrac + safeWinFrac).coerceIn(safeWinFrac, 1f)
     val zoneColor = if (isDeckA) VolumeBlue else Color(0xFFF4B6C2)
@@ -3009,17 +3357,19 @@ private fun OverviewWaveformMinimap(
     val latestOnBeginDrag by rememberUpdatedState(onBeginDrag)
     val latestOnPreviewOffsetMs by rememberUpdatedState(onPreviewOffsetMs)
     val latestOnCommitOffsetMs by rememberUpdatedState(onCommitOffsetMs)
+    val latestOnCancelDrag by rememberUpdatedState(onCancelDrag)
     val latestOnInteractingChange by rememberUpdatedState(onInteractingChange)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .height(40.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF1A1B1E))
             .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-            .pointerInput(isDeckA, baseStartFrac, safeWinFrac, offsetMs, safeDurMs, minOffsetMs, maxOffsetMs) {
+            .pointerInput(isDeckA, baseStartFrac, safeWinFrac, offsetMs, safeDurMs, minOffsetMs, maxOffsetMs, isLoading) {
+                if (isLoading) return@pointerInput
                 detectTapGestures { offset ->
                     val targetCenter = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val targetStart = (targetCenter - safeWinFrac * 0.5f).coerceIn(0f, 1f - safeWinFrac)
@@ -3028,15 +3378,20 @@ private fun OverviewWaveformMinimap(
                     if (delta != 0L) onScrubDeltaMs(delta)
                 }
             }
-            .pointerInput(isDeckA, safeDurMs) {
+            .pointerInput(isDeckA, safeDurMs, isLoading) {
+                if (isLoading) return@pointerInput
+                var didStartDrag = false
+                var startOffsetMs = 0L
                 var virtualOffsetMs = 0f
                 var lastClampedMs = 0L
                 var wasPlaying = false
                 detectHorizontalDragGestures(
                     onDragStart = {
+                        didStartDrag = true
                         latestOnInteractingChange(true)
-                        virtualOffsetMs = latestOffsetMs.toFloat()
-                        lastClampedMs = latestOffsetMs
+                        startOffsetMs = latestOffsetMs
+                        virtualOffsetMs = startOffsetMs.toFloat()
+                        lastClampedMs = startOffsetMs
                         wasPlaying = latestOnBeginDrag()
                         latestOnPreviewOffsetMs(lastClampedMs)
                     },
@@ -3048,11 +3403,17 @@ private fun OverviewWaveformMinimap(
                         latestOnPreviewOffsetMs(lastClampedMs)
                     },
                     onDragEnd = {
-                        latestOnCommitOffsetMs(lastClampedMs, wasPlaying)
+                        if (didStartDrag) {
+                            didStartDrag = false
+                            latestOnCommitOffsetMs(lastClampedMs, wasPlaying)
+                        }
                         latestOnInteractingChange(false)
                     },
                     onDragCancel = {
-                        latestOnCommitOffsetMs(lastClampedMs, wasPlaying)
+                        if (didStartDrag) {
+                            didStartDrag = false
+                            latestOnCancelDrag(wasPlaying, startOffsetMs)
+                        }
                         latestOnInteractingChange(false)
                     }
                 )
@@ -3064,22 +3425,43 @@ private fun OverviewWaveformMinimap(
             val winLeft = w * startFrac
             val winRight = w * endFrac
 
-            // 15% mixing zone highlight tint on full overview track
-            val zoneStartPx = if (isDeckA) w * (1f - DualDeckStudioEngine.MAX_MIX_RATIO) else 0f
-            val zoneWidthPx = w * DualDeckStudioEngine.MAX_MIX_RATIO
+            // Mixing zone highlight tint (clamped to decoded Studio buffer max)
+            val zoneStartPx = if (isDeckA) w * (1f - safeMaxZoneFrac) else 0f
+            val zoneWidthPx = w * safeMaxZoneFrac
             drawRect(
                 color = zoneColor.copy(alpha = 0.14f),
                 topLeft = Offset(zoneStartPx, 0f),
                 size = Size(zoneWidthPx, h)
             )
 
-            if (samples.isNotEmpty()) {
+            // Map decoded RGB waveform bins accurately onto the decoded portion of the track
+            val waveSpanFrac = (decodedSpanMs.coerceAtLeast(1L).toFloat() / safeDurMs).coerceIn(0.05f, 1f)
+            val waveStartPx = if (isDeckA) w * (1f - waveSpanFrac) else 0f
+            val waveWidthPx = w * waveSpanFrac
+            if (isLoading) {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.22f),
+                    start = Offset(0f, h * 0.5f),
+                    end = Offset(w, h * 0.5f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            } else if (samples.isNotEmpty()) {
+                if (waveSpanFrac < 0.99f) {
+                    val undStart = if (isDeckA) 0f else waveWidthPx
+                    val undEnd = if (isDeckA) waveStartPx else w
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.16f),
+                        start = Offset(undStart, h * 0.5f),
+                        end = Offset(undEnd, h * 0.5f),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
                 val count = samples.size
-                val barStep = w / count.toFloat()
-                val barW = (barStep * 0.85f).coerceAtLeast(1.5f)
+                val barStep = waveWidthPx / count.toFloat()
+                val barW = (barStep * 0.85f).coerceAtLeast(1.2f)
                 for (i in 0 until count) {
-                    val x = i * barStep
-                    val inWindow = x in winLeft..winRight
+                    val x = waveStartPx + i * barStep
+                    val inWindow = (x + barW * 0.5f) in winLeft..winRight
                     val alpha = if (inWindow) 0.96f else 0.22f
                     val bin = samples[i]
                     val totalH = (maxOf(bin.high, bin.low * 0.95f) * h * 0.88f).coerceAtLeast(3f)
@@ -3104,7 +3486,7 @@ private fun OverviewWaveformMinimap(
                 }
             }
 
-            // 15% boundary dashed line
+            // Mixing zone boundary dashed line
             val boundaryX = if (isDeckA) zoneStartPx else zoneWidthPx
             drawLine(
                 color = zoneColor.copy(alpha = 0.85f),
@@ -3114,23 +3496,32 @@ private fun OverviewWaveformMinimap(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
             )
 
-            // Active transition window highlight backdrop + double vertical white bracket bars
+            // Active transition window highlight backdrop + bracket bars (collapses cleanly to single line when narrow)
+            val spanPx = winRight - winLeft
+            val bracketW = 1.5.dp.toPx()
             drawRect(
-                color = Color.White.copy(alpha = 0.10f),
+                color = Color.White.copy(alpha = 0.12f),
                 topLeft = Offset(winLeft, 0f),
-                size = Size((winRight - winLeft).coerceAtLeast(2f), h)
+                size = Size(spanPx.coerceAtLeast(bracketW), h)
             )
-            val bracketW = 2.dp.toPx()
-            drawRect(
-                color = Color.White,
-                topLeft = Offset(winLeft, 0f),
-                size = Size(bracketW, h)
-            )
-            drawRect(
-                color = Color.White,
-                topLeft = Offset((winRight - bracketW).coerceAtLeast(0f), 0f),
-                size = Size(bracketW, h)
-            )
+            if (spanPx <= bracketW * 2.2f) {
+                drawRect(
+                    color = Color.White,
+                    topLeft = Offset((winLeft + spanPx * 0.5f - bracketW * 0.5f).coerceIn(0f, (w - bracketW).coerceAtLeast(0f)), 0f),
+                    size = Size(bracketW, h)
+                )
+            } else {
+                drawRect(
+                    color = Color.White,
+                    topLeft = Offset(winLeft, 0f),
+                    size = Size(bracketW, h)
+                )
+                drawRect(
+                    color = Color.White,
+                    topLeft = Offset((winRight - bracketW).coerceAtLeast(0f), 0f),
+                    size = Size(bracketW, h)
+                )
+            }
         }
     }
 }
@@ -3140,16 +3531,18 @@ private fun WaveformNudgeButton(
     isLeft: Boolean,
     contentDescription: String,
     reduceMotion: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xCC26282C))
-            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick),
+            .size(width = 26.dp, height = 30.dp)
+            .alpha(if (enabled) 1f else 0.34f)
+            .clip(RoundedCornerShape(13.dp))
+            .background(Color(0x8A18191C))
+            .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(13.dp))
+            .tactileClickable(reduceMotion = reduceMotion, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -3160,7 +3553,7 @@ private fun WaveformNudgeButton(
             },
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -3171,6 +3564,7 @@ private fun TransitionParameterRow(
     valueLabel: String,
     barColor: Color,
     reduceMotion: Boolean,
+    enabled: Boolean = true,
     dimmed: Boolean = false,
     expanded: Boolean = false,
     badgeText: String? = null,
@@ -3186,11 +3580,11 @@ private fun TransitionParameterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .alpha(if (dimmed) 0.45f else 1f)
+            .height(46.dp)
+            .alpha(if (!enabled || dimmed) 0.45f else 1f)
             .clip(RoundedCornerShape(10.dp))
             .background(if (expanded) colors.surfaceMuted.copy(alpha = 0.55f) else Color.Transparent)
-            .tactileClickable(reduceMotion = reduceMotion, onClick = onClick)
+            .tactileClickable(reduceMotion = reduceMotion, enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -3209,7 +3603,8 @@ private fun TransitionParameterRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = if (expanded) FontWeight.Bold else FontWeight.Medium),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1
             )
             if (!badgeText.isNullOrBlank()) {
                 Surface(
@@ -3230,16 +3625,18 @@ private fun TransitionParameterRow(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(start = 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp)
         ) {
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (expanded) colors.accentPrimary else colors.textSecondary,
+                textAlign = TextAlign.End,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = if (!badgeText.isNullOrBlank()) 164.dp else 200.dp)
+                overflow = TextOverflow.Ellipsis
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -3298,7 +3695,7 @@ private fun InlineParameterOptionPanel(
         border = BorderStroke(0.6.dp, colors.divider),
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (inModalSheet) Modifier.heightIn(min = 260.dp, max = 390.dp) else Modifier.padding(top = 4.dp, bottom = 8.dp))
+            .then(if (inModalSheet) Modifier.heightIn(min = 260.dp, max = 424.dp) else Modifier.padding(top = 4.dp, bottom = 8.dp))
     ) {
         Column(
             modifier = Modifier
@@ -3384,7 +3781,8 @@ private fun InlineParameterOptionPanel(
             when (tab) {
                 TransitionParamTab.BASS -> {
                     if (studioState.bassStyle != BassSwapStyle.NONE &&
-                        studioState.eqStyle == EqTransitionStyle.THREE_BAND_FADE
+                        (studioState.eqStyle == EqTransitionStyle.THREE_BAND_FADE ||
+                            studioState.eqStyle == EqTransitionStyle.VOCAL_MID_DUCK)
                     ) {
                         Row(
                             modifier = Modifier
@@ -3409,7 +3807,7 @@ private fun InlineParameterOptionPanel(
                                 )
                             }
                             Text(
-                                text = "Low pada 3-band fade mengikuti Bass",
+                                text = "Low pada ${studioState.eqStyle.label} mengikuti Bass",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -3603,11 +4001,19 @@ private fun InlineParameterOptionPanel(
                 }
             }
 
-            // Option list (scrollable when hosted inside elevated modal sheet)
+            // Option list (scrollable with bottom clearance guard inside elevated modal sheet)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (inModalSheet) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .then(
+                        if (inModalSheet) {
+                            Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 16.dp)
+                        } else {
+                            Modifier.padding(bottom = 4.dp)
+                        }
+                    )
             ) {
                 when (tab) {
                     TransitionParamTab.VOLUME -> {
@@ -3670,8 +4076,14 @@ private fun InlineParameterOptionPanel(
                         val beatgridAvailable = !noBpmAtAll &&
                             targetBpm != null &&
                             targetBpm in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                        val activeWindowMs = studioState.transitionWindowMs.coerceAtLeast(0L)
                         LoopingTransitionStyle.entries.forEach { item ->
-                            val repeats = TransitionCurveMath.loopRepeatCount(item, studioState.transitionBars)
+                            val repeats = computeActualLoopRepeats(
+                                item = item,
+                                windowMs = activeWindowMs,
+                                targetBpmTenths = targetBpm,
+                                fallbackBars = studioState.transitionBars
+                            )
                             val itemLabel = if (item != LoopingTransitionStyle.NONE && repeats > 0) {
                                 "${item.label} · ×$repeats"
                             } else {
@@ -3680,7 +4092,7 @@ private fun InlineParameterOptionPanel(
                             val lockReason = when {
                                 item == LoopingTransitionStyle.NONE -> null
                                 !beatgridAvailable -> "Beatgrid belum tersedia"
-                                item.barLength > studioState.transitionBars -> "Melebihi panjang bar"
+                                repeats <= 0 -> "Melebihi jendela aktif"
                                 else -> null
                             }
                             ParameterCheckRow(
@@ -3717,7 +4129,7 @@ private fun ParameterCheckRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
             .clickable(
