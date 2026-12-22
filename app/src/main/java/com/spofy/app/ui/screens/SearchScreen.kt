@@ -10,7 +10,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -161,6 +163,7 @@ fun SearchScreen(
     bottomReserve: Dp,
     profileName: String = "Spofy",
     profileAvatarAccent: Int = 0,
+    profileAvatarPath: String? = null,
     categoryHubState: CategoryHubUiState? = null,
     onOpenDrawer: () -> Unit = {},
     onOpenCategoryHub: (title: String, query: String, accentHex: Long) -> Unit = { _, q, _ -> },
@@ -327,25 +330,37 @@ fun SearchScreen(
             .fillMaxSize()
             .imePadding()
     ) {
+        val searchScrolled by remember {
+            derivedStateOf {
+                searchListState.firstVisibleItemIndex > 0 || searchListState.firstVisibleItemScrollOffset > 40
+            }
+        }
         // Spotify-style header (STRICTLY NO CAMERA ICON) + pinned white search pill
         if (!isSearchFocused && activeQuery.isBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            AnimatedVisibility(
+                visible = !searchScrolled,
+                enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(170)),
+                exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically(tween(150))
             ) {
-                ProfileAvatarButton(
-                    onClick = onOpenDrawer,
-                    profileName = profileName,
-                    accentIndex = profileAvatarAccent
-                )
-                Text(
-                    text = "Cari",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = colors.textPrimary
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProfileAvatarButton(
+                        onClick = onOpenDrawer,
+                        profileName = profileName,
+                        accentIndex = profileAvatarAccent,
+                        avatarPath = profileAvatarPath
+                    )
+                    Text(
+                        text = "Cari",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.textPrimary
+                    )
+                }
             }
             Surface(
                 color = Color.White,
@@ -894,7 +909,7 @@ fun SearchScreen(
                                         dismissImeAndFocus()
                                         onOpenArtistByName(name)
                                     },
-                                    trailingActionAfterMore = {
+                                    trailingAction = {
                                         val isSaved = track.id in savedTrackIds
                                         IconButton(
                                             onClick = {
@@ -1005,7 +1020,7 @@ fun SearchScreen(
                                 dismissImeAndFocus()
                                 onOpenArtistByName(name)
                             },
-                            trailingActionAfterMore = {
+                            trailingAction = {
                                 val isSaved = track.id in savedTrackIds
                                 IconButton(
                                     onClick = {
@@ -1128,7 +1143,18 @@ fun SearchDetailModalSheet(
                                 model = state.detailArtworkUri,
                                 contentDescription = detailTitle,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val off = if (artistListState.firstVisibleItemIndex == 0) {
+                                            artistListState.firstVisibleItemScrollOffset.toFloat()
+                                        } else 900f
+                                        val p = (off / 620f).coerceIn(0f, 1f)
+                                        translationY = off * 0.35f
+                                        scaleX = 1f + p * 0.06f
+                                        scaleY = 1f + p * 0.06f
+                                        alpha = 1f - p * 0.55f
+                                    }
                             )
                         }
                         Box(
@@ -1163,6 +1189,14 @@ fun SearchDetailModalSheet(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
+                                .graphicsLayer {
+                                    val off = if (artistListState.firstVisibleItemIndex == 0) {
+                                        artistListState.firstVisibleItemScrollOffset.toFloat()
+                                    } else 600f
+                                    val p = (off / 420f).coerceIn(0f, 1f)
+                                    alpha = 1f - p * 0.85f
+                                    translationY = -off * 0.14f
+                                }
                                 .padding(horizontal = 18.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1235,7 +1269,7 @@ fun SearchDetailModalSheet(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Shuffle,
-                                        contentDescription = "Putar acak",
+                                        contentDescription = "Putar shuffle",
                                         tint = colors.accentPrimary,
                                         modifier = Modifier.size(24.dp)
                                     )
@@ -1311,7 +1345,7 @@ fun SearchDetailModalSheet(
                                         onPlayTrack(track, uniqueTracks)
                                     },
                                     onMore = { onOpenTrackActions(track) },
-                                    trailingActionAfterMore = {
+                                    trailingAction = {
                                         val isSaved = track.id in savedTrackIds
                                         IconButton(
                                             onClick = { onOpenSaveToPlaylist(track) },
@@ -1700,8 +1734,8 @@ fun SearchDetailModalSheet(
             }
             AnimatedVisibility(
                 visible = showArtistSticky,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(130)),
+                enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+                exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 Row(
@@ -1709,10 +1743,9 @@ fun SearchDetailModalSheet(
                         .fillMaxWidth()
                         .background(artistStickyBg)
                         .windowInsetsPadding(WindowInsets.statusBars)
-                        .height(54.dp)
-                        .padding(horizontal = 4.dp),
+                        .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
                         onClick = onCloseDetail,
@@ -1729,8 +1762,28 @@ fun SearchDetailModalSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = colors.textPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (uniqueTracks.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentPrimary)
+                                .tactileClickable(reduceMotion = reduceMotion) {
+                                    onPlayTrack(uniqueTracks.first(), uniqueTracks)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Putar semua",
+                                tint = colors.onAccent,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                 }
             }
             }
@@ -1840,6 +1893,17 @@ fun SearchDetailModalSheet(
                                     Box(
                                         modifier = Modifier
                                             .size(232.dp)
+                                            .graphicsLayer {
+                                                val off = if (albumListState.firstVisibleItemIndex == 0) {
+                                                    albumListState.firstVisibleItemScrollOffset.toFloat()
+                                                } else 700f
+                                                val p = (off / 520f).coerceIn(0f, 1f)
+                                                val s = 1f - p * 0.24f
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = 1f - p * 0.78f
+                                                translationY = off * 0.22f
+                                            }
                                             .shadow(16.dp, RoundedCornerShape(6.dp), clip = false)
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(colors.surfaceMuted),
@@ -1984,7 +2048,7 @@ fun SearchDetailModalSheet(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.Shuffle,
-                                                    contentDescription = "Acak album",
+                                                    contentDescription = "Shuffle album",
                                                     tint = colors.accentPrimary,
                                                     modifier = Modifier.size(26.dp)
                                                 )
@@ -2073,17 +2137,6 @@ fun SearchDetailModalSheet(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onOpenTrackActions(track) },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Opsi untuk ${track.title}",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                IconButton(
                                     onClick = { onOpenSaveToPlaylist(track) },
                                     modifier = Modifier.size(38.dp)
                                 ) {
@@ -2092,6 +2145,17 @@ fun SearchDetailModalSheet(
                                         contentDescription = if (isTrackSaved) "Tersimpan di playlist atau disukai" else "Simpan ke playlist",
                                         tint = if (isTrackSaved) colors.accentPrimary else colors.textSecondary,
                                         modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onOpenTrackActions(track) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Opsi untuk ${track.title}",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -2108,8 +2172,8 @@ fun SearchDetailModalSheet(
                 }
                 AnimatedVisibility(
                     visible = showAlbumSticky,
-                    enter = fadeIn(tween(160)),
-                    exit = fadeOut(tween(140)),
+                    enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -2232,6 +2296,11 @@ private fun ArtistDiscographyOverlay(
     val activeEntry = tabs.getOrElse(selectedTabIdx) { tabs.first() }
     val activeItems = activeEntry.second
     val discogListState = rememberLazyListState()
+    val discogScrolled by remember {
+        derivedStateOf {
+            discogListState.firstVisibleItemIndex > 0 || discogListState.firstVisibleItemScrollOffset > 36
+        }
+    }
     LaunchedEffect(selectedTabIdx, artistName) {
         discogListState.scrollToItem(0)
     }
@@ -2246,7 +2315,7 @@ private fun ArtistDiscographyOverlay(
                 onClick = {}
             )
     ) {
-        // Spotify Rilis top app bar
+        // Spotify Rilis top app bar with smooth scroll-linked collapse to compact sticky bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2268,7 +2337,7 @@ private fun ArtistDiscographyOverlay(
                 )
             }
             Text(
-                text = "Rilis",
+                text = if (discogScrolled) artistName else "Rilis",
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
@@ -2276,30 +2345,41 @@ private fun ArtistDiscographyOverlay(
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp)
             )
         }
 
         // Gliding filter chip strip matching Spotify with auto-scroll so edge pills never clip
-        val discogChipScroll = rememberScrollState()
-        val discogLabels = remember(tabs) { tabs.map { it.first } }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp)
-                .horizontalScroll(discogChipScroll)
+        AnimatedVisibility(
+            visible = !discogScrolled,
+            enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(170)),
+            exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically(tween(150))
         ) {
-            LiquidGlidingPillRow(
-                labels = discogLabels,
-                selectedIndex = selectedTabIdx,
-                reduceMotion = reduceMotion,
-                autoScrollState = discogChipScroll,
-                pillHeight = 36.dp,
-                horizontalSpacing = 8.dp,
-                horizontalPadding = 16.dp,
-                onSelect = { idx -> selectedTabIdx = idx },
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
+            val discogChipScroll = rememberScrollState()
+            val discogLabels = remember(tabs) { tabs.map { it.first } }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp)
+                    .horizontalScroll(discogChipScroll)
+            ) {
+                LiquidGlidingPillRow(
+                    labels = discogLabels,
+                    selectedIndex = selectedTabIdx,
+                    reduceMotion = reduceMotion,
+                    autoScrollState = discogChipScroll,
+                    pillHeight = 36.dp,
+                    horizontalSpacing = 8.dp,
+                    horizontalPadding = 16.dp,
+                    onSelect = { idx -> selectedTabIdx = idx },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+        if (discogScrolled) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
         }
 
         // Full list of ALL releases sorted newest year first (no cap/truncation)
@@ -2417,8 +2497,16 @@ private fun CategoryHubOverlay(
 ) {
     val colors = LocalSpofyColors.current
     val accent = remember(hub.accentHex) { Color(hub.accentHex.toInt()) }
+    val hubListState = rememberLazyListState()
+    val showHubSticky by remember {
+        derivedStateOf {
+            hubListState.firstVisibleItemIndex > 0 || hubListState.firstVisibleItemScrollOffset > 220
+        }
+    }
 
+    Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
     LazyColumn(
+        state = hubListState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
@@ -2458,6 +2546,14 @@ private fun CategoryHubOverlay(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .graphicsLayer {
+                            val off = if (hubListState.firstVisibleItemIndex == 0) {
+                                hubListState.firstVisibleItemScrollOffset.toFloat()
+                            } else 360f
+                            val p = (off / 260f).coerceIn(0f, 1f)
+                            alpha = 1f - p * 0.85f
+                            translationY = -off * 0.18f
+                        }
                         .padding(horizontal = 6.dp, vertical = 10.dp)
                 )
             }
@@ -2553,6 +2649,53 @@ private fun CategoryHubOverlay(
                 }
         }
         }
+    }
+    AnimatedVisibility(
+        visible = showHubSticky,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+        exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+        modifier = Modifier.align(Alignment.TopCenter)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(accent.copy(alpha = 0.96f))
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = Color.White)
+            }
+            Text(
+                text = hub.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (hub.tracks.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.accentPrimary)
+                        .tactileClickable(reduceMotion = reduceMotion) {
+                            onPlayTrack(hub.tracks.first(), hub.tracks)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, "Putar semua", tint = colors.onAccent, modifier = Modifier.size(24.dp))
+                }
+            }
+        }
+    }
     }
 }
 

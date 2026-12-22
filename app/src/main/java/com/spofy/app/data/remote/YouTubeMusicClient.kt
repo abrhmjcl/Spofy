@@ -181,35 +181,63 @@ class YouTubeMusicClient(
     suspend fun fetchChartsAndHome(region: String): List<TrackEntity> = withContext(Dispatchers.IO) {
         if (isTemporarilyRateLimited()) return@withContext emptyList()
         ensureInitialized(region)
-        val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+        val norm = region.uppercase(java.util.Locale.ROOT)
+        val country = if (norm == "GLOBAL") "US" else norm
 
-        val chartTracks = runCatching {
-            fetchInnerTubeBrowseTracks(browseId = "FEmusic_charts", countryCode = country)
-        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+        // Official YouTube Music Top 100 chart playlists return 100 ranked tracks so Top 50 stays complete.
+        val chartBrowseCandidates = when (norm) {
+            "GLOBAL" -> listOf("VLPL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i")
+            "US" -> listOf("VLPL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc")
+            else -> listOf("VLPL4fGSI1pDJn5QPpj0R4vVgRWk8sSq549G", "VLPL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE")
+        }
 
-        if (chartTracks.size >= 8 || isTemporarilyRateLimited()) {
-            return@withContext chartTracks.distinctBy { it.externalId }.take(50)
+        val collected = LinkedHashMap<String, TrackEntity>()
+        fun appendUnique(items: List<TrackEntity>) {
+            for (tr in items) {
+                if (collected.size >= 50) break
+                collected.putIfAbsent(tr.externalId, tr)
+            }
+        }
+
+        for (browseId in chartBrowseCandidates) {
+            if (collected.size >= 50 || isTemporarilyRateLimited()) break
+            val plTracks = runCatching {
+                fetchInnerTubeBrowseTracks(browseId = browseId, countryCode = country, maxItems = 120)
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+            appendUnique(plTracks)
+        }
+
+        if (collected.size < 50 && !isTemporarilyRateLimited()) {
+            val chartBrowse = runCatching {
+                fetchInnerTubeBrowseTracks(browseId = "FEmusic_charts", countryCode = country, maxItems = 120)
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+            appendUnique(chartBrowse)
+        }
+
+        if (collected.size >= 50 || isTemporarilyRateLimited()) {
+            return@withContext collected.values.toList().take(50)
         }
 
         val homeTracks = runCatching {
-            fetchInnerTubeBrowseTracks(browseId = "FEmusic_home", countryCode = country)
+            fetchInnerTubeBrowseTracks(browseId = "FEmusic_home", countryCode = country, maxItems = 100)
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+        appendUnique(homeTracks)
 
-        val combined = (chartTracks + homeTracks).distinctBy { it.externalId }
-        if (combined.size >= 8 || isTemporarilyRateLimited()) {
-            return@withContext combined.take(50)
+        if (collected.size >= 50 || isTemporarilyRateLimited()) {
+            return@withContext collected.values.toList().take(50)
         }
 
-        val fallbackQuery = if (region.uppercase() == "ID") "lagu populer indonesia" else "top hits pop"
+        val fallbackQuery = if (norm == "ID") "lagu populer indonesia terbaru" else "top hits global 50"
         val searchFallback = runCatching {
             search(fallbackQuery, SearchFilterMode.SONGS, region).tracks
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+        appendUnique(searchFallback)
 
-        if (searchFallback.isNotEmpty() || isTemporarilyRateLimited()) {
-            return@withContext (combined + searchFallback).distinctBy { it.externalId }.take(50)
+        if (collected.size >= 50 || isTemporarilyRateLimited()) {
+            return@withContext collected.values.toList().take(50)
         }
 
-        runCatching {
+        val kioskTracks = runCatching {
             val kioskList = ServiceList.YouTube.kioskList
             val extractor = kioskList.getExtractorById("trending_music", null)
             extractor.fetchPage()
@@ -219,8 +247,10 @@ class YouTubeMusicClient(
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
             if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
-        }
-            .getOrDefault(emptyList()).take(50)
+        }.getOrDefault(emptyList())
+        appendUnique(kioskTracks)
+
+        collected.values.toList().take(50)
     }
 
     suspend fun fetchSearchSuggestions(
@@ -714,23 +744,20 @@ class YouTubeMusicClient(
         val chunks = buildTranslationChunks(lines, MAX_TRANSLATION_QUERY_CHARS)
         if (chunks.isEmpty()) return@withContext Result.success(List(lines.size) { "" })
 
+        var lastError: Throwable? = null
         for (chunk in chunks) {
             currentCoroutineContext().ensureActive()
-            val joined = chunk.joinToString("\n") { it.text }
-            val translatedChunk = requestMyMemoryTranslation(joined)
-                .getOrElse { return@withContext Result.failure(it) }
-            val splitLines = translatedChunk.split("\n")
-            if (splitLines.size == chunk.size) {
-                chunk.forEachIndexed { pos, seg ->
-                    partsByLine[seg.lineIndex].add(splitLines[pos].trim())
-                }
-            } else {
-                for (seg in chunk) {
-                    currentCoroutineContext().ensureActive()
-                    val single = requestMyMemoryTranslation(seg.text)
-                        .getOrElse { return@withContext Result.failure(it) }
-                    partsByLine[seg.lineIndex].add(single.trim())
-                }
+            val resolved = translateSegmentChunk(chunk)
+            if (resolved.isFailure) {
+                lastError = resolved.exceptionOrNull()
+                if (lastError is kotlinx.coroutines.CancellationException) throw lastError
+                return@withContext Result.failure(
+                    lastError ?: IllegalStateException("Tidak dapat menerjemahkan lirik saat ini.")
+                )
+            }
+            val translatedLines = resolved.getOrThrow()
+            chunk.forEachIndexed { pos, seg ->
+                partsByLine[seg.lineIndex].add(translatedLines[pos].trim())
             }
         }
         currentCoroutineContext().ensureActive()
@@ -757,13 +784,111 @@ class YouTubeMusicClient(
         Result.success(out)
     }
 
-    private suspend fun requestMyMemoryTranslation(text: String): Result<String> {
+    private suspend fun translateSegmentChunk(chunk: List<TranslationSegment>, depth: Int = 0): Result<List<String>> {
+        if (chunk.isEmpty()) return Result.success(emptyList())
+        val joined = chunk.joinToString("\n") { it.text }
+        val primary = requestGoogleTranslateGtx(joined)
+        if (primary.isSuccess) {
+            val split = primary.getOrThrow().split("\n")
+            if (split.size == chunk.size) return Result.success(split)
+        } else if (primary.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+            return Result.failure(primary.exceptionOrNull()!!)
+        }
+
+        val fallback = requestMyMemoryTranslation(joined, langPair = "Autodetect|id")
+            .recoverCatching { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val msg = err.message.orEmpty()
+                if (msg.contains("AUTO", ignoreCase = true) || msg.contains("DISTINCT", ignoreCase = true)) {
+                    requestMyMemoryTranslation(joined, langPair = "en|id").getOrThrow()
+                } else {
+                    throw err
+                }
+            }
+        if (fallback.isSuccess) {
+            val split = fallback.getOrThrow().split("\n")
+            if (split.size == chunk.size) return Result.success(split)
+        } else if (fallback.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+            return Result.failure(fallback.exceptionOrNull()!!)
+        }
+
+        // If a multi-line batch came back with merged/extra newlines, bisect safely (max 4 levels) instead of spamming 40 single-line calls.
+        if (chunk.size > 1 && depth < 4) {
+            val mid = chunk.size / 2
+            val left = translateSegmentChunk(chunk.subList(0, mid), depth + 1)
+                .getOrElse { return Result.failure(it) }
+            val right = translateSegmentChunk(chunk.subList(mid, chunk.size), depth + 1)
+                .getOrElse { return Result.failure(it) }
+            return Result.success(left + right)
+        }
+
+        val rawBest = primary.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            ?: fallback.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        if (rawBest != null) {
+            val collapsed = rawBest.replace(Regex("""\s*\n+\s*"""), " ").trim()
+            return Result.success(List(chunk.size) { idx -> if (idx == 0) collapsed else "" })
+        }
+        val err = fallback.exceptionOrNull() ?: primary.exceptionOrNull()
+            ?: IllegalStateException("Tidak dapat menerjemahkan lirik saat ini.")
+        return Result.failure(err)
+    }
+
+    private suspend fun requestGoogleTranslateGtx(text: String): Result<String> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return Result.success("")
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
         val req = Request.Builder()
-            .url("https://api.mymemory.translated.net/get?q=$encoded&langpair=Autodetect%7Cid")
-            .header("User-Agent", "Spofy/1.0")
+            .url("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=id&dt=t&q=$encoded")
+            .header("User-Agent", "Mozilla/5.0")
+            .get()
+            .build()
+        val call = okHttpClient.newCall(req)
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.success(Result.failure(e)))
+                }
+
+                override fun onResponse(call: okhttp3.Call, resp: okhttp3.Response) {
+                    val outcome = runCatching {
+                        resp.use {
+                            if (!it.isSuccessful) {
+                                throw IllegalStateException("Terjemahan gagal (HTTP ${it.code})")
+                            }
+                            val body = readBoundedBodyString(it.body, MAX_TRANSLATION_BODY_BYTES)
+                            val root = JSONArray(body)
+                            val sentences = root.optJSONArray(0)
+                                ?: throw IllegalStateException("Format terjemahan tidak dikenali")
+                            val sb = StringBuilder()
+                            for (i in 0 until sentences.length()) {
+                                val seg = sentences.optJSONArray(i)?.optString(0).orEmpty()
+                                sb.append(seg)
+                            }
+                            val translated = sb.toString()
+                            if (translated.isBlank()) {
+                                throw IllegalStateException("Hasil terjemahan kosong")
+                            }
+                            translated
+                        }
+                    }
+                    if (cont.isActive) cont.resumeWith(Result.success(outcome))
+                }
+            })
+        }
+    }
+
+    private suspend fun requestMyMemoryTranslation(
+        text: String,
+        langPair: String = "Autodetect|id"
+    ): Result<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return Result.success("")
+        val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+        val pairEncoded = URLEncoder.encode(langPair, StandardCharsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pairEncoded")
+            .header("User-Agent", "Spofy/1.11.4")
             .get()
             .build()
         val call = okHttpClient.newCall(req)
@@ -930,6 +1055,170 @@ class YouTubeMusicClient(
             return@withContext search(artistName, SearchFilterMode.SONGS, region).tracks
         }
         emptyList()
+    }
+
+    suspend fun resolveArtistForTrack(
+        trackId: String?,
+        trackTitle: String?,
+        artistName: String,
+        region: String = "ID"
+    ): ArtistSummary? = withContext(Dispatchers.IO) {
+        val primaryName = artistName.trim()
+        if (primaryName.isBlank()) return@withContext null
+        if (isTemporarilyRateLimited()) return@withContext null
+        ensureInitialized(region)
+        val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+        val videoId = trackId?.trim()?.takeIf { YT_VIDEO_ID_REGEX.matches(it) }
+
+        if (videoId != null) {
+            val fromNext = runCatching {
+                val nextPayload = buildWebRemixContext(country).apply {
+                    put("videoId", videoId)
+                    put("isAudioOnly", true)
+                }
+                val nextJson = postInnerTube("next", nextPayload)
+                if (nextJson != null) extractArtistFromNextJson(nextJson, primaryName) else null
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+            }.getOrNull()
+            if (fromNext != null) return@withContext fromNext
+        }
+
+        val cleanTitle = trackTitle?.trim().orEmpty()
+        if (cleanTitle.isNotBlank() && !isTemporarilyRateLimited()) {
+            val fromSongSearch = runCatching {
+                val payload = buildWebRemixContext(country).apply {
+                    put("query", "$cleanTitle $primaryName")
+                    put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
+                }
+                val json = postInnerTube("search", payload)
+                if (json != null) {
+                    extractArtistFromSongSearchJson(json, videoId, cleanTitle, primaryName)
+                } else null
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+            }.getOrNull()
+            if (fromSongSearch != null) return@withContext fromSongSearch
+        }
+
+        if (isTemporarilyRateLimited()) return@withContext null
+        val candidates = runCatching {
+            search(primaryName, SearchFilterMode.ARTISTS, region).artists
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+        }.getOrDefault(emptyList())
+        if (candidates.isEmpty()) return@withContext null
+
+        candidates
+            .sortedWith(
+                compareByDescending<ArtistSummary> { it.name == primaryName }
+                    .thenByDescending { it.name.equals(primaryName, ignoreCase = true) }
+                    .thenByDescending { it.subscriberCount }
+            )
+            .firstOrNull()
+    }
+
+    private fun extractArtistFromNextJson(nextJson: JSONObject, targetArtist: String): ArtistSummary? {
+        val contents = nextJson
+            .optJSONObject("contents")
+            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+            ?.optJSONObject("tabbedRenderer")
+            ?.optJSONObject("watchNextTabbedResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicQueueRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("playlistPanelRenderer")
+            ?.optJSONArray("contents") ?: return null
+        val firstPanel = contents.optJSONObject(0)?.optJSONObject("playlistPanelVideoRenderer")
+            ?: return null
+        val runs = firstPanel.optJSONObject("longBylineText")?.optJSONArray("runs")
+            ?: firstPanel.optJSONObject("shortBylineText")?.optJSONArray("runs")
+            ?: return null
+        return pickArtistRun(runs, targetArtist)
+    }
+
+    private fun extractArtistFromSongSearchJson(
+        searchJson: JSONObject,
+        targetVideoId: String?,
+        targetTitle: String,
+        targetArtist: String
+    ): ArtistSummary? {
+        val items = ArrayList<JSONObject>()
+        collectResponsiveItems(searchJson, items, 0)
+        var bestFallback: ArtistSummary? = null
+        for (renderer in items) {
+            val vid = renderer.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+            val flexCols = renderer.optJSONArray("flexColumns") ?: continue
+            val rowTitle = extractRunsText(
+                flexCols.optJSONObject(0)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+            )
+            val bylineRuns = flexCols.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+                ?.optJSONArray("runs") ?: continue
+            val picked = pickArtistRun(bylineRuns, targetArtist) ?: continue
+            if (!targetVideoId.isNullOrBlank() && vid == targetVideoId) return picked
+            if (bestFallback == null &&
+                rowTitle.equals(targetTitle, ignoreCase = true) &&
+                picked.name.equals(targetArtist, ignoreCase = true)
+            ) {
+                bestFallback = picked
+            }
+        }
+        return bestFallback
+    }
+
+    private fun collectResponsiveItems(node: Any?, out: MutableList<JSONObject>, depth: Int) {
+        if (depth > MAX_JSON_DEPTH || node == null || out.size >= 15) return
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let {
+                    out.add(it)
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectResponsiveItems(node.opt(keys.next()), out, depth + 1)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectResponsiveItems(node.opt(i), out, depth + 1)
+                }
+            }
+        }
+    }
+
+    private fun pickArtistRun(runs: JSONArray, targetArtist: String): ArtistSummary? {
+        var exactCase: ArtistSummary? = null
+        var exactFold: ArtistSummary? = null
+        var firstChannel: ArtistSummary? = null
+        for (i in 0 until runs.length()) {
+            val run = runs.optJSONObject(i) ?: continue
+            val name = run.optString("text", "").trim()
+            val browse = run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") ?: continue
+            val browseId = browse.optString("browseId", "").trim()
+            if (!browseId.startsWith("UC") || name.isBlank()) continue
+            val url = "https://www.youtube.com/channel/$browseId"
+            val summary = ArtistSummary(
+                id = url,
+                name = name,
+                url = url,
+                artworkUri = null,
+                subscriberCount = 0L
+            )
+            if (firstChannel == null) firstChannel = summary
+            if (exactCase == null && name == targetArtist) exactCase = summary
+            if (exactFold == null && name.equals(targetArtist, ignoreCase = true)) exactFold = summary
+        }
+        return exactCase ?: exactFold ?: firstChannel
     }
 
     suspend fun fetchArtistProfile(
@@ -1613,7 +1902,7 @@ class YouTubeMusicClient(
         collectSearchItemsRecursively(json, filter, tracks, artists, now)
         return SearchBundle(
             tracks = tracks.distinctBy { it.externalId }.take(45),
-            artists = artists.distinctBy { it.name.lowercase() }.take(10)
+            artists = artists.distinctBy { it.id.ifBlank { it.name.lowercase() } }.take(10)
         )
     }
 
@@ -1770,14 +2059,18 @@ class YouTubeMusicClient(
 
     private fun parseSubscriberCount(text: String): Long = parseCompactCount(text)
 
-    private fun fetchInnerTubeBrowseTracks(browseId: String, countryCode: String): List<TrackEntity> {
+    private fun fetchInnerTubeBrowseTracks(
+        browseId: String,
+        countryCode: String,
+        maxItems: Int = 100
+    ): List<TrackEntity> {
         val payload = buildWebRemixContext(countryCode).apply {
             put("browseId", browseId)
         }
         val json = postInnerTube("browse", payload) ?: return emptyList()
         val collected = mutableListOf<TrackEntity>()
         val now = System.currentTimeMillis()
-        collectTracksRecursively(json, collected, now)
+        collectTracksRecursively(json, collected, now, maxItems = maxItems)
         return collected
     }
 
@@ -1785,9 +2078,10 @@ class YouTubeMusicClient(
         node: Any?,
         out: MutableList<TrackEntity>,
         nowMs: Long,
-        depth: Int = 0
+        depth: Int = 0,
+        maxItems: Int = 100
     ) {
-        if (depth > MAX_JSON_DEPTH || out.size >= 60 || node == null) return
+        if (depth > MAX_JSON_DEPTH || out.size >= maxItems || node == null) return
         when (node) {
             is JSONObject -> {
                 if (node.has("musicResponsiveListItemRenderer")) {
@@ -1800,12 +2094,12 @@ class YouTubeMusicClient(
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    collectTracksRecursively(node.opt(key), out, nowMs, depth + 1)
+                    collectTracksRecursively(node.opt(key), out, nowMs, depth + 1, maxItems)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectTracksRecursively(node.opt(i), out, nowMs, depth + 1)
+                    collectTracksRecursively(node.opt(i), out, nowMs, depth + 1, maxItems)
                 }
             }
         }
@@ -2146,6 +2440,7 @@ class YouTubeMusicClient(
             RegexOption.IGNORE_CASE
         )
         val THOUSANDS_GROUP_REGEX = Regex("""^\d{1,3}(?:[.,]\d{3})+$""")
+        val YT_VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
     }

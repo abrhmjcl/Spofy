@@ -870,7 +870,7 @@ private fun ActionSheetRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = tint ?: colors.accentPrimary)
+        Icon(icon, contentDescription = null, tint = tint ?: colors.textPrimary.copy(alpha = 0.88f))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = tint ?: colors.textPrimary)
     }
 }

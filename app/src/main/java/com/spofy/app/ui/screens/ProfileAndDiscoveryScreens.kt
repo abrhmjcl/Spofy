@@ -1,11 +1,18 @@
 package com.spofy.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -33,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,7 +51,9 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -68,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,10 +89,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.io.File
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,6 +138,8 @@ fun ProfileOverlayScreen(
     favoriteCount: Int,
     onBack: () -> Unit,
     onSaveProfile: (name: String, bio: String, accentIndex: Int) -> Unit,
+    onPickAvatar: (Uri) -> Unit = {},
+    onRemoveAvatar: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onManagePlaylists: () -> Unit,
@@ -131,12 +149,31 @@ fun ProfileOverlayScreen(
 ) {
     val colors = LocalSpofyColors.current
     val reduceMotion = LocalReduceMotion.current
+    val context = LocalContext.current
     val isDark = colors.background.luminance() < 0.5f
     var showEditDialog by remember { mutableStateOf(false) }
     val avatarBg = remember(prefs.profileAvatarAccent) { profileAvatarColor(prefs.profileAvatarAccent) }
     val avatarFg = remember(avatarBg) { profileAvatarOnColor(avatarBg) }
     val initials = remember(prefs.profileName) { profileInitials(prefs.profileName) }
+    val avatarFile = remember(prefs.profileAvatarPath, context) {
+        prefs.profileAvatarPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val f = File(raw)
+            if (f.isFile && f.length() > 0L && com.spofy.app.core.security.SecurityGuard.isWithinDirectory(context.filesDir, f)) f else null
+        }
+    }
     val heroTint = avatarBg.copy(alpha = if (isDark) 0.42f else 0.24f)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickAvatar(uri)
+    }
+
+    val profileListState = rememberLazyListState()
+    val showProfileSticky by remember {
+        derivedStateOf {
+            profileListState.firstVisibleItemIndex > 0 || profileListState.firstVisibleItemScrollOffset > 260
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -146,6 +183,7 @@ fun ProfileOverlayScreen(
             .navigationBarsPadding()
     ) {
         LazyColumn(
+            state = profileListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomContentPadding)
         ) {
@@ -182,20 +220,44 @@ fun ProfileOverlayScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            modifier = Modifier.graphicsLayer {
+                                val off = if (profileListState.firstVisibleItemIndex == 0) {
+                                    profileListState.firstVisibleItemScrollOffset.toFloat()
+                                } else 420f
+                                val p = (off / 300f).coerceIn(0f, 1f)
+                                val s = 1f - p * 0.14f
+                                scaleX = s
+                                scaleY = s
+                                alpha = 1f - p * 0.80f
+                                translationY = off * 0.16f
+                            }
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(96.dp)
                                     .clip(CircleShape)
-                                    .background(avatarBg),
+                                    .background(avatarBg)
+                                    .tactileClickable(reduceMotion = reduceMotion) { showEditDialog = true },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = initials,
-                                    style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = avatarFg
-                                )
+                                if (avatarFile != null) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(avatarFile)
+                                            .crossfade(false)
+                                            .build(),
+                                        contentDescription = "Foto profil ${prefs.profileName}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = initials,
+                                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = avatarFg
+                                    )
+                                }
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -411,6 +473,38 @@ fun ProfileOverlayScreen(
                 }
             }
         }
+        AnimatedVisibility(
+            visible = showProfileSticky,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface.copy(alpha = 0.96f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = colors.textPrimary
+                    )
+                }
+                Text(
+                    text = prefs.profileName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
 
     if (showEditDialog) {
@@ -457,16 +551,87 @@ fun ProfileOverlayScreen(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .background(previewBg),
+                            .background(previewBg)
+                            .tactileClickable(reduceMotion = reduceMotion) {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = previewInitials,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                            color = previewFg
-                        )
+                        if (avatarFile != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(avatarFile)
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = "Ganti foto profil",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = previewInitials,
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = previewFg
+                            )
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Foto profil",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.5f)),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (avatarFile != null) "Ganti foto" else "Pilih foto",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                            }
+                            if (avatarFile != null) {
+                                TextButton(
+                                    onClick = onRemoveAvatar,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Hapus",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = "Warna latar profil",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -588,6 +753,12 @@ fun ListeningStatsOverlayScreen(
     val isDark = colors.background.luminance() < 0.5f
     val ranges = remember { listOf(7 to "7 Hari", 30 to "30 Hari", 0 to "Semua") }
     val totalMinutes = (stats.totalListenMs / 60_000L).toInt()
+    val statsListState = rememberLazyListState()
+    val statsScrolled by remember {
+        derivedStateOf {
+            statsListState.firstVisibleItemIndex > 0 || statsListState.firstVisibleItemScrollOffset > 16
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -601,7 +772,7 @@ fun ListeningStatsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(56.dp)
+                .height(if (statsScrolled) 48.dp else 56.dp)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -621,9 +792,12 @@ fun ListeningStatsOverlayScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        AnimatedVisibility(visible = statsScrolled) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
 
         LazyColumn(
+            state = statsListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -793,6 +967,12 @@ fun RecentsOverlayScreen(
     val isDark = colors.background.luminance() < 0.5f
     val grouped = remember(history) { groupHistoryByDay(history) }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val recentsListState = rememberLazyListState()
+    val recentsScrolled by remember {
+        derivedStateOf {
+            recentsListState.firstVisibleItemIndex > 0 || recentsListState.firstVisibleItemScrollOffset > 16
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -806,7 +986,7 @@ fun RecentsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(56.dp)
+                .height(if (recentsScrolled) 48.dp else 56.dp)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -826,7 +1006,9 @@ fun RecentsOverlayScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        AnimatedVisibility(visible = recentsScrolled) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
 
         if (history.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -837,6 +1019,7 @@ fun RecentsOverlayScreen(
             }
         } else {
             LazyColumn(
+                state = recentsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
@@ -965,6 +1148,13 @@ fun FullSettingsOverlayScreen(
         else -> "Pengaturan"
     }
 
+    val settingsMainListState = rememberLazyListState()
+    val settingsScrolled by remember(activeSubPage) {
+        derivedStateOf {
+            activeSubPage == 0 && (settingsMainListState.firstVisibleItemIndex > 0 || settingsMainListState.firstVisibleItemScrollOffset > 16)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -978,7 +1168,7 @@ fun FullSettingsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (prefs.darkTheme) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(56.dp)
+                .height(if (settingsScrolled) 48.dp else 56.dp)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -998,7 +1188,9 @@ fun FullSettingsOverlayScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        AnimatedVisibility(visible = settingsScrolled || activeSubPage != 0) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
 
         AnimatedContent(
             targetState = activeSubPage,
@@ -1017,6 +1209,7 @@ fun FullSettingsOverlayScreen(
         ) { page ->
             when (page) {
                 0 -> LazyColumn(
+                    state = settingsMainListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 18.dp, bottom = bottomContentPadding)
                 ) {

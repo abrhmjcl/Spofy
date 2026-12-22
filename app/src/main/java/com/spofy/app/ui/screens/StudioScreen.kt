@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -98,6 +99,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -402,12 +404,19 @@ fun StudioScreen(
     val hasBothDecks = studioState.deckATrack != null && studioState.deckBTrack != null
 
     // Inline expandable accordion replaces the bottom floating sheet so Deck A/B stays visible.
+    val studioListState = rememberLazyListState()
+    val studioScrolled by remember {
+        derivedStateOf {
+            studioListState.firstVisibleItemIndex > 0 || studioListState.firstVisibleItemScrollOffset > 80
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
     ) {
         LazyColumn(
+            state = studioListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 12.dp,
@@ -930,6 +939,18 @@ fun StudioScreen(
                     }
                 }
             }
+        AnimatedVisibility(
+            visible = studioScrolled,
+            enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { -it / 2 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = colors.divider,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         }
 
     // Elevated opaque modal bottom sheet for transition options (clean scrim, zero bleed-through over Deck A/B)

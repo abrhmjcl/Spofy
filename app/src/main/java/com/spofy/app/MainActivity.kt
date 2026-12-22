@@ -114,8 +114,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -172,6 +174,7 @@ import com.spofy.app.ui.SpofyViewModel
 import com.spofy.app.ui.components.LikedGradientSquareBadge
 import com.spofy.app.ui.components.PlaylistCollageArtwork
 import com.spofy.app.ui.components.ProfileAvatarButton
+import com.spofy.app.ui.components.ProfileAvatarImageOrLogo
 import com.spofy.app.ui.components.SoftLiquidDroplet
 import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.SpofyInputField
@@ -183,10 +186,14 @@ import com.spofy.app.ui.components.rememberSmoothPositionMs
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import com.spofy.app.ui.components.resolveActiveLyricIndex
 import com.spofy.app.ui.components.tactileClickable
+import com.spofy.app.ui.screens.AddArtistPickerOverlay
+import com.spofy.app.ui.screens.CreatePlaylistNameOverlay
 import com.spofy.app.ui.screens.DiagnosticsAndEqSheetContent
 import com.spofy.app.ui.screens.FavoritesDetailOverlay
 import com.spofy.app.ui.screens.FullSettingsOverlayScreen
@@ -307,6 +314,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
     val playlistRecommendationsLoading by viewModel.playlistRecommendationsLoading.collectAsStateWithLifecycle()
     val autoQueueLoading by viewModel.autoQueueLoading.collectAsStateWithLifecycle()
+    val artistPickerResults by viewModel.artistPickerResults.collectAsStateWithLifecycle()
+    val artistPickerLoading by viewModel.artistPickerLoading.collectAsStateWithLifecycle()
+    val artistPickerError by viewModel.artistPickerError.collectAsStateWithLifecycle()
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val homeListState = rememberLazyListState()
@@ -327,6 +337,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var showStatsOverlay by rememberSaveable { mutableStateOf(false) }
     var showRecentsOverlay by rememberSaveable { mutableStateOf(false) }
     var showFullSettingsOverlay by rememberSaveable { mutableStateOf(false) }
+    var showCreatePlaylistOverlay by rememberSaveable { mutableStateOf(false) }
+    var createPlaylistInitialMixed by rememberSaveable { mutableStateOf(false) }
+    var showAddArtistOverlay by rememberSaveable { mutableStateOf(false) }
+    var dockHeightPx by remember { mutableIntStateOf(0) }
     var lastOverlayIsPlaylist by remember { mutableStateOf(false) }
     var lastOverlayPlaylistId by remember { mutableStateOf<String?>(null) }
     var isEditingPlaylistOverlay by remember { mutableStateOf(false) }
@@ -391,6 +405,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         (queue + localTracks + mixExports + homeState.tracks).distinctBy { it.id }
     }
 
+    val dockHazeState = remember { HazeState() }
+    val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    val dockArtworkRotationState = rememberSaveable { mutableFloatStateOf(0f) }
+
     CompositionLocalProvider(
         LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING)
     ) {
@@ -401,6 +419,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         showRecentsOverlay ||
         showFullSettingsOverlay ||
         showFavoritesView ||
+        showCreatePlaylistOverlay ||
+        showAddArtistOverlay ||
         isEditingPlaylistOverlay ||
         activeTransitionCtx != null ||
         searchState.detailTitle != null ||
@@ -419,6 +439,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 SpofyDrawerContent(
                     isDrawerOpen = drawerState.targetValue == DrawerValue.Open || drawerState.currentValue == DrawerValue.Open,
                     profileName = prefs.profileName,
+                    profileAvatarPath = prefs.profileAvatarPath,
                     onViewProfile = {
                         scope.launch { drawerState.close() }
                         showProfileOverlay = true
@@ -472,7 +493,6 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 168.dp
                 else -> navBarInsetDp + 104.dp
             }
-            val dockExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
             LaunchedEffect(isDockExpanded, hasMiniPlayer, reduceMotion) {
                 val target = if (!hasMiniPlayer || isDockExpanded) 1f else 0f
                 if (reduceMotion) {
@@ -529,7 +549,6 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     )
                 }
 
-                val dockHazeState = remember { HazeState() }
                 Box(
                     modifier = Modifier
                         .weight(if (isDesktopTwoPane) 0.62f else 1f)
@@ -576,6 +595,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         bottomReserve = bottomReserve,
                                         profileName = prefs.profileName,
                                         profileAvatarAccent = prefs.profileAvatarAccent,
+                                        profileAvatarPath = prefs.profileAvatarPath,
                                         playlists = playlists,
                                         playlistTracksMap = allPlaylistTracksMap,
                                         recentHistory = recentHistory,
@@ -636,6 +656,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         bottomReserve = bottomReserve,
                                         profileName = prefs.profileName,
                                         profileAvatarAccent = prefs.profileAvatarAccent,
+                                        profileAvatarPath = prefs.profileAvatarPath,
                                         categoryHubState = categoryHubState,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
                                         onOpenCategoryHub = viewModel::openSearchCategoryHub,
@@ -678,7 +699,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         selectedPlaylistTracks = selectedPlaylistTracks,
                                         playlistTracksMap = allPlaylistTracksMap,
                                         favoriteTracks = favoriteTracks,
+                                        followedArtists = prefs.followedArtists,
                                         offlineAssets = offlineAssets,
+                                        offlineTrackOrder = prefs.offlineTrackOrder,
                                         localTracks = localTracks,
                                         mixExports = mixExports,
                                         cacheQuotaBytes = prefs.cacheQuotaBytes,
@@ -688,7 +711,20 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         bottomReserve = bottomReserve,
                                         profileName = prefs.profileName,
                                         profileAvatarAccent = prefs.profileAvatarAccent,
+                                        profileAvatarPath = prefs.profileAvatarPath,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
+                                        onOpenCreatePlaylistOverlay = { mixed ->
+                                            createPlaylistInitialMixed = mixed
+                                            showCreatePlaylistOverlay = true
+                                        },
+                                        onOpenAddArtistOverlay = { showAddArtistOverlay = true },
+                                        onUnfollowArtist = { artistName ->
+                                            viewModel.saveFollowedArtists(
+                                                prefs.followedArtists.filterNot {
+                                                    it.name.equals(artistName, ignoreCase = true)
+                                                }
+                                            )
+                                        },
                                         onCreatePlaylist = viewModel::createPlaylist,
                                         onRenamePlaylist = viewModel::renamePlaylist,
                                         onSelectPlaylist = viewModel::selectPlaylist,
@@ -696,7 +732,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onMovePlaylistTrack = viewModel::movePlaylistEntry,
                                         onRemovePlaylistTrack = viewModel::removePlaylistEntry,
                                         onDownloadTracksOffline = viewModel::pinTracksOffline,
-                                        onDeleteOfflineAsset = viewModel::unpinOrDeleteOffline,
+                                        onDeleteOfflineAsset = { id ->
+                                            val title = offlineAssets.firstOrNull { it.asset.trackId == id }?.title
+                                            viewModel.unpinOrDeleteOffline(id, title)
+                                        },
+                                        onMoveOfflineOrder = viewModel::saveOfflineTrackOrder,
+                                        onPlayOfflineTrack = viewModel::playOfflineTrack,
                                         onClearUnpinnedCache = viewModel::clearUnpinnedCache,
                                         onScanMediaStore = viewModel::scanDeviceMediaStore,
                                         onScanSafTree = viewModel::scanSafFolder,
@@ -879,6 +920,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
+                                .onSizeChanged { dockHeightPx = it.height }
                                 .windowInsetsPadding(WindowInsets.navigationBars)
                                 .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp)
                         ) {
@@ -911,6 +953,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     reduceMotion = reduceMotion,
                                     tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay && searchState.detailTitle == null && activeTransitionCtx == null,
                                     expandProgressState = dockExpandAnim.asState(),
+                                    artworkRotationState = dockArtworkRotationState,
                                     hazeState = dockHazeState,
                                     onSelectTab = {
                                         isDockExpanded = true
@@ -1113,7 +1156,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 },
                 isFavorite = target.id in favoriteTrackIds,
                 onToggleFavorite = { viewModel.toggleFavorite(target) },
-                onOpenArtist = { viewModel.openArtistByName(target.artist) },
+                onOpenArtist = { viewModel.openArtistForTrack(target) },
                 removeFromPlaylistLabel = plCtx?.let { "Hapus dari ${it.third}" },
                 onRemoveFromPlaylist = plCtx?.let { (entryId, trackTitle, playlistName) ->
                     {
@@ -1337,6 +1380,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             favoriteCount = favoriteTracks.size,
             onBack = { showProfileOverlay = false },
             onSaveProfile = viewModel::updateProfile,
+            onPickAvatar = viewModel::updateProfileAvatar,
+            onRemoveAvatar = viewModel::clearProfileAvatar,
             onOpenSettings = { showProfileOverlay = false; showFullSettingsOverlay = true },
             onOpenPlaylist = { plId ->
                 showProfileOverlay = false
@@ -1416,6 +1461,52 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             history = recentHistory,
             onBack = { showRecentsOverlay = false },
             onPlayTrack = { tr -> viewModel.playTrack(tr) }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showCreatePlaylistOverlay,
+        enter = if (reduceMotion) fadeIn(tween(1)) else fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.96f),
+        exit = if (reduceMotion) fadeOut(tween(1)) else fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.96f),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        CreatePlaylistNameOverlay(
+            defaultNumber = playlists.size + 1,
+            reduceMotion = reduceMotion,
+            initialIsMixed = createPlaylistInitialMixed,
+            onDismiss = { showCreatePlaylistOverlay = false },
+            onCreate = { name, isMixed ->
+                viewModel.createPlaylist(name, isMixed)
+                showCreatePlaylistOverlay = false
+            }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showAddArtistOverlay,
+        enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+            initialOffsetY = { (it * 0.25f).toInt() }
+        ) + fadeIn(tween(180)),
+        exit = if (reduceMotion) fadeOut(tween(1)) else slideOutVertically(
+            animationSpec = tween(160),
+            targetOffsetY = { (it * 0.25f).toInt() }
+        ) + fadeOut(tween(140)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        AddArtistPickerOverlay(
+            existingFollowed = prefs.followedArtists,
+            candidates = artistPickerResults,
+            isLoading = artistPickerLoading,
+            errorMessage = artistPickerError,
+            reduceMotion = reduceMotion,
+            onSearchQueryChange = viewModel::searchArtistsForPicker,
+            onRetry = viewModel::searchArtistsForPicker,
+            onSave = { selected ->
+                viewModel.saveFollowedArtists(selected)
+                showAddArtistOverlay = false
+            },
+            onDismiss = { showAddArtistOverlay = false }
         )
     }
 
@@ -1550,12 +1641,33 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val isBannerDesktop = screenWidthDp >= 840
     val isBannerTabletRail = screenWidthDp in 600..839
+    val overlayCoversBottomDock = showNowPlayingSheet ||
+        showProfileOverlay ||
+        showStatsOverlay ||
+        showRecentsOverlay ||
+        showFullSettingsOverlay ||
+        showCreatePlaylistOverlay ||
+        showAddArtistOverlay ||
+        isEditingPlaylistOverlay ||
+        activeTransitionCtx != null ||
+        searchState.detailTitle != null
+    val bannerDensity = LocalDensity.current
+    val navInsetBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val measuredDockHeightDp = with(bannerDensity) { dockHeightPx.toDp() }
     val bannerBottomPadding = when {
-        showNowPlayingSheet -> 28.dp
-        isBannerDesktop -> 16.dp
-        isBannerTabletRail -> if (activeTrack != null) 96.dp else 16.dp
-        else -> if (activeTrack != null) 168.dp else 90.dp
+        overlayCoversBottomDock -> 18.dp
+        isBannerDesktop -> 18.dp
+        isBannerTabletRail -> if (activeTrack != null) {
+            (measuredDockHeightDp - navInsetBottomDp + 8.dp).coerceIn(76.dp, 120.dp)
+        } else 18.dp
+        activeTrack != null -> {
+            // Follow the visual top of the morphing mini-player puck instead of the fixed 136dp Box height
+            val liftP = (dockExpandAnim.value.coerceIn(0f, 1f) / 0.45f).coerceIn(0f, 1f)
+            (80f + 72f * liftP).dp
+        }
+        else -> 80.dp
     }
+    val bannerHazeState = if (!overlayCoversBottomDock && !isBannerDesktop) dockHazeState else null
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = statusBanner != null,
@@ -1564,11 +1676,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 16.dp, end = 16.dp, bottom = bannerBottomPadding)
+                .padding(start = 14.dp, end = 14.dp, bottom = bannerBottomPadding)
         ) {
             statusBanner?.let { msg ->
                 StatusBannerPill(
                     message = msg,
+                    hazeState = bannerHazeState,
                     onDismiss = viewModel::dismissBanner
                 )
             }
@@ -1582,6 +1695,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
 private fun SpofyDrawerContent(
     isDrawerOpen: Boolean,
     profileName: String,
+    profileAvatarPath: String? = null,
     onViewProfile: () -> Unit,
     onRecentPlayed: () -> Unit,
     onOpenStats: () -> Unit,
@@ -1628,19 +1742,15 @@ private fun SpofyDrawerContent(
                 .tactileClickable(reduceMotion = reduceMotion, onClick = onViewProfile)
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.spofy_logo),
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier
-                    .size(48.dp)
-                    .graphicsLayer {
-                        val p = (drawerProgress.value / 0.55f).coerceIn(0f, 1f)
-                        val s = 0.88f + 0.12f * p
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .clip(CircleShape)
+            ProfileAvatarImageOrLogo(
+                avatarPath = profileAvatarPath,
+                size = 48.dp,
+                modifier = Modifier.graphicsLayer {
+                    val p = (drawerProgress.value / 0.55f).coerceIn(0f, 1f)
+                    val s = 0.88f + 0.12f * p
+                    scaleX = s
+                    scaleY = s
+                }
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -1733,6 +1843,7 @@ private fun LiquidMorphingBottomDock(
     reduceMotion: Boolean,
     tickersActive: Boolean,
     expandProgressState: androidx.compose.runtime.State<Float>,
+    artworkRotationState: MutableFloatState? = null,
     hazeState: HazeState? = null,
     onSelectTab: (SpofyTab) -> Unit,
     onOpenNowPlaying: () -> Unit,
@@ -1753,6 +1864,28 @@ private fun LiquidMorphingBottomDock(
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
     val isError = playbackState.state == PlaybackLifecycleState.ERROR
+
+    // Continuous vinyl rotation for collapsed circular puck; freezes at exact angle when paused
+    // and preserves angle across scroll expand/collapse and recompositions.
+    val isPuckCollapsed by remember {
+        derivedStateOf { expandProgressState.value < 0.35f }
+    }
+    LaunchedEffect(artworkRotationState, isPlaying, hasTrack, tickersActive, reduceMotion, isPuckCollapsed) {
+        val rotState = artworkRotationState ?: return@LaunchedEffect
+        if (!isPlaying || !hasTrack || !tickersActive || reduceMotion || !isPuckCollapsed) {
+            return@LaunchedEffect
+        }
+        var lastNanos = 0L
+        val degreesPerSec = 24f // 15s per full revolution
+        while (true) {
+            val frameNanos = withFrameNanos { it }
+            if (lastNanos != 0L) {
+                val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                rotState.floatValue = (rotState.floatValue + degreesPerSec * dtSec) % 360f
+            }
+            lastNanos = frameNanos
+        }
+    }
 
     // Single layout pass drives both navbar width & mini-player puck->capsule morph without parent relayouts!
     Box(
@@ -1868,6 +2001,15 @@ private fun LiquidMorphingBottomDock(
                                 }
                                 shape = artClipCache.lastShape
                                 clip = true
+                                val rotState = artworkRotationState
+                                if (rotState != null) {
+                                    val rawDeg = rotState.floatValue % 360f
+                                    val signedDeg = if (rawDeg > 180f) rawDeg - 360f else rawDeg
+                                    val spinWeight = (1f - widthP * 2.5f).coerceIn(0f, 1f)
+                                    rotationZ = signedDeg * spinWeight
+                                } else {
+                                    rotationZ = 0f
+                                }
                             }
                             .background(colors.surfaceMuted),
                         contentAlignment = Alignment.Center
@@ -2707,43 +2849,78 @@ private fun SpofyNavigationRail(
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun StatusBannerPill(
     message: String,
+    hazeState: HazeState? = null,
     onDismiss: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
+    val isDark = colors.background.luminance() < 0.5f
+    val bannerShape = remember { RoundedCornerShape(12.dp) }
+    val bannerHazeStyle = remember(isDark, colors.background) {
+        if (isDark) {
+            HazeStyle(
+                backgroundColor = colors.background,
+                tints = listOf(HazeTint(Color(0xA6181A1E))),
+                blurRadius = 20.dp,
+                noiseFactor = 0f,
+                fallbackTint = HazeTint(Color(0xE6222428))
+            )
+        } else {
+            HazeStyle(
+                backgroundColor = colors.background,
+                tints = listOf(HazeTint(Color(0xD8F2F5FA))),
+                blurRadius = 20.dp,
+                noiseFactor = 0f,
+                fallbackTint = HazeTint(Color(0xF0F2F5FA))
+            )
+        }
+    }
+    val textColor = if (isDark) Color.White else colors.textPrimary
+    val closeTint = if (isDark) Color.White.copy(alpha = 0.80f) else colors.textSecondary
 
-    Surface(
-        color = colors.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, colors.divider),
-        shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(bannerShape)
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(state = hazeState, style = bannerHazeStyle) {
+                        inputScale = HazeInputScale.Fixed(0.5f)
+                    }
+                } else {
+                    Modifier.background(
+                        color = if (isDark) Color(0xE6222428) else Color(0xF0F2F5FA),
+                        shape = bannerShape
+                    )
+                }
+            )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textPrimary,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = textColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Tutup pemberitahuan",
-                    tint = colors.textSecondary,
+                    tint = closeTint,
                     modifier = Modifier.size(18.dp)
                 )
             }
