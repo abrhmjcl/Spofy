@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -109,6 +110,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +119,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -940,7 +943,7 @@ fun FavoritesDetailOverlay(
         controller?.isAppearanceLightStatusBars = false
         onDispose {
             if (prevLight != null) {
-                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightStatusBars = prevLight
             }
         }
     }
@@ -976,6 +979,7 @@ fun FavoritesDetailOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
     ) {
         LazyColumn(
@@ -1023,6 +1027,18 @@ fun FavoritesDetailOverlay(
                             leadingIcon = {
                                 Icon(Icons.Rounded.Search, null, tint = Color.White.copy(alpha = 0.90f), modifier = Modifier.size(18.dp))
                             },
+                            trailingIcon = if (favSearchQuery.isNotEmpty()) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Hapus filter",
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { favSearchQuery = "" }
+                                    )
+                                }
+                            } else null,
                             modifier = Modifier.weight(1f)
                         )
                         Box(
@@ -1256,7 +1272,7 @@ fun PlaylistDetailOverlay(
     var playlistSearchQuery by remember(playlistId) { mutableStateOf("") }
     var playlistSortMode by remember(playlistId) { mutableIntStateOf(0) } // 0=Default, 1=Title, 2=Artist
     var playlistPendingDelete by remember { mutableStateOf<PlaylistEntity?>(null) }
-    var lastRemoveTapMs by remember { mutableStateOf(0L) }
+    var lastRemoveTapMs by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
     val showStickyHeader by remember {
         derivedStateOf {
@@ -1326,9 +1342,25 @@ fun PlaylistDetailOverlay(
     val onHeroSecondary = if (isMixedMode || isDark) Color.White.copy(alpha = 0.78f) else colors.textSecondary
     val heroPillBg = if (isMixedMode || isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
 
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view, isMixedMode) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLight = controller?.isAppearanceLightStatusBars
+        if (isMixedMode) {
+            controller?.isAppearanceLightStatusBars = false
+        }
+        onDispose {
+            if (isMixedMode && prevLight != null) {
+                controller.isAppearanceLightStatusBars = prevLight
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
     ) {
         LazyColumn(
@@ -1831,7 +1863,7 @@ fun PlaylistDetailOverlay(
                                             Icon(
                                                 imageVector = Icons.Rounded.ChevronRight,
                                                 contentDescription = "Edit transisi",
-                                                tint = colors.textSecondary,
+                                                tint = Color.White.copy(alpha = 0.78f),
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -1928,6 +1960,10 @@ fun PlaylistDetailOverlay(
     }
 
     // Spotify 1:1 full-screen Edit playlist overlay (media_1797742959600_f48da2e6.jpg)
+    var editSessionNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isEditingPlaylist) {
+        if (isEditingPlaylist) editSessionNonce++
+    }
     AnimatedVisibility(
         visible = isEditingPlaylist,
         enter = if (reduceMotion) fadeIn(tween(1)) else slideInVertically(tween(240)) { it / 5 } + fadeIn(tween(200)),
@@ -1935,7 +1971,7 @@ fun PlaylistDetailOverlay(
         modifier = Modifier.fillMaxSize()
     ) {
         EditPlaylistOverlay(
-            playlistId = playlistId,
+            playlistId = "$playlistId#$editSessionNonce",
             initialRows = selectedPlaylistTracks,
             reduceMotion = reduceMotion,
             onPreviewTrack = { tr, previewQueue -> onPlayTrack(tr, previewQueue, null, blendSec) },
@@ -2068,7 +2104,7 @@ fun PlaylistDetailOverlay(
             selectedPlaylistTracks.map { it.track.id }.toSet()
         }
         var pendingAddedIds by remember(playlistId) { mutableStateOf<Set<String>>(emptySet()) }
-        var lastAddTapMs by remember { mutableStateOf(0L) }
+        var lastAddTapMs by remember { mutableLongStateOf(0L) }
         var inSheetFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // msg, isSuccess
         var feedbackSeq by remember { mutableIntStateOf(0) }
 
@@ -2421,6 +2457,7 @@ private fun EditPlaylistOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
     ) {
         // Spotify flat #1F1F1F top bar: back arrow, centered Edit playlist, right Simpan

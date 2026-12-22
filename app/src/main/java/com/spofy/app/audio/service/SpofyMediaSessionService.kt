@@ -88,8 +88,20 @@ class SpofyMediaSessionService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val navListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
         // Expose Next/Previous controls in the Media3 notification & lockscreen because queue management lives in SpofyViewModel.
         val navForwardingPlayer = object : ForwardingPlayer(exoPlayer) {
+            override fun addListener(listener: Player.Listener) {
+                navListeners.add(listener)
+                super.addListener(listener)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                navListeners.remove(listener)
+                super.removeListener(listener)
+            }
+
             override fun getAvailableCommands(): Player.Commands {
                 val builder = super.getAvailableCommands().buildUpon()
                 if (container.canSkipNext) {
@@ -141,6 +153,14 @@ class SpofyMediaSessionService : MediaSessionService() {
             }
         }
 
+        container.onQueueNavAvailabilityChanged = {
+            mainHandler.post {
+                val cmds = navForwardingPlayer.availableCommands
+                navListeners.forEach { listener ->
+                    runCatching { listener.onAvailableCommandsChanged(cmds) }
+                }
+            }
+        }
         mediaSession = MediaSession.Builder(this, navForwardingPlayer).build()
     }
 
@@ -166,6 +186,7 @@ class SpofyMediaSessionService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        (application as? SpofyApplication)?.container?.onQueueNavAvailabilityChanged = null
         mediaSession?.run {
             player.release()
             release()

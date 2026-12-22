@@ -115,6 +115,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -212,6 +213,14 @@ fun NowPlayingPane(
     onSkipNext: () -> Unit,
     onSkipPrev: () -> Unit,
     onCycleMode: () -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onRemoveQueueItem: (String) -> Unit,
+    onPinOffline: (TrackEntity) -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onAdjustLyricOffset: (Int) -> Unit,
+    onPlayQueueTrack: (TrackEntity) -> Unit,
+    modifier: Modifier = Modifier,
+    onMoveQueueItemById: ((String, String?) -> Unit)? = null,
     onToggleShuffle: () -> Unit = onCycleMode,
     onCycleRepeat: () -> Unit = onCycleMode,
     sleepTimerRemainingMs: Long? = null,
@@ -219,14 +228,7 @@ fun NowPlayingPane(
     onSetSleepTimerMinutes: (Int) -> Unit = {},
     onSetSleepTimerEndOfTrack: () -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
-    onPinOffline: (TrackEntity) -> Unit,
-    onOpenDiagnostics: () -> Unit,
-    onAdjustLyricOffset: (Int) -> Unit,
     onToggleTranslateLyrics: () -> Unit = {},
-    onPlayQueueTrack: (TrackEntity) -> Unit,
-    onMoveQueueItem: (Int, Int) -> Unit,
-    onMoveQueueItemById: ((String, String?) -> Unit)? = null,
-    onRemoveQueueItem: (String) -> Unit,
     playlists: List<PlaylistEntity> = emptyList(),
     isFavorite: Boolean = false,
     isSaved: Boolean = isFavorite,
@@ -236,8 +238,7 @@ fun NowPlayingPane(
     onCreatePlaylistAndAdd: (String, TrackEntity) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
     positionMsFlow: StateFlow<Long>? = null,
-    autoQueueLoading: Boolean = false,
-    modifier: Modifier = Modifier
+    autoQueueLoading: Boolean = false
 ) {
     val colors = LocalSpofyColors.current
     val upcomingCount = remember(queue, track?.id) {
@@ -249,6 +250,19 @@ fun NowPlayingPane(
     }
     var innerTab by remember { mutableIntStateOf(0) } // 0 = Spotify Liquid Player, 1 = Full Lyrics, 2 = Queue
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val prevLight = controller?.isAppearanceLightStatusBars
+        controller?.isAppearanceLightStatusBars = false
+        onDispose {
+            if (prevLight != null) {
+                controller.isAppearanceLightStatusBars = prevLight
+            }
+        }
+    }
 
     BackHandler(enabled = showDismissHandle && innerTab != 0) {
         innerTab = 0
@@ -345,7 +359,16 @@ fun NowPlayingPane(
                 midColorState = ambientMidState,
                 modifier = Modifier.fillMaxSize()
             )
-            if (innerTab == 1 && !artUrl.isNullOrBlank()) {
+            var keepLyricsArtMounted by remember { mutableStateOf(innerTab == 1) }
+            LaunchedEffect(innerTab) {
+                if (innerTab == 1) {
+                    keepLyricsArtMounted = true
+                } else {
+                    delay(if (reduceMotion) 10L else 220L)
+                    keepLyricsArtMounted = false
+                }
+            }
+            if ((innerTab == 1 || keepLyricsArtMounted) && !artUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(artUrl)
@@ -383,15 +406,8 @@ fun NowPlayingPane(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .let {
-                    if (showDismissHandle) {
-                        it
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                    } else {
-                        it
-                    }
-                }
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
             // 1:1 Spotify Now Playing Top Bar (stays steady so artwork never jumps when opening Antrean)
             Row(
@@ -713,15 +729,8 @@ fun NowPlayingPane(
                 ) + fadeOut(tween(140)),
                 modifier = Modifier
                     .fillMaxSize()
-                    .let {
-                        if (showDismissHandle) {
-                            it
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                        } else {
-                            it
-                        }
-                    }
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
             ) {
                 QueueTabContent(
                     activeTrack = track,
@@ -1779,7 +1788,7 @@ private fun QueueTabContent(
     val sheetScope = rememberCoroutineScope()
     val expandFraction = remember { Animatable(0f) } // 0f = half-screen, 1f = full-screen
     var handleDragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var lastSwapWallMs by remember { mutableStateOf(0L) }
+    var lastSwapWallMs by remember { mutableLongStateOf(0L) }
     val maxAutoScrollEdgePx = remember(density) { with(density) { 22.dp.toPx() } }
     val collapsedAutoMinPxPerSec = remember(density) { with(density) { 22.dp.toPx() } }
     val collapsedAutoMaxPxPerSec = remember(density) { with(density) { 76.dp.toPx() } }
@@ -1960,7 +1969,20 @@ private fun QueueTabContent(
                                         }
                                     }
                                 },
-                                onDragCancel = { handleDragOffsetPx = 0f }
+                                onDragCancel = {
+                                    handleDragOffsetPx = 0f
+                                    val snapTarget = if (expandFraction.value >= 0.4f) 1f else 0f
+                                    sheetScope.launch {
+                                        if (reduceMotion) {
+                                            expandFraction.snapTo(snapTarget)
+                                        } else {
+                                            expandFraction.animateTo(
+                                                snapTarget,
+                                                spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                }
                             )
                         }
                         .clickable {
@@ -2172,9 +2194,10 @@ private fun QueueTabContent(
                         ) { _, item ->
                             val isDragged = draggedTrackId == item.id
                             val itemKey = "q_${item.id}"
+                            val latestDraggedTrackId by rememberUpdatedState(draggedTrackId)
                             val dismissState = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { valState ->
-                                    if (draggedTrackId == null && valState == SwipeToDismissBoxValue.EndToStart) {
+                                    if (latestDraggedTrackId == null && valState == SwipeToDismissBoxValue.EndToStart) {
                                         onRemove(item.id)
                                         true
                                     } else {
@@ -2717,29 +2740,14 @@ private fun PlayerLyricsPreviewLines(
                         fontWeight = FontWeight.Bold
                     )
                     if (isSynced) {
-                        val dur = (lineObj.endMs - lineObj.startMs).coerceAtLeast(1L)
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = lineText,
-                                style = style,
-                                color = Color.White.copy(alpha = 0.45f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = lineText,
-                                style = style,
-                                color = Color.White,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.drawWithContent {
-                                    val p = ((effectivePosState.value - lineObj.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                                    clipRect(right = size.width * p) {
-                                        this@drawWithContent.drawContent()
-                                    }
-                                }
-                            )
-                        }
+                        ActiveKaraokeLyricText(
+                            text = lineText,
+                            startMs = lineObj.startMs,
+                            endMs = lineObj.endMs,
+                            effectivePosState = effectivePosState,
+                            style = style,
+                            maxLines = 2
+                        )
                     } else {
                         Text(
                             text = lineText,
@@ -2773,7 +2781,8 @@ private fun ActiveKaraokeLyricText(
     startMs: Long,
     endMs: Long,
     effectivePosState: State<Long>,
-    style: androidx.compose.ui.text.TextStyle
+    style: androidx.compose.ui.text.TextStyle,
+    maxLines: Int = Int.MAX_VALUE
 ) {
     val lineDuration = (endMs - startMs).coerceAtLeast(1L)
     val lineProgress = ((effectivePosState.value - startMs).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
@@ -2796,7 +2805,12 @@ private fun ActiveKaraokeLyricText(
             }
         }
     }
-    Text(text = annotated, style = style)
+    Text(
+        text = annotated,
+        style = style,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable

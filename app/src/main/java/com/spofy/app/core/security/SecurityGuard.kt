@@ -3,6 +3,7 @@ package com.spofy.app.core.security
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
+import java.util.Locale
 
 /**
  * Centralized application security guards:
@@ -44,7 +45,7 @@ object SecurityGuard {
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         if (uri.rawUserInfo != null || uri.userInfo != null) return false
         if (uri.port != -1 && uri.port != 443) return false
-        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
         if (host.isEmpty()) return false
         val allowlisted = host in EXACT_REMOTE_HOSTS || ALLOWED_REMOTE_DOMAINS.any { domain ->
             host == domain || host.endsWith(".$domain")
@@ -68,13 +69,13 @@ object SecurityGuard {
         val trimmed = rawUri.trim()
         if (containsNullByte(trimmed)) return false
         val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return false
-        val scheme = parsed.scheme?.lowercase() ?: return false
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return false
         return when (scheme) {
             "https" -> isSafeRemoteHttpsUrl(trimmed, resolveDns = false)
             "content" -> {
                 if (parsed.rawUserInfo != null || parsed.userInfo != null) return false
                 if (parsed.port != -1) return false
-                val authority = parsed.authority?.lowercase() ?: return false
+                val authority = parsed.authority?.lowercase(Locale.ROOT) ?: return false
                 authority in ALLOWED_CONTENT_AUTHORITIES
             }
             "file" -> {
@@ -128,6 +129,8 @@ object SecurityGuard {
                 if ((b0 and 0xFE) == 0xFC) return true
                 // 6to4 2002::/16
                 if (b0 == 0x20 && b1 == 0x02) return true
+                // Teredo 2001:0000::/32
+                if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return true
                 // IPv6 documentation 2001:db8::/32
                 if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true
                 // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48

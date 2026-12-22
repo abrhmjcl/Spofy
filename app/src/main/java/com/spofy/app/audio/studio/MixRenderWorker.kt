@@ -42,6 +42,7 @@ class MixRenderWorker(
             .coerceIn(0, DualDeckStudioEngine.MAX_EXPORT_TAIL_SECONDS)
         val deckAId = inputData.getString(KEY_DECK_A_TRACK_ID)
         val deckBId = inputData.getString(KEY_DECK_B_TRACK_ID)
+        val chartRegion = inputData.getString(KEY_REGION)?.takeIf { it in setOf("ID", "US", "GLOBAL") } ?: "ID"
 
         val liveSnap = studio.captureRenderSnapshot()
         val renderSnapshot = if (liveSnap != null &&
@@ -56,14 +57,14 @@ class MixRenderWorker(
                 return Result.failure(workDataOf(KEY_ERROR to "Data lagu Deck A/B tidak ditemukan untuk render ulang."))
             }
             val bufA = try {
-                studio.decodeTrackForWorker(isDeckA = true, track = trackA, shouldCancel = { isStopped })
+                studio.decodeTrackForWorker(isDeckA = true, track = trackA, shouldCancel = { isStopped }, region = chartRegion)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 return Result.failure(workDataOf(KEY_ERROR to "Gagal memuat ulang Deck A setelah proses restart."))
             }
             val bufB = try {
-                studio.decodeTrackForWorker(isDeckA = false, track = trackB, shouldCancel = { isStopped })
+                studio.decodeTrackForWorker(isDeckA = false, track = trackB, shouldCancel = { isStopped }, region = chartRegion)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -122,27 +123,33 @@ class MixRenderWorker(
             if (isStopped) throw CancellationException("Mix render cancelled")
 
             val publishedUri = publishToMediaStore(stagingFile, "$cleanName.wav", renderedDurationMs)
+            val parsedUri = android.net.Uri.parse(publishedUri)
             val trackId = "mix:${UUID.randomUUID()}"
-            dao.upsertTracks(
-                listOf(
-                    TrackEntity(
-                        id = trackId,
-                        sourceType = SourceType.MIX_EXPORT,
-                        externalId = trackId,
-                        title = cleanName,
-                        artist = "Spofy Studio Mix",
-                        album = "Mix Exports",
-                        durationMs = renderedDurationMs,
-                        codec = "WAV",
-                        sampleRateHz = DualDeckStudioEngine.TARGET_SAMPLE_RATE,
-                        bitDepth = 16,
-                        bitrateKbps = 1411,
-                        isLossless = true,
-                        streamOrUri = publishedUri,
-                        updatedAtMs = System.currentTimeMillis()
+            try {
+                dao.upsertTracks(
+                    listOf(
+                        TrackEntity(
+                            id = trackId,
+                            sourceType = SourceType.MIX_EXPORT,
+                            externalId = trackId,
+                            title = cleanName,
+                            artist = "Spofy Studio Mix",
+                            album = "Mix Exports",
+                            durationMs = renderedDurationMs,
+                            codec = "WAV",
+                            sampleRateHz = DualDeckStudioEngine.TARGET_SAMPLE_RATE,
+                            bitDepth = 16,
+                            bitrateKbps = 1411,
+                            isLossless = true,
+                            streamOrUri = publishedUri,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
                     )
                 )
-            )
+            } catch (t: Throwable) {
+                runCatching { applicationContext.contentResolver.delete(parsedUri, null, null) }
+                throw t
+            }
             Result.success(
                 workDataOf(
                     KEY_OUTPUT_URI to publishedUri,
@@ -186,7 +193,10 @@ class MixRenderWorker(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
                 values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                val updatedRows = resolver.update(uri, values, null, null)
+                if (updatedRows <= 0) {
+                    error("Gagal memfinalisasi berkas output di MediaStore.")
+                }
             }
             return uri.toString()
         } catch (t: Throwable) {
@@ -201,6 +211,7 @@ class MixRenderWorker(
         const val KEY_TAIL_SECONDS = "export_tail_seconds"
         const val KEY_DECK_A_TRACK_ID = "deck_a_track_id"
         const val KEY_DECK_B_TRACK_ID = "deck_b_track_id"
+        const val KEY_REGION = "chart_region"
         const val KEY_DURATION_MS = "rendered_duration_ms"
         const val KEY_PROGRESS = "render_progress"
         const val KEY_OUTPUT_URI = "output_uri"

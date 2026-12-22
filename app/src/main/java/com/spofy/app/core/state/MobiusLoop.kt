@@ -110,7 +110,8 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
                         state = PlaybackLifecycleState.ERROR,
                         errorCode = "404_TRACK_NOT_FOUND",
                         errorMessage = "Track ID tidak valid."
-                    )
+                    ),
+                    setOf(PlaybackEffect.PausePlayback)
                 )
             } else {
                 Next(

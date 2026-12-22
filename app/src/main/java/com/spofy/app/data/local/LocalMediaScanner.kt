@@ -8,12 +8,15 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SpofyDao
 import com.spofy.app.data.db.TrackEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.Locale
 
 class LocalMediaScanner(
     private val context: Context,
@@ -35,7 +38,7 @@ class LocalMediaScanner(
         var total = 0
         val now = System.currentTimeMillis()
 
-        runCatching {
+        try {
             context.contentResolver.query(
                 collection,
                 projection,
@@ -76,8 +79,9 @@ class LocalMediaScanner(
                             id = "local:$externalId",
                             sourceType = SourceType.LOCAL_SAF,
                             externalId = externalId,
-                            title = rawTitle?.takeIf { it.isNotBlank() } ?: "Unknown Title",
-                            artist = rawArtist?.takeIf { it.isNotBlank() && it != "<unknown>" }
+                            title = rawTitle?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                                ?: "Unknown Title",
+                            artist = rawArtist?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
                                 ?: "Unknown Artist",
                             album = rawAlbum,
                             durationMs = durationMs,
@@ -98,6 +102,12 @@ class LocalMediaScanner(
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (se: SecurityException) {
+            throw se
+        } catch (_: Throwable) {
+            // Leave already-flushed tracks intact on partial MediaStore read errors
         }
         if (batch.isNotEmpty()) {
             dao.upsertTracksPreservingMeta(batch.toList())
@@ -106,6 +116,9 @@ class LocalMediaScanner(
     }
 
     suspend fun scanSafTree(treeUri: Uri): Int = withContext(Dispatchers.IO) {
+        if (!SecurityGuard.isAllowedStreamUri(treeUri.toString())) {
+            throw SecurityException("Penyedia folder ini tidak didukung untuk pemutaran aman.")
+        }
         val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
             ?: return@withContext 0
         val batch = mutableListOf<TrackEntity>()
@@ -121,10 +134,11 @@ class LocalMediaScanner(
                 val isDir = runCatching { file.isDirectory }.getOrDefault(false)
                 if (isDir) {
                     val uriKey = file.uri.toString()
-                    if (visitedDirUris.add(uriKey) && visitedDirUris.size <= 500) {
+                    if (visitedDirUris.size < 500 && visitedDirUris.add(uriKey)) {
                         pendingDirs.addLast(file)
                     }
                 } else if (runCatching { file.isFile }.getOrDefault(false) &&
+                    SecurityGuard.isAllowedStreamUri(file.uri.toString()) &&
                     isSupportedAudio(file.name.orEmpty(), file.type.orEmpty())
                 ) {
                     val meta = extractSafMetadata(file.uri, file.name.orEmpty(), file.type.orEmpty(), now)
@@ -156,10 +170,13 @@ class LocalMediaScanner(
         return try {
             retriever.setDataSource(context, uri)
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                ?.takeIf { it.isNotBlank() }
-                ?: fileName.substringBeforeLast('.')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                ?: fileName.substringBeforeLast('.').ifBlank { "Unknown Title" }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                ?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                ?: "Unknown Artist"
             val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
@@ -210,13 +227,13 @@ class LocalMediaScanner(
                         44_100
                     }
                     val bps = if (fmt.containsKey(MediaFormat.KEY_BIT_RATE)) {
-                        fmt.getInteger(MediaFormat.KEY_BIT_RATE) / 1000
+                        (fmt.getInteger(MediaFormat.KEY_BIT_RATE) / 1000).coerceAtLeast(0)
                     } else {
-                        320
+                        0
                     }
                     val codec = mimeToCodec(mime)
                     val lossless = codec in setOf("FLAC", "WAV", "ALAC")
-                    return AudioProbe(codec, sr, if (lossless) 24 else 16, bps, lossless)
+                    return AudioProbe(codec, sr, 16, bps, lossless)
                 }
             }
             fallbackProbe(fallbackMime)
@@ -246,7 +263,7 @@ class LocalMediaScanner(
 
     private fun isSupportedAudio(name: String, mime: String): Boolean {
         if (mime.startsWith("audio/")) return true
-        val ext = name.substringAfterLast('.', "").lowercase()
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return ext in setOf("mp3", "m4a", "aac", "opus", "ogg", "flac", "wav")
     }
 

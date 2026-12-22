@@ -33,7 +33,10 @@ class LrclibClient(private val client: OkHttpClient) {
     ): RemoteLyricResult? = withContext(Dispatchers.IO) {
         val cleanTitle = cleanTrackTitle(title)
         val cleanArtist = artist.trim()
-            .takeUnless { it.equals("Unknown Artist", ignoreCase = true) }
+            .takeUnless {
+                it.equals("Unknown Artist", ignoreCase = true) ||
+                    it.equals("<unknown>", ignoreCase = true)
+            }
             .orEmpty()
         if (cleanTitle.isBlank()) return@withContext null
 
@@ -118,7 +121,21 @@ class LrclibClient(private val client: OkHttpClient) {
                         return@use
                     }
                     if (!resp.isSuccessful) return null
-                    return resp.body?.string()
+                    val body = resp.body ?: return null
+                    if (body.contentLength() > MAX_BODY_BYTES.toLong()) return null
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val r = input.read(buf, 0, minOf(buf.size, MAX_BODY_BYTES - total + 1))
+                            if (r == -1) break
+                            total += r
+                            if (total > MAX_BODY_BYTES) return null
+                            out.write(buf, 0, r)
+                        }
+                    }
+                    return out.toString(Charsets.UTF_8.name())
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -136,5 +153,6 @@ class LrclibClient(private val client: OkHttpClient) {
 
     companion object {
         const val USER_AGENT = "Spofy-Android/2.0 (https://github.com/abrhmjcl/Spofy)"
+        private const val MAX_BODY_BYTES = 2 * 1024 * 1024
     }
 }

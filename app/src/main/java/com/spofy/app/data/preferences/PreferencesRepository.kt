@@ -69,9 +69,17 @@ class PreferencesRepository(private val context: Context) {
         val curveName = prefs[Keys.CROSSFADE_CURVE] ?: CrossfadeCurve.EQUAL_POWER.name
         val curve = CrossfadeCurve.entries.firstOrNull { it.name == curveName }
             ?: CrossfadeCurve.EQUAL_POWER
+        val allowedRegions = setOf("ID", "US", "GLOBAL")
+        val allowedQuotas = setOf(
+            512L * 1024L * 1024L,
+            1024L * 1024L * 1024L,
+            2L * 1024L * 1024L * 1024L,
+            5L * 1024L * 1024L * 1024L,
+            10L * 1024L * 1024L * 1024L
+        )
         UserPreferences(
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
-            chartRegion = prefs[Keys.CHART_REGION] ?: "ID",
+            chartRegion = prefs[Keys.CHART_REGION]?.takeIf { it in allowedRegions } ?: "ID",
             eqBandsTenthsDb = listOf(
                 (prefs[Keys.EQ_BAND_0] ?: 0).coerceIn(-120, 120),
                 (prefs[Keys.EQ_BAND_1] ?: 0).coerceIn(-120, 120),
@@ -81,13 +89,13 @@ class PreferencesRepository(private val context: Context) {
             ),
             loudnessNormEnabled = prefs[Keys.LOUDNESS_NORM] ?: true,
             dspBypass = prefs[Keys.DSP_BYPASS] ?: false,
-            cacheQuotaBytes = prefs[Keys.CACHE_QUOTA_BYTES] ?: (2L * 1024L * 1024L * 1024L),
+            cacheQuotaBytes = prefs[Keys.CACHE_QUOTA_BYTES]?.takeIf { it in allowedQuotas } ?: (2L * 1024L * 1024L * 1024L),
             automixEnabled = prefs[Keys.AUTOMIX_ENABLED] ?: false,
             automixBlendSec = (prefs[Keys.AUTOMIX_BLEND_SEC] ?: 12).coerceIn(4, 24),
             crossfadeCurve = curve,
             vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
-            profileName = prefs[Keys.PROFILE_NAME]?.takeIf { it.isNotBlank() } ?: "Spofy User",
-            profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
+            profileName = prefs[Keys.PROFILE_NAME]?.trim()?.takeIf { it.isNotBlank() }?.take(80) ?: "Spofy User",
+            profileBio = prefs[Keys.PROFILE_BIO]?.trim()?.take(240).orEmpty(),
             profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5)
         )
     }

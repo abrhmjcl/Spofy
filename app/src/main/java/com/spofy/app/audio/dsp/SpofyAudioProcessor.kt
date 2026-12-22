@@ -278,8 +278,8 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
         val useVocal = ch >= 2 && vocalRed > 0.001f
         val inOrdered = inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val samples = frameSamples
-
-        for (frame in 0 until totalFrames) {
+        try {
+            for (frame in 0 until totalFrames) {
             val srcBuf = if (carryFramePresent && frame == 0) singleFrameBuf else inOrdered
             val normGain = startNormGain + (endNormGain - startNormGain) * (frame * invFrames)
             for (c in 0 until ch) {
@@ -393,12 +393,14 @@ class SpofyAudioProcessor : BaseAudioProcessor() {
                 }
             }
         }
-        val leftover = inputBuffer.remaining()
-        if (leftover > 0) {
-            inputBuffer.get(partialFrameBuf, 0, leftover)
-            partialFrameLen = leftover
+            val leftover = inputBuffer.remaining()
+            if (leftover > 0) {
+                inputBuffer.get(partialFrameBuf, 0, leftover)
+                partialFrameLen = leftover
+            }
+        } finally {
+            inputBuffer.order(origOrder)
         }
-        inputBuffer.order(origOrder)
         outBuffer.flip()
     }
 

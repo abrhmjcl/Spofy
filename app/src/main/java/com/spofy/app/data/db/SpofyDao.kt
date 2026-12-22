@@ -211,8 +211,10 @@ interface SpofyDao {
                MAX(t.artwork_uri) AS sampleArtworkUri
         FROM playback_history h
         INNER JOIN tracks t ON t.id = h.track_id
-        WHERE h.played_at_ms >= :sinceMs AND TRIM(t.artist) != ''
-        GROUP BY t.artist
+        WHERE h.played_at_ms >= :sinceMs
+          AND TRIM(t.artist) != ''
+          AND LOWER(TRIM(t.artist)) NOT IN ('unknown artist', '<unknown>')
+        GROUP BY LOWER(TRIM(t.artist))
         ORDER BY playCount DESC, totalListenMs DESC
         LIMIT :limit
         """
@@ -354,7 +356,7 @@ interface SpofyDao {
     @Transaction
     suspend fun reorderPlaylistAtomic(orderedEntryIds: List<String>) {
         if (orderedEntryIds.isEmpty()) return
-        val playlistId = getPlaylistIdByEntryId(orderedEntryIds.first())
+        val playlistId = orderedEntryIds.firstNotNullOfOrNull { getPlaylistIdByEntryId(it) }
         val fullOrder = if (playlistId != null) {
             val allExisting = getPlaylistEntryIdsOrdered(playlistId)
             val existingSet = allExisting.toSet()
@@ -378,7 +380,9 @@ interface SpofyDao {
 
     @Transaction
     suspend fun removePlaylistEntryAtomic(playlistId: String?, entryId: String, updatedAtMs: Long) {
-        val resolvedPlaylistId = playlistId ?: getPlaylistIdByEntryId(entryId)
+        // Always resolve the entry's actual owning playlist_id before deleting so cross-playlist removals never touch the wrong playlist.
+        val resolvedPlaylistId = getPlaylistIdByEntryId(entryId)
+            ?: playlistId?.takeIf { it.isNotBlank() }
         val trackId = getPlaylistTrackIdByEntryId(entryId)
         deletePlaylistTrack(entryId)
         if (resolvedPlaylistId != null) {
@@ -396,7 +400,7 @@ interface SpofyDao {
         orderedEntryIds: List<String>,
         updatedAtMs: Long
     ) {
-        val resolvedPlaylistId = playlistId
+        val resolvedPlaylistId = playlistId?.takeIf { it.isNotBlank() }
             ?: removedEntryIds.firstNotNullOfOrNull { getPlaylistIdByEntryId(it) }
             ?: orderedEntryIds.firstNotNullOfOrNull { getPlaylistIdByEntryId(it) }
         val removedTracks = mutableSetOf<String>()

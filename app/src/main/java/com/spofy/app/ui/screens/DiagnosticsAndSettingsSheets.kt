@@ -499,10 +499,13 @@ private fun VerticalEqFaderPanel(
                                     }
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
-                                        updateFromY(down.position.y)
-                                        verticalDrag(down.id) { change ->
+                                        val drag = verticalDrag(down.id) { change ->
                                             change.consume()
                                             updateFromY(change.position.y)
+                                        }
+                                        // Only snap on tap release if the pointer stayed essentially stationary (don't disturb sheet scroll/swipe)
+                                        if (!drag && !down.isConsumed) {
+                                            updateFromY(down.position.y)
                                         }
                                     }
                                 }
@@ -523,8 +526,8 @@ private fun VerticalEqFaderPanel(
                 val tenths = bandsTenthsDb.getOrElse(idx) { 0 }
                 val dbText = when {
                     tenths == 0 -> "0 dB"
-                    tenths > 0 -> "+${"%.1f".format(tenths / 10f)} dB"
-                    else -> "${"%.1f".format(tenths / 10f)} dB"
+                    tenths > 0 -> "+${String.format(java.util.Locale.ROOT, "%.1f", tenths / 10f)} dB"
+                    else -> "${String.format(java.util.Locale.ROOT, "%.1f", tenths / 10f)} dB"
                 }
                 Column(
                     modifier = Modifier.weight(1f),
@@ -538,7 +541,9 @@ private fun VerticalEqFaderPanel(
                             fontSize = 11.sp
                         ),
                         color = if (tenths != 0) accentColor else valueColor,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = freq,
@@ -732,11 +737,12 @@ fun TrackActionsSheetContent(
     onClose: () -> Unit
 ) {
     val colors = LocalSpofyColors.current
-    var showPlaylistPick by remember { mutableStateOf(false) }
+    var showPlaylistPick by remember(track.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),

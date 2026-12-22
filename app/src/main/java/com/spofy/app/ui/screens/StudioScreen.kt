@@ -1630,7 +1630,7 @@ private fun CompactDeckBadgeButton(
                             Text(
                                 text = keyLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = Color.Black
+                                color = if (keyBg.luminance() > 0.45f) Color.Black else Color.White
                             )
                         }
                         Text(
@@ -2563,9 +2563,10 @@ private fun SpotifyDualWaveformWindow(
                         if (step == 0) pathFx.moveTo(x, y) else pathFx.lineTo(x, y)
                         if (step == steps) endY = y
                     }
+                    val fxLineColor = if (colors.background.luminance() < 0.5f) EffectWhite else Color(0xFF475569)
                     drawPath(
                         path = pathFx,
-                        color = EffectWhite,
+                        color = fxLineColor,
                         style = Stroke(width = fxW.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
 
@@ -2598,14 +2599,14 @@ private fun SpotifyDualWaveformWindow(
                         drawPath(
                             path = fillPath,
                             brush = Brush.horizontalGradient(
-                                colors = listOf(EffectWhite.copy(alpha = 0.16f), Color.Transparent),
+                                colors = listOf(fxLineColor.copy(alpha = 0.16f), Color.Transparent),
                                 startX = winRight,
                                 endX = tailEndX
                             )
                         )
                         drawPath(
                             path = tailPath,
-                            color = EffectWhite.copy(alpha = 0.80f),
+                            color = fxLineColor.copy(alpha = 0.80f),
                             style = Stroke(
                                 width = 1.8.dp.toPx(),
                                 cap = StrokeCap.Round,
@@ -2650,7 +2651,7 @@ private fun SpotifyDualWaveformWindow(
                 Text(
                     text = "Memuat waveform A...",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
+                    color = Color.White.copy(alpha = 0.86f),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 42.dp)
@@ -2663,7 +2664,7 @@ private fun SpotifyDualWaveformWindow(
                 Text(
                     text = "Memuat waveform B...",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
+                    color = Color.White.copy(alpha = 0.86f),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 42.dp)
@@ -2692,7 +2693,7 @@ private fun SpotifyDualWaveformWindow(
                     color = Color(0xFFF4B6C2).copy(alpha = 0.85f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = badgeWinInset, bottom = 6.dp)
+                        .padding(end = badgeWinInset, bottom = if (focusedTab != null) 48.dp else 6.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xB3141518))
                         .padding(horizontal = 5.dp, vertical = 1.dp)

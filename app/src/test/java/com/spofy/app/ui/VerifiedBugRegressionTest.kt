@@ -159,4 +159,46 @@ class VerifiedBugRegressionTest {
 
         assertSame(rawQueue, result)
     }
+
+    @Test
+    fun moveQueueItemAndByIdBlockMovingPlayedTracksPastActiveTrack() {
+        val queue = listOf(track("t0"), track("t1"), track("t2"), track("t3"))
+
+        val byIdx = QueueReorderHelper.moveQueueItem(queue, fromIndex = 0, toIndex = 3, activeTrackId = "t1")
+        val byId = QueueReorderHelper.moveQueueItemById(queue, "t0", null, activeTrackId = "t1")
+        val byIdBefore = QueueReorderHelper.moveQueueItemById(queue, "t0", "t3", activeTrackId = "t1")
+
+        assertSame(queue, byIdx)
+        assertSame(queue, byId)
+        assertSame(queue, byIdBefore)
+    }
+
+    @Test
+    fun moveQueueItemDuplicateDirectionUsesDeduplicatedIndices() {
+        val rawQueue = listOf(track("t1"), track("t2"), track("t3"), track("t2"), track("t4"))
+
+        val result = QueueReorderHelper.moveQueueItem(rawQueue, fromIndex = 3, toIndex = 2, activeTrackId = null)
+
+        assertEquals(listOf("t1", "t3", "t2", "t4"), result.map { it.id })
+    }
+
+    @Test
+    fun homeTasteRotationFiltersUnknownPlaceholderAcrossAllHelpers() {
+        val seeds = HomeTasteRotation.pickSeedArtists(
+            topArtistNames = listOf("<unknown>" to null, "Unknown Artist" to null, "Various Artists" to null, "Tulus" to "https://a"),
+            recentTracks = listOf(track("r1", "Song", "<unknown>")),
+            favoriteTracks = emptyList(),
+            fallbackTracks = emptyList(),
+            sessionSeed = 7L
+        )
+        assertEquals(listOf("Tulus"), seeds.map { it.first })
+
+        val recs = HomeTasteRotation.buildRecommendedItems(
+            albums = emptyList(),
+            tracks = listOf(track("a1", "Bad", "<unknown>"), track("a2", "Good", "Hindia")),
+            excludeTrackIds = emptySet(),
+            sessionSeed = 7L
+        )
+        assertEquals(listOf("tr:a2"), recs.map { it.id })
+    }
 }

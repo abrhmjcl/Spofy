@@ -166,4 +166,13 @@ class YouTubeChunkedDownloaderTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `contentRangeStartsAt validates exact offset and end byte ordering`() {
+        assertTrue(YouTubeChunkedDownloader.contentRangeStartsAt("bytes 0-100/200", 0L))
+        assertTrue(YouTubeChunkedDownloader.contentRangeStartsAt("bytes 10-10/*", 10L))
+        assertFalse(YouTubeChunkedDownloader.contentRangeStartsAt("bytes 10-9/100", 10L))
+        assertFalse(YouTubeChunkedDownloader.contentRangeStartsAt("bytes 0-abc/100", 0L))
+        assertFalse(YouTubeChunkedDownloader.contentRangeStartsAt("bytes 0-", 0L))
+    }
 }

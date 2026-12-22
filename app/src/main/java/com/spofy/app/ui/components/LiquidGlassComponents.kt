@@ -675,7 +675,12 @@ fun rememberSmoothPositionMs(
     LaunchedEffect(positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
         positionMsFlow.collect { rawPos ->
-            smoothPosMs.longValue = (rawPos + adjust).coerceAtLeast(0L)
+            val target = (rawPos + adjust).coerceAtLeast(0L)
+            // Avoid tiny backward jitter when collector delivers a slightly older poll sample while playing forward.
+            val cur = smoothPosMs.longValue
+            if (!isPlaying || target >= cur || (cur - target) > 450L) {
+                smoothPosMs.longValue = target
+            }
         }
     }
 
@@ -722,7 +727,7 @@ fun rememberEffectivePlaybackMs(
                 val startNano = System.nanoTime()
                 while (true) {
                     delay(safeStepMs)
-                    val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+                    val elapsedMs = ((System.nanoTime() - startNano) / 1_000_000L).coerceIn(0L, 1_500L)
                     smoothPosMs.longValue = (basePos + elapsedMs + adjust).coerceAtLeast(0L)
                 }
             }
@@ -1136,7 +1141,8 @@ fun TrackRowItem(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (suffix.isNotEmpty()) {
                         Text(

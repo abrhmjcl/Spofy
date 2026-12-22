@@ -79,7 +79,11 @@ object YouTubeChunkedDownloader {
 
     internal fun contentRangeStartsAt(contentRange: String?, expectedOffset: Long): Boolean {
         if (contentRange.isNullOrBlank()) return false
-        return contentRange.trim().startsWith("bytes $expectedOffset-", ignoreCase = true)
+        val m = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE).matchEntire(contentRange.trim())
+            ?: return false
+        val start = m.groupValues[1].toLongOrNull() ?: return false
+        val end = m.groupValues[2].toLongOrNull() ?: return false
+        return start == expectedOffset && end >= start
     }
 
     internal fun isNonRetryableRangeError(io: IOException): Boolean {
@@ -643,7 +647,11 @@ private object RollingStreamManager {
     private val lruOrder = ArrayDeque<String>()
 
     fun markFailed(key: String) {
-        failedUrls[key] = System.currentTimeMillis() + FAILED_URL_COOLDOWN_MS
+        val now = System.currentTimeMillis()
+        if (failedUrls.size > 128) {
+            failedUrls.entries.removeIf { it.value <= now }
+        }
+        failedUrls[key] = now + FAILED_URL_COOLDOWN_MS
     }
 
     fun tryCopyCompletedBuffer(url: String, destFile: File): Boolean {

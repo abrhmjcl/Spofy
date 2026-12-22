@@ -20,7 +20,24 @@ object AutoQueueRecommender {
 
     private val NON_LATIN_SCRIPT_REGEX = Regex("""[\p{IsHangul}\p{IsHiragana}\p{IsKatakana}\p{IsHan}\p{IsThai}\p{IsCyrillic}\p{IsArabic}\p{IsDevanagari}]""")
     private val WORD_SPLIT_REGEX = Regex("""[^\p{L}']+""")
-    private val PRIMARY_ARTIST_SPLIT_REGEX = Regex(""",|\bfeat\.|\bft\.| & | x """, RegexOption.IGNORE_CASE)
+    private val PRIMARY_ARTIST_SPLIT_REGEX = Regex(""",|\bfeat\.|\bft\.| x """, RegexOption.IGNORE_CASE)
+    private val AMPERSAND_SPLIT_REGEX = Regex("""\s+&\s+""")
+    private val KNOWN_AMPERSAND_BANDS = setOf("yovie & nuno", "maliq & d'essentials", "mumford & sons", "florence & the machine", "hall & oates", "simon & garfunkel", "brooks & dunn", "earth, wind & fire", "above & beyond", "tame impala")
+
+    private fun splitArtistsPreservingBands(raw: String): List<String> {
+        val trimmed = raw.trim()
+        val lower = trimmed.lowercase(java.util.Locale.ROOT)
+        if (KNOWN_AMPERSAND_BANDS.any { lower == it || lower.startsWith("$it,") }) {
+            return trimmed.split(PRIMARY_ARTIST_SPLIT_REGEX).map { it.trim() }.filter { it.isNotBlank() }
+        }
+        return trimmed.split(PRIMARY_ARTIST_SPLIT_REGEX)
+            .flatMap { part ->
+                val pLower = part.trim().lowercase(java.util.Locale.ROOT)
+                if (pLower in KNOWN_AMPERSAND_BANDS) listOf(part.trim()) else part.split(AMPERSAND_SPLIT_REGEX)
+            }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+    }
 
     private val INDONESIAN_WORDS = setOf(
         "yang", "dan", "aku", "kamu", "kau", "tak", "tidak", "bukan", "hati", "cinta", "rindu",
@@ -54,7 +71,7 @@ object AutoQueueRecommender {
         "samsons", "letto", "ada band", "kotak", "soegi bornean", "batas senja", "fatin",
         "arash buana", "jaz", "kunto aji", "rendy pandugo", "ardhito pramono", "teddy adhitya",
         "glenn fredly", "chrisye", "iwan fals", "ebiet g ade", "nike ardilla", "naff", "repvblik",
-        "seventeen", "type-x", "shaggydog", "masdddho", "gilga sahid", "shepin misa",
+        "type-x", "shaggydog", "masdddho", "gilga sahid", "shepin misa",
         "lala widy", "difarina indra", "om adella", "nadhif basalamah", "enau", "dudy oris",
         "fabio asher", "risty tagor", "angie carvalho", "tenxi", "naykilla", "jemsii",
         "suara kayu", "gellen martadinata", "batavia collective", "the adams", "morfem",
@@ -96,15 +113,24 @@ object AutoQueueRecommender {
     )
 
     fun primaryArtist(rawArtist: String): String =
-        rawArtist.split(PRIMARY_ARTIST_SPLIT_REGEX).firstOrNull()?.trim().orEmpty()
+        splitArtistsPreservingBands(rawArtist).firstOrNull().orEmpty()
             .ifBlank { rawArtist.trim() }
 
     fun normalizedTrackKey(track: TrackEntity): String {
-        val cleanTitle = track.title.lowercase()
+        val stripped = track.title.lowercase(java.util.Locale.ROOT)
             .replace(Regex("""\s*[\[(](?:official|lyrics|lyric|audio|mv|video|hd|remaster|live|feat|ft).*?[\])]"""), "")
             .replace(Regex("""[^\p{L}\p{N}]"""), "")
-        val cleanArtist = primaryArtist(track.artist).lowercase().replace(Regex("""[^\p{L}\p{N}]"""), "")
+        val cleanTitle = stripped.ifBlank {
+            track.title.lowercase(java.util.Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]"""), "")
+        }
+        val cleanArtist = primaryArtist(track.artist).lowercase(java.util.Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]"""), "")
         return "$cleanTitle|$cleanArtist"
+    }
+
+    private fun hasSignificantNonLatinScript(text: String): Boolean {
+        val matches = NON_LATIN_SCRIPT_REGEX.findAll(text).take(4).count()
+        val letters = text.count { it.isLetter() }
+        return matches >= 2 || (letters in 1..3 && matches >= 1)
     }
 
     fun inferLocaleOrNull(
@@ -119,13 +145,11 @@ object AutoQueueRecommender {
         var idScore = 0
         var nonIdScore = 0
 
-        if (NON_LATIN_SCRIPT_REGEX.containsMatchIn(track.title) ||
-            NON_LATIN_SCRIPT_REGEX.containsMatchIn(track.artist)
-        ) {
+        if (hasSignificantNonLatinScript("${track.title} ${track.artist}")) {
             nonIdScore += 8
         }
 
-        val artistSegments = artistLower.split(PRIMARY_ARTIST_SPLIT_REGEX).map { it.trim() }.filter { it.isNotBlank() }
+        val artistSegments = splitArtistsPreservingBands(artistLower)
         val isKnownIdArtist = primaryLower in INDONESIAN_EXACT_ARTISTS ||
             artistSegments.any { it in INDONESIAN_EXACT_ARTISTS } ||
             INDONESIAN_MULTIWORD_ARTIST_HINTS.any { artistLower.contains(it) }
@@ -155,7 +179,7 @@ object AutoQueueRecommender {
                 if (w in INDONESIAN_WORDS) lyrId++
                 if (w in ENGLISH_WORDS) lyrEn++
             }
-            if (NON_LATIN_SCRIPT_REGEX.containsMatchIn(lyricsText)) lyrEn += 12
+            if (hasSignificantNonLatinScript(lyricsText)) lyrEn += 12
             if (lyrId >= lyrEn + 3) idScore += 6
             else if (lyrEn >= lyrId + 3) nonIdScore += 6
             else {
@@ -209,9 +233,8 @@ object AutoQueueRecommender {
     ): List<TrackEntity> {
         if (limit <= 0 || candidates.isEmpty()) return emptyList()
         val seedArtistLower = primaryArtist(seed.artist).lowercase()
-        val seedHasNonLatin = NON_LATIN_SCRIPT_REGEX.containsMatchIn(seed.title) ||
-            NON_LATIN_SCRIPT_REGEX.containsMatchIn(seed.artist)
-        val prefLower = preferredArtists.map { primaryArtist(it).lowercase() }.toSet()
+        val seedHasNonLatin = hasSignificantNonLatinScript("${seed.title} ${seed.artist}")
+        val prefLower = preferredArtists.map { primaryArtist(it).lowercase(java.util.Locale.ROOT) }.toSet()
         val rng = Random(randomSeed)
 
         val seenIds = existingIds.toMutableSet().apply { add(seed.id) }
@@ -223,9 +246,8 @@ object AutoQueueRecommender {
             .filter { it.id !in seenIds && it.id !in recentlyPlayedIds }
             .filter { it.title.isNotBlank() }
             .filter { candidate ->
-                val candNonLatin = NON_LATIN_SCRIPT_REGEX.containsMatchIn(candidate.title) ||
-                    NON_LATIN_SCRIPT_REGEX.containsMatchIn(candidate.artist)
-                if (!allowAmbiguous && !seedHasNonLatin && candNonLatin) {
+                val candNonLatin = hasSignificantNonLatinScript("${candidate.title} ${candidate.artist}")
+                if (!seedHasNonLatin && candNonLatin) {
                     return@filter false
                 }
                 val detected = inferLocaleOrNull(candidate)

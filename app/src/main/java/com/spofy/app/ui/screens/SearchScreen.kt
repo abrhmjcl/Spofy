@@ -429,10 +429,22 @@ fun SearchScreen(
                         BasicTextField(
                             value = fieldValue,
                             onValueChange = { next ->
-                                fieldValue = next
-                                if (next.text != lastSentQuery) {
-                                    lastSentQuery = next.text
-                                    onQueryChange(next.text)
+                                val cappedText = next.text.take(120)
+                                val cappedVal = if (cappedText.length == next.text.length) {
+                                    next
+                                } else {
+                                    next.copy(
+                                        text = cappedText,
+                                        selection = androidx.compose.ui.text.TextRange(
+                                            next.selection.start.coerceAtMost(cappedText.length),
+                                            next.selection.end.coerceAtMost(cappedText.length)
+                                        )
+                                    )
+                                }
+                                fieldValue = cappedVal
+                                if (cappedVal.text != lastSentQuery) {
+                                    lastSentQuery = cappedVal.text
+                                    onQueryChange(cappedVal.text)
                                 }
                             },
                             enabled = !isOverlayOpen,
@@ -779,7 +791,7 @@ fun SearchScreen(
                 val matchedArtists = state.artists.take(if (state.preferArtistFirst) 3 else 1)
                 val showArtistBeforeSongs = state.preferArtistFirst && matchedArtists.isNotEmpty()
 
-                        if (showArtistBeforeSongs) {
+                if (showArtistBeforeSongs) {
                             item(key = "top-artist-match") {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     matchedArtists.forEach { topArtist ->
@@ -2426,7 +2438,6 @@ private fun CategoryHubOverlay(
                             )
                         )
                     )
-                    .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 IconButton(
@@ -2548,10 +2559,10 @@ private fun CategoryHubOverlay(
 @Composable
 private fun BrowseCategoryTile(
     spec: BrowseCategorySpec,
-    artworkUri: String? = null,
     reduceMotion: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    artworkUri: String? = null
 ) {
     Box(
         modifier = modifier

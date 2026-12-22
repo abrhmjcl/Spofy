@@ -88,4 +88,22 @@ class MobiusPlaybackTest {
         val blocked = PlaybackSessionUpdate.update(idle, PlaybackEvent.Resume)
         assertEquals(PlaybackLifecycleState.IDLE, blocked.model.state)
     }
+
+    @Test
+    fun `pause from BUFFERING transitions to PAUSED and invalid select emits PausePlayback`() {
+        val buffering = PlaybackSessionModel(
+            state = PlaybackLifecycleState.BUFFERING,
+            activeTrackId = "ytm:buf"
+        )
+        val paused = PlaybackSessionUpdate.update(buffering, PlaybackEvent.Pause)
+        assertEquals(PlaybackLifecycleState.PAUSED, paused.model.state)
+        assertTrue(paused.effects.contains(PlaybackEffect.PausePlayback))
+
+        val invalid = PlaybackSessionUpdate.update(
+            PlaybackSessionModel(state = PlaybackLifecycleState.PLAYING, activeTrackId = "ytm:cur"),
+            PlaybackEvent.SelectTrackAndPlay("", 0L)
+        )
+        assertEquals(PlaybackLifecycleState.ERROR, invalid.model.state)
+        assertTrue(invalid.effects.contains(PlaybackEffect.PausePlayback))
+    }
 }

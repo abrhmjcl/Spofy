@@ -37,6 +37,7 @@ class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
     @Volatile var canSkipNext: Boolean = false
     @Volatile var canSkipPrevious: Boolean = false
+    @Volatile var onQueueNavAvailabilityChanged: (() -> Unit)? = null
     val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(
         replay = 0,
         extraBufferCapacity = 16,
@@ -110,11 +111,11 @@ class SpofyContainer(context: Context) {
                 nextReqBuilder.removeHeader("Authorization")
                 nextReqBuilder.removeHeader("Cookie")
                 nextReqBuilder.removeHeader("Proxy-Authorization")
-                if (body == null && request.body != null) {
-                    nextReqBuilder.removeHeader("Content-Type")
-                    nextReqBuilder.removeHeader("Content-Length")
-                    nextReqBuilder.removeHeader("Content-Encoding")
-                }
+            }
+            if (body == null && request.body != null) {
+                nextReqBuilder.removeHeader("Content-Type")
+                nextReqBuilder.removeHeader("Content-Length")
+                nextReqBuilder.removeHeader("Content-Encoding")
             }
             response.close()
             request = nextReqBuilder.build()
@@ -246,8 +247,29 @@ class SpofyContainer(context: Context) {
                 db.execSQL(
                     """
                     DELETE FROM playlist_tracks
-                    WHERE id NOT IN (
-                        SELECT MIN(id) FROM playlist_tracks GROUP BY playlist_id, track_id
+                    WHERE EXISTS (
+                        SELECT 1 FROM playlist_tracks AS keeper
+                        WHERE keeper.playlist_id = playlist_tracks.playlist_id
+                          AND keeper.track_id = playlist_tracks.track_id
+                          AND (
+                              keeper.sort_order < playlist_tracks.sort_order
+                              OR (keeper.sort_order = playlist_tracks.sort_order AND keeper.added_at_ms < playlist_tracks.added_at_ms)
+                              OR (keeper.sort_order = playlist_tracks.sort_order AND keeper.added_at_ms = playlist_tracks.added_at_ms AND keeper.rowid < playlist_tracks.rowid)
+                          )
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM playlist_transitions
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM playlist_tracks pt
+                        WHERE pt.playlist_id = playlist_transitions.playlist_id
+                          AND pt.track_id = playlist_transitions.from_track_id
+                    ) OR NOT EXISTS (
+                        SELECT 1 FROM playlist_tracks pt
+                        WHERE pt.playlist_id = playlist_transitions.playlist_id
+                          AND pt.track_id = playlist_transitions.to_track_id
                     )
                     """.trimIndent()
                 )

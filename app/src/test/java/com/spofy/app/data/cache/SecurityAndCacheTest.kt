@@ -411,4 +411,13 @@ class SecurityAndCacheTest {
         assertEquals("", reconstructed[4].toString())
         assertEquals(lines[5].replace(" ", ""), reconstructed[5].toString().replace(" ", ""))
     }
+
+    @Test
+    fun `parseCompactCount handles thousands groups full words and bullet artist prefix`() {
+        val client = YouTubeMusicClient(OkHttpClient())
+        assertEquals(1_234_000L, client.parseCompactCount("1.234 rb pelanggan"))
+        assertEquals(1_200_000L, client.parseCompactCount("1.2 juta subscribers"))
+        assertEquals(12_000_000L, client.parseCompactCount("Maroon 5 • 12M subscribers"))
+        assertEquals(0L, client.parseCompactCount("3.4ms"))
+    }
 }

@@ -47,8 +47,14 @@ class OfflineDownloadManager(
         isPinned: Boolean = true
     ): DownloadResult = withContext(Dispatchers.IO) {
         val mutex = trackLocks.computeIfAbsent(track.id) { Mutex() }
-        mutex.withLock {
-            downloadAndPinTrackLocked(track, maxQuotaBytes, isPinned)
+        try {
+            mutex.withLock {
+                downloadAndPinTrackLocked(track, maxQuotaBytes, isPinned)
+            }
+        } finally {
+            if (trackLocks.size > 256 && !mutex.isLocked) {
+                trackLocks.remove(track.id, mutex)
+            }
         }
     }
 
@@ -60,7 +66,9 @@ class OfflineDownloadManager(
         val existing = dao.getOfflineAsset(track.id)
         if (existing != null &&
             existing.status == OfflineStatus.CACHED_VERIFIED &&
-            File(existing.localCachePath).let { it.exists() && it.length() > 0L }
+            File(existing.localCachePath).let {
+                SecurityGuard.isWithinDirectory(cacheRoot, it) && it.exists() && it.length() > 0L
+            }
         ) {
             dao.upsertOfflineAsset(
                 existing.copy(
@@ -341,10 +349,11 @@ class OfflineDownloadManager(
             }
             if (audioIdx < 0 || audioFormat == null) return false
             extractor.selectTrack(audioIdx)
-            if (extractor.sampleTime < 0L) return false
-            if (expectedDurationMs >= 10_000L && audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+            // Opus in WebM legitimately carries negative initial PTS (pre-skip); only -1L indicates no sample.
+            if (extractor.sampleTime == -1L) return false
+            if (expectedDurationMs >= 20_000L && audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
                 val durMs = audioFormat.getLong(MediaFormat.KEY_DURATION) / 1000L
-                if (durMs > 0L && durMs < (expectedDurationMs * 0.70).toLong()) {
+                if (durMs > 0L && durMs < (expectedDurationMs * 0.50).toLong()) {
                     return false
                 }
             }

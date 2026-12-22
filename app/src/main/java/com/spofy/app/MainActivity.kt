@@ -109,7 +109,9 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -198,7 +200,6 @@ import com.spofy.app.ui.screens.ProfileOverlayScreen
 import com.spofy.app.ui.screens.RecentsOverlayScreen
 import com.spofy.app.ui.screens.SearchDetailModalSheet
 import com.spofy.app.ui.screens.SearchScreen
-import com.spofy.app.ui.screens.SettingsSheetContent
 import com.spofy.app.ui.screens.StudioScreen
 import com.spofy.app.ui.screens.Top50ChartOverlay
 import com.spofy.app.ui.screens.TrackActionsSheetContent
@@ -356,7 +357,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistDraftName by remember { mutableStateOf("") }
     var actionPlaylistContext by remember { mutableStateOf<Triple<String, String, String>?>(null) } // entryId, trackTitle, playlistName
-    var lastRemoveActionMs by remember { mutableStateOf(0L) }
+    var lastRemoveActionMs by remember { mutableLongStateOf(0L) }
     val savedTrackIds = remember(favoriteTrackIds, allPlaylistTracksMap) {
         buildSet {
             addAll(favoriteTrackIds)
@@ -396,8 +397,21 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
+        val hasFullOverlay = showNowPlayingSheet ||
+        showProfileOverlay ||
+        showStatsOverlay ||
+        showRecentsOverlay ||
+        showFullSettingsOverlay ||
+        showFavoritesView ||
+        isEditingPlaylistOverlay ||
+        activeTransitionCtx != null ||
+        searchState.detailTitle != null ||
+        categoryHubState != null ||
+        top50State != null ||
+        selectedPlaylistId != null
+    ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen || !hasFullOverlay,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = if (prefs.darkTheme) SpofyBrandAccents.DrawerSurface else colors.surface,
@@ -590,7 +604,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         onRefresh = { viewModel.loadHomeCharts(forceRefresh = true) },
                                         onPlayTrack = { tr, q -> viewModel.playTrack(tr, q) },
                                         onPlayTopTrack = { row ->
-                                            val match = (homeState.tracks + localTracks + favoriteTracks).firstOrNull { it.id == row.trackId }
+                                            val match = (homeState.tracks + localTracks + mixExports + favoriteTracks).firstOrNull { it.id == row.trackId }
                                             if (match != null) {
                                                 viewModel.playTrack(match)
                                             } else {
@@ -938,7 +952,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         lyricsState = lyricsState,
                                         bluetoothOffsetMs = bluetoothOffsetMs,
                                         reduceMotion = reduceMotion,
-                                        tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay,
+                                        tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay && searchState.detailTitle == null && activeTransitionCtx == null,
                                         hazeState = dockHazeState,
                                         onOpenNowPlaying = { showNowPlayingSheet = true },
                                         onTogglePlayPause = viewModel::togglePlayPause,
@@ -955,7 +969,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     lyricsState = lyricsState,
                                     bluetoothOffsetMs = bluetoothOffsetMs,
                                     reduceMotion = reduceMotion,
-                                    tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay,
+                                    tickersActive = !showNowPlayingSheet && !showProfileOverlay && !showStatsOverlay && !showRecentsOverlay && !showFullSettingsOverlay && searchState.detailTitle == null && activeTransitionCtx == null,
                                     expandProgressState = dockExpandAnim.asState(),
                                     hazeState = dockHazeState,
                                     onSelectTab = {
@@ -1221,7 +1235,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(140.dp, 360.dp))
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1264,7 +1278,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     if (existingRow != null) {
-                                        viewModel.removePlaylistEntry(existingRow.entryId, target.title, pl.name)
+                                        viewModel.removePlaylistEntry(existingRow.entryId, target.title, pl.name, playlistId = pl.id)
                                     } else {
                                         viewModel.addTrackToPlaylist(pl.id, target)
                                     }
@@ -1312,11 +1326,11 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SpofyInputField(
                         value = newPlaylistDraftName,
-                        onValueChange = { newPlaylistDraftName = it.take(80) },
+                        onValueChange = { newPlaylistDraftName = it.trimStart().take(80) },
                         placeholder = "Nama playlist baru..."
                     )
                     Text(
-                        text = "${newPlaylistDraftName.trim().length}/80",
+                        text = "${newPlaylistDraftName.length}/80",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
                         modifier = Modifier.align(Alignment.End)
@@ -1423,7 +1437,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             onBack = { showStatsOverlay = false },
             onSelectRangeDays = viewModel::setStatsRangeDays,
             onPlayTopTrack = { row ->
-                val match = (homeState.tracks + localTracks + favoriteTracks).firstOrNull { it.id == row.trackId }
+                val match = (homeState.tracks + localTracks + mixExports + favoriteTracks).firstOrNull { it.id == row.trackId }
                 if (match != null) {
                     viewModel.playTrack(match)
                     showStatsOverlay = false
@@ -1886,7 +1900,11 @@ private fun LiquidMorphingBottomDock(
                     val p = if (hasTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
                     val navP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
                     val reserveRight = ((puckSizePx + gapPx) * (1f - navP)).roundToInt()
-                    val navW = (constraints.maxWidth - reserveRight).coerceAtLeast(puckSizePx * 2)
+                    val safeMaxNavW = constraints.maxWidth.coerceAtLeast(1)
+                    val navW = (safeMaxNavW - reserveRight).coerceIn(
+                        (puckSizePx * 2).coerceAtMost(safeMaxNavW),
+                        safeMaxNavW
+                    )
                     val placeable = measurable.measure(
                         Constraints.fixed(width = navW, height = navHeightPx)
                     )
@@ -2581,10 +2599,11 @@ private fun MiniPlayerActiveLyricLine(
             )
         }
     }
-    val textWidthRef = remember(rawLine) { object { var px = 0f } }
-    val boxWidthRef = remember(rawLine) { object { var px = 0f } }
+    var textWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
+    var boxWidthPx by remember(rawLine) { mutableFloatStateOf(0f) }
     val partialStep = (partialFrac * 24f).toInt()
-    val baseAccent = colors.accentTint
+    val isDarkBg = colors.background.luminance() < 0.5f
+    val baseAccent = if (isDarkBg) colors.accentTint else colors.accentPrimary
     val annotated = remember(rawLine, words, isSynced, activeIdx, litWordCount, partialStep, baseAccent) {
         val stepFrac = partialStep / 24f
         buildAnnotatedString {
@@ -2610,14 +2629,14 @@ private fun MiniPlayerActiveLyricLine(
         Icon(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,
-            tint = colors.accentTint,
+            tint = baseAccent,
             modifier = Modifier.size(13.dp)
         )
         Box(
             modifier = Modifier
                 .weight(1f)
                 .clipToBounds()
-                .onSizeChanged { boxWidthRef.px = it.width.toFloat() }
+                .onSizeChanged { boxWidthPx = it.width.toFloat() }
         ) {
             Text(
                 text = annotated,
@@ -2626,12 +2645,12 @@ private fun MiniPlayerActiveLyricLine(
                 softWrap = false,
                 overflow = TextOverflow.Clip,
                 onTextLayout = { layout ->
-                    textWidthRef.px = layout.size.width.toFloat()
+                    textWidthPx = layout.size.width.toFloat()
                 },
                 modifier = Modifier
                     .wrapContentWidth(align = Alignment.Start, unbounded = true)
                     .graphicsLayer {
-                        val overflow = (textWidthRef.px - boxWidthRef.px).coerceAtLeast(0f)
+                        val overflow = (textWidthPx - boxWidthPx).coerceAtLeast(0f)
                         val p = ((panAnim.value - 0.12f) / 0.78f).coerceIn(0f, 1f)
                         translationX = -overflow * p
                     }

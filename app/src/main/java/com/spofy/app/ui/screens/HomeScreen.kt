@@ -3,6 +3,7 @@ package com.spofy.app.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -1319,9 +1322,25 @@ fun Top50ChartOverlay(
         if (sortAlphabetical) filtered.sortedBy { it.title.lowercase() } else filtered
     }
 
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val prevLight = controller?.isAppearanceLightStatusBars
+        controller?.isAppearanceLightStatusBars = false
+        onDispose {
+            if (prevLight != null) {
+                controller.isAppearanceLightStatusBars = prevLight
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { }
+            }
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -1352,7 +1371,7 @@ fun Top50ChartOverlay(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.28f))
                                 .clickable(onClick = onBack),
@@ -1367,7 +1386,7 @@ fun Top50ChartOverlay(
                         }
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.28f))
                                 .clickable { showMenuSheet = true },
@@ -1483,12 +1502,12 @@ fun Top50ChartOverlay(
                         Text(
                             text = description,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary
+                            color = Color.White.copy(alpha = 0.86f)
                         )
                         Text(
                             text = "Spofy • ${state.tracks.size} lagu",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White
+                            color = colors.textPrimary
                         )
                     }
 
@@ -1528,13 +1547,13 @@ fun Top50ChartOverlay(
                                 Icon(
                                     imageVector = Icons.Rounded.SwapVert,
                                     contentDescription = null,
-                                    tint = if (sortAlphabetical) colors.accentPrimary else Color.White,
+                                    tint = if (sortAlphabetical) colors.accentPrimary else colors.textPrimary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = if (sortAlphabetical) "A–Z" else "Urutkan",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (sortAlphabetical) colors.accentPrimary else Color.White
+                                    color = if (sortAlphabetical) colors.accentPrimary else colors.textPrimary
                                 )
                             }
                         }
@@ -1689,6 +1708,7 @@ fun Top50ChartOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(bottom = 24.dp)
                 ) {
                     Row(

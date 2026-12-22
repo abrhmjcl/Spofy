@@ -44,7 +44,27 @@ class NewPipeDownloaderImpl(
             if (response.code == 429) {
                 throw ReCaptchaException("RATE_LIMIT_429", request.url())
             }
-            val bodyString = response.body?.string().orEmpty()
+            val bodyString = response.body?.let { body ->
+                if (body.contentLength() > MAX_RESPONSE_BYTES.toLong()) {
+                    throw java.io.IOException("Respons server terlalu besar")
+                }
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                body.byteStream().use { input ->
+                    while (true) {
+                        val r = input.read(buf, 0, minOf(buf.size, MAX_RESPONSE_BYTES - total + 1))
+                        if (r == -1) break
+                        total += r
+                        if (total > MAX_RESPONSE_BYTES) {
+                            throw java.io.IOException("Respons server terlalu besar")
+                        }
+                        out.write(buf, 0, r)
+                    }
+                }
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                out.toString(charset.name())
+            }.orEmpty()
             val isLoginGate = bodyString.contains("\"status\":\"LOGIN_REQUIRED\"") ||
                 bodyString.contains("\"status\": \"LOGIN_REQUIRED\"") ||
                 bodyString.contains("Sign in to confirm you're not a bot", ignoreCase = true) ||
@@ -66,5 +86,6 @@ class NewPipeDownloaderImpl(
     companion object {
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+        private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
     }
 }

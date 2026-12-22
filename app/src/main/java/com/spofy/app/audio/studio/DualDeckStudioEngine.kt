@@ -1008,9 +1008,11 @@ class DualDeckStudioEngine(
     private val audioManager: AudioManager? = runCatching {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }.getOrNull()
+    private val audioFocusLock = Any()
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
     private var noisyReceiverRegistered: Boolean = false
+    private var focusOwnerToken: Long = 0L
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             stopRequested = true
@@ -1362,28 +1364,31 @@ class DualDeckStudioEngine(
     }
 
     fun setCustomEqSwapPos(pos: Float) {
+        val safe = (if (pos.isFinite()) pos else 0.5f).coerceIn(0.25f, 0.75f)
         applySnapshotWithHistory(
             currentSnapshot().copy(
                 preset = TransitionPreset.CUSTOM,
-                customEqSwapPos = pos.coerceIn(0.25f, 0.75f)
+                customEqSwapPos = safe
             )
         )
     }
 
     fun setCustomFilterIntensity(intensity: Float) {
+        val safe = (if (intensity.isFinite()) intensity else 1f).coerceIn(0.2f, 1.0f)
         applySnapshotWithHistory(
             currentSnapshot().copy(
                 preset = TransitionPreset.CUSTOM,
-                customFilterIntensity = intensity.coerceIn(0.2f, 1.0f)
+                customFilterIntensity = safe
             )
         )
     }
 
     fun setCustomEffectMix(mix: Float) {
+        val safe = (if (mix.isFinite()) mix else 0.65f).coerceIn(0.15f, 1.0f)
         applySnapshotWithHistory(
             currentSnapshot().copy(
                 preset = TransitionPreset.CUSTOM,
-                customEffectMix = mix.coerceIn(0.15f, 1.0f)
+                customEffectMix = safe
             )
         )
     }
@@ -1915,7 +1920,7 @@ class DualDeckStudioEngine(
         }
     }
 
-    private fun acquireAudioFocusAndNoisyReceiver(): Boolean {
+    private fun acquireAudioFocusAndNoisyReceiver(ownerToken: Long): Boolean = synchronized(audioFocusLock) {
         val am = audioManager
         if (am != null) {
             val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -1930,9 +1935,10 @@ class DualDeckStudioEngine(
                 .also { audioFocusRequest = it }
             val result = runCatching { am.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
             if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                return false
+                return@synchronized false
             }
             hasAudioFocus = true
+            focusOwnerToken = ownerToken
         }
         if (!noisyReceiverRegistered) {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
@@ -1947,10 +1953,11 @@ class DualDeckStudioEngine(
                 noisyReceiverRegistered = true
             }
         }
-        return true
+        true
     }
 
-    private fun releaseAudioFocusAndNoisyReceiver() {
+    private fun releaseAudioFocusAndNoisyReceiver(ownerToken: Long? = null) = synchronized(audioFocusLock) {
+        if (ownerToken != null && ownerToken != focusOwnerToken) return@synchronized
         if (noisyReceiverRegistered) {
             noisyReceiverRegistered = false
             runCatching { context.unregisterReceiver(noisyReceiver) }
@@ -2170,7 +2177,8 @@ class DualDeckStudioEngine(
             return
         }
         stopPlayback()
-        if (!acquireAudioFocusAndNoisyReceiver()) {
+        val myToken = playTokenSeq.incrementAndGet()
+        if (!acquireAudioFocusAndNoisyReceiver(myToken)) {
             _state.value = _state.value.copy(
                 isPlaying = false,
                 errorMessage = "Tidak dapat memutar preview saat audio lain sedang aktif."
@@ -2211,7 +2219,7 @@ class DualDeckStudioEngine(
 
         if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { track?.release() }
-            releaseAudioFocusAndNoisyReceiver()
+            releaseAudioFocusAndNoisyReceiver(myToken)
             _state.value = _state.value.copy(
                 isPlaying = false,
                 errorMessage = "Audio output tidak dapat diinisialisasi. Coba tutup sheet lalu putar ulang."
@@ -2220,7 +2228,6 @@ class DualDeckStudioEngine(
         }
 
         val trackReleased = AtomicBoolean(false)
-        val myToken = playTokenSeq.incrementAndGet()
         val startPlayOk = runCatching {
             synchronized(playbackLock) {
                 stopRequested = false
@@ -2238,7 +2245,7 @@ class DualDeckStudioEngine(
                     activeTrackReleased = null
                 }
             }
-            releaseAudioFocusAndNoisyReceiver()
+            releaseAudioFocusAndNoisyReceiver(myToken)
             _state.value = _state.value.copy(isPlaying = false, errorMessage = "Gagal memulai AudioTrack.")
             return
         }
@@ -2378,11 +2385,6 @@ class DualDeckStudioEngine(
 
                     val loopSpanA = preLoopSpanA
                     val loopSpanB = preLoopSpanB
-                    val effectiveFrameA = if (loopSpanA > 0) {
-                        aWinStart + ((deckAFrameIdx - aWinStart).coerceAtLeast(0) % loopSpanA)
-                    } else {
-                        deckAFrameIdx
-                    }
                     val tempoB = computeDeckBTempoRatio(st, decA, decB)
                     val fxTailGain = if (!inFxTail || fxTailFrames <= 0) {
                         if (fxTailFrames > 0 && hasBoth && cursorFrames >= winFrames + fxTailFrames) 0f else 1f
@@ -2452,6 +2454,11 @@ class DualDeckStudioEngine(
                     val nowNs = System.nanoTime()
                     if (nowNs - lastEmitNs >= 33_000_000L) {
                         lastEmitNs = nowNs
+                        val effectiveFrameA = if (loopSpanA > 0) {
+                            aWinStart + ((deckAFrameIdx - aWinStart).coerceAtLeast(0) % loopSpanA)
+                        } else {
+                            deckAFrameIdx
+                        }
                         val effectiveFrameB = if (loopSpanB > 0) {
                             bIntroStart + ((deckBFrameIdx - bIntroStart).coerceAtLeast(0) % loopSpanB)
                         } else {
@@ -2510,9 +2517,7 @@ class DualDeckStudioEngine(
                     }
                 }
                 releaseAudioTrackSafely(track, trackReleased)
-                if (isCurrentOwner) {
-                    releaseAudioFocusAndNoisyReceiver()
-                }
+                releaseAudioFocusAndNoisyReceiver(myToken)
             }
         }, "spofy-studio-audio").apply { isDaemon = true }
         synchronized(playbackLock) {
@@ -2587,8 +2592,9 @@ class DualDeckStudioEngine(
     suspend fun decodeTrackForWorker(
         isDeckA: Boolean,
         track: TrackEntity,
-        shouldCancel: () -> Boolean = { false }
-    ): DecodedDeckBuffer = decodeTrackToBuffer(isDeckA, track, shouldCancel)
+        shouldCancel: () -> Boolean = { false },
+        region: String = "ID"
+    ): DecodedDeckBuffer = decodeTrackToBuffer(isDeckA, track, shouldCancel, region)
 
     suspend fun renderOfflineMixToWav(
         targetWavFile: File,
@@ -2716,6 +2722,7 @@ class DualDeckStudioEngine(
             val cached = dao.getOfflineAsset(track.id)
             val sourcePath: String?
             val sourceUri: Uri?
+            var registeredInLock = false
 
             if (cached != null && cached.status == OfflineStatus.CACHED_VERIFIED && File(cached.localCachePath).exists()) {
                 sourcePath = cached.localCachePath
@@ -2779,6 +2786,8 @@ class DualDeckStudioEngine(
                                     partFile.copyTo(diskFile, overwrite = true)
                                 }
                             }
+                            activeDecodePathCounts[diskFile.absolutePath] = (activeDecodePathCounts[diskFile.absolutePath] ?: 0) + 1
+                            registeredInLock = true
                         }
                     } finally {
                         if (partFile.exists()) partFile.delete()
@@ -2791,7 +2800,7 @@ class DualDeckStudioEngine(
                 sourceUri = null
             }
 
-            if (sourcePath != null) {
+            if (sourcePath != null && !registeredInLock) {
                 synchronized(studioMediaLock) {
                     activeDecodePathCounts[sourcePath] = (activeDecodePathCounts[sourcePath] ?: 0) + 1
                 }
@@ -3119,9 +3128,7 @@ class DualDeckStudioEngine(
     }
 
     private fun readPcmEncoding(format: MediaFormat): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-            format.containsKey(MediaFormat.KEY_PCM_ENCODING)
-        ) {
+        return if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
             format.getInteger(MediaFormat.KEY_PCM_ENCODING)
         } else {
             AudioFormat.ENCODING_PCM_16BIT
@@ -3568,12 +3575,14 @@ internal object TransitionDspKernel {
             customVolumeFloorB = st.customVolumeFloorB
         )
         // Dynamic overlap headroom compensation prevents clipping on stacked Overlap/Cut-in drops;
-        // ignore Deck B when silent (e.g., export lead-in before Deck B enters).
+        // ignore Deck A or B when silent (e.g., export lead-in before Deck B enters or tail after Deck A ends).
+        val deckAActive = !inFxTail && bufA != null && framesA > 0 && (loopSpanFramesA > 0 || startFrameA < framesA)
         val deckBActive = bufB != null && framesB > 0 && (loopSpanFramesB > 0 || startFrameB < framesB)
+        val effectiveVolA = if (deckAActive) rawVolA else 0f
         val effectiveVolB = if (deckBActive) rawVolB else 0f
-        val sumVol = (if (inFxTail) 0f else rawVolA) + effectiveVolB
+        val sumVol = effectiveVolA + effectiveVolB
         val overlapScale = if (sumVol > 1.25f) 1f / (1f + 0.35f * (sumVol - 1.25f)) else 1f
-        val volA = if (inFxTail) 0f else rawVolA * overlapScale
+        val volA = effectiveVolA * overlapScale
         val volB = effectiveVolB * overlapScale
         val startVolA = if (dsp.wrapSeeded) dsp.prevVolA else volA
         val startVolB = if (dsp.wrapSeeded) dsp.prevVolB else volB

@@ -12,9 +12,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -138,6 +141,7 @@ fun ProfileOverlayScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
             .navigationBarsPadding()
     ) {
@@ -180,14 +184,19 @@ fun ProfileOverlayScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.spofy_logo),
-                                contentDescription = prefs.profileName,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
                                     .size(96.dp)
                                     .clip(CircleShape)
-                            )
+                                    .background(avatarBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initials,
+                                    style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = avatarFg
+                                )
+                            }
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -426,6 +435,7 @@ fun ProfileOverlayScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
@@ -443,14 +453,19 @@ fun ProfileOverlayScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.spofy_logo),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                    )
+                            .background(previewBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = previewInitials,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            color = previewFg
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Warna latar profil",
@@ -577,6 +592,7 @@ fun ListeningStatsOverlayScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
             .navigationBarsPadding()
     ) {
@@ -781,6 +797,7 @@ fun RecentsOverlayScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
             .navigationBarsPadding()
     ) {
@@ -951,6 +968,7 @@ fun FullSettingsOverlayScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
             .navigationBarsPadding()
     ) {

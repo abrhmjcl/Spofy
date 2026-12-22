@@ -734,12 +734,30 @@ class YouTubeMusicClient(
             }
         }
         currentCoroutineContext().ensureActive()
-        val out = partsByLine.map { parts -> parts.filter { it.isNotBlank() }.joinToString(" ").trim() }
+        val out = partsByLine.map { parts ->
+            val nonBlank = parts.filter { it.isNotBlank() }
+            if (nonBlank.size <= 1) {
+                nonBlank.firstOrNull().orEmpty().trim()
+            } else {
+                buildString {
+                    nonBlank.forEachIndexed { idx, piece ->
+                        if (idx > 0) {
+                            val prev = nonBlank[idx - 1].lastOrNull()
+                            val cur = piece.firstOrNull()
+                            val bothAsciiWord = prev != null && cur != null && prev.code < 128 && cur.code < 128 &&
+                                (prev.isLetterOrDigit() || prev in ".,!?;:") && cur.isLetterOrDigit()
+                            if (bothAsciiWord) append(' ')
+                        }
+                        append(piece)
+                    }
+                }.trim()
+            }
+        }
         putCached(lyricsTranslationCache, cacheKey, out, LYRICS_TRANSLATION_CACHE_TTL_MS)
         Result.success(out)
     }
 
-    private fun requestMyMemoryTranslation(text: String): Result<String> {
+    private suspend fun requestMyMemoryTranslation(text: String): Result<String> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return Result.success("")
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
@@ -748,26 +766,39 @@ class YouTubeMusicClient(
             .header("User-Agent", "Spofy/1.0")
             .get()
             .build()
-        return runCatching {
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Terjemahan gagal (HTTP ${resp.code})")
+        val call = okHttpClient.newCall(req)
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.success(Result.failure(e)))
                 }
-                val body = readBoundedBodyString(resp.body, MAX_TRANSLATION_BODY_BYTES)
-                val json = JSONObject(body)
-                val status = json.optInt("responseStatus", 200)
-                if (status != 200) {
-                    val details = json.optString("responseDetails", "Batas terjemahan tercapai")
-                    throw IllegalStateException(details.ifBlank { "Batas terjemahan tercapai" })
+
+                override fun onResponse(call: okhttp3.Call, resp: okhttp3.Response) {
+                    val outcome = runCatching {
+                        resp.use {
+                            if (!it.isSuccessful) {
+                                throw IllegalStateException("Terjemahan gagal (HTTP ${it.code})")
+                            }
+                            val body = readBoundedBodyString(it.body, MAX_TRANSLATION_BODY_BYTES)
+                            val json = JSONObject(body)
+                            val status = json.optInt("responseStatus", 200)
+                            if (status != 200) {
+                                val details = json.optString("responseDetails", "Batas terjemahan tercapai")
+                                throw IllegalStateException(details.ifBlank { "Batas terjemahan tercapai" })
+                            }
+                            val translated = json.optJSONObject("responseData")
+                                ?.optString("translatedText")
+                                .orEmpty()
+                            if (translated.isBlank()) {
+                                throw IllegalStateException("Hasil terjemahan kosong")
+                            }
+                            translated
+                        }
+                    }
+                    if (cont.isActive) cont.resumeWith(Result.success(outcome))
                 }
-                val translated = json.optJSONObject("responseData")
-                    ?.optString("translatedText")
-                    .orEmpty()
-                if (translated.isBlank()) {
-                    throw IllegalStateException("Hasil terjemahan kosong")
-                }
-                translated
-            }
+            })
         }
     }
 
@@ -1415,19 +1446,25 @@ class YouTubeMusicClient(
 
     internal fun parseCompactCount(raw: String): Long {
         if (raw.isBlank()) return 0L
-        val match = COMPACT_COUNT_REGEX.find(raw) ?: return 0L
+        // Prefer the count segment after bullet (e.g. "Maroon 5 • 12M subscribers") if present
+        val segment = if (raw.contains('•')) {
+            raw.substringAfterLast('•').trim().ifBlank { raw }
+        } else {
+            raw
+        }
+        val match = COMPACT_COUNT_REGEX.find(segment) ?: return 0L
         val rawNum = match.groupValues[1]
-        val unit = match.groupValues[2].lowercase()
-        val numStr = if (unit.isBlank() && THOUSANDS_GROUP_REGEX.matches(rawNum)) {
+        val unit = match.groupValues[2].lowercase(java.util.Locale.ROOT)
+        val numStr = if (THOUSANDS_GROUP_REGEX.matches(rawNum)) {
             rawNum.replace(",", "").replace(".", "")
         } else {
             rawNum.replace(",", ".")
         }
         val num = numStr.toDoubleOrNull() ?: return 0L
         val mult = when (unit) {
-            "b" -> 1_000_000_000.0
-            "m", "jt" -> 1_000_000.0
-            "k", "rb" -> 1_000.0
+            "b", "miliar", "billion" -> 1_000_000_000.0
+            "m", "jt", "juta", "million" -> 1_000_000.0
+            "k", "rb", "ribu", "thousand" -> 1_000.0
             else -> 1.0
         }
         val scaled = num * mult
@@ -1731,17 +1768,7 @@ class YouTubeMusicClient(
         )
     }
 
-    private fun parseSubscriberCount(text: String): Long {
-        val m = Regex("""(\d+(?:[.,]\d+)?)\s*([KMB])""", RegexOption.IGNORE_CASE).find(text) ?: return 0L
-        val num = m.groupValues[1].replace(",", ".").toDoubleOrNull() ?: return 0L
-        val mult = when (m.groupValues[2].uppercase()) {
-            "K" -> 1_000.0
-            "M" -> 1_000_000.0
-            "B" -> 1_000_000_000.0
-            else -> 1.0
-        }
-        return (num * mult).toLong()
-    }
+    private fun parseSubscriberCount(text: String): Long = parseCompactCount(text)
 
     private fun fetchInnerTubeBrowseTracks(browseId: String, countryCode: String): List<TrackEntity> {
         val payload = buildWebRemixContext(countryCode).apply {
@@ -2114,7 +2141,10 @@ class YouTubeMusicClient(
         val BIO_WIKIPEDIA_LINE_REGEX = Regex("""(?im)^[ \t]*(?:from|dari)[ \t]+wikipedia\b[\s\S]*$""")
         val BIO_WIKIPEDIA_CC_REGEX = Regex("""(?i)\b(?:from|dari)[ \t]+wikipedia(?:\s*\([^)]{0,120}\)|\s*,[^.\n]{0,120})?\s+under[ \t]+creative[ \t]+commons\b[\s\S]*$""")
         val BIO_CC_ATTRIBUTION_REGEX = Regex("""(?i)\bcreative[ \t]+commons[ \t]+attribution\b[\s\S]*$""")
-        val COMPACT_COUNT_REGEX = Regex("""(\d[\d.,]*)(?:\s*(jt|rb|[kmb])\b)?""", RegexOption.IGNORE_CASE)
+        val COMPACT_COUNT_REGEX = Regex(
+            """(?<![\p{L}\p{N}.,])(\d+(?:[.,]\d+)*)(?:\s*(miliar|billion|juta|million|ribu|thousand|jt|rb|[kmb]))?(?![\p{L}\p{N}])(?![.,]\d)""",
+            RegexOption.IGNORE_CASE
+        )
         val THOUSANDS_GROUP_REGEX = Regex("""^\d{1,3}(?:[.,]\d{3})+$""")
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
@@ -2240,7 +2270,7 @@ class YouTubeMusicClient(
                 val mins = startMs / 60_000L
                 val secs = (startMs % 60_000L) / 1000L
                 val cs = (startMs % 1000L) / 10L
-                sb.append("[%02d:%02d.%02d]%s\n".format(mins, secs, cs, lineText))
+                sb.append("[%02d:%02d.%02d]%s\n".format(java.util.Locale.ROOT, mins, secs, cs, lineText))
             }
         }
         return sb.toString().takeIf { it.isNotBlank() }
@@ -2296,7 +2326,7 @@ class YouTubeMusicClient(
         preferM4a: Boolean = false,
         excludeUrl: String? = null
     ): AudioStream? {
-        val allUrlStreams = streams.filter { it.isUrl && it.content.startsWith("http") }
+        val allUrlStreams = streams.filter { it.isUrl && it.content.startsWith("https://", ignoreCase = true) }
         if (allUrlStreams.isEmpty()) return null
         val filtered = if (!excludeUrl.isNullOrBlank()) {
             allUrlStreams.filter { it.content != excludeUrl }
@@ -2380,7 +2410,13 @@ class YouTubeMusicClient(
         val vParam = uri?.rawQuery?.split('&')
             ?.firstOrNull { it.startsWith("v=") }
             ?.substringAfter("v=")
-        return vParam?.takeIf { it.isNotBlank() } ?: rawUrl.hashCode().toString()
+        if (!vParam.isNullOrBlank()) return vParam
+        val host = uri?.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val pathSegs = uri?.path?.split('/')?.filter { it.isNotBlank() }.orEmpty()
+        if (host.endsWith("youtu.be") && pathSegs.isNotEmpty()) return pathSegs.first()
+        val shortsIdx = pathSegs.indexOf("shorts")
+        if (shortsIdx >= 0 && shortsIdx + 1 < pathSegs.size) return pathSegs[shortsIdx + 1]
+        return rawUrl.hashCode().toString()
     }
 
     private fun upgradeArtworkUrl(raw: String?): String? {
