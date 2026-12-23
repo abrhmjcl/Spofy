@@ -1836,4 +1836,174 @@ class StudioMixRulesTest {
             MixTransitionKeys.lookupTransition(map, "pl-1", "e9", "e10", "other-a", "other-b")
         )
     }
+
+    @Test
+    fun `computeUiTakeoverFraction returns immediate switch for overlap styles and bounded midpoint for blends`() {
+        val base = StudioUiState(preset = TransitionPreset.CUSTOM, bassStyle = BassSwapStyle.CENTRE_BASS_SWAP)
+
+        assertEquals(1f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(preset = TransitionPreset.NO_TRANSITION)), 0.0001f)
+        assertEquals(0f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE, bassStyle = BassSwapStyle.START_BASS_SWAP)), 0.0001f)
+
+        assertEquals(0f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.OVERLAP)), 0.0001f)
+        assertEquals(0f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.CUT_IN_FADE_OUT)), 0.0001f)
+        assertEquals(0f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.OVERLAP_1_BAR_CUT_OUT)), 0.0001f)
+
+        assertEquals(0.40f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE, customVolumeMidpoint = 0.85f)), 0.0001f)
+        assertEquals(0.40f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.CROSSFADE, customVolumeMidpoint = 0.22f)), 0.0001f)
+
+        assertEquals(0.20f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.FADE_IN_FADE_OUT, customVolumeMidpoint = 0.05f)), 0.0001f)
+        assertEquals(0.50f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.CENTRE_CUT, customVolumeMidpoint = 0.85f)), 0.0001f)
+        assertEquals(0.32f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.FADE_IN_CUT_OUT, customVolumeMidpoint = 0.32f)), 0.0001f)
+        assertEquals(0.45f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.FADE_IN_FAST_OUT, customVolumeMidpoint = Float.NaN)), 0.0001f)
+        assertEquals(0.38f, DualDeckStudioEngine.computeUiTakeoverFraction(base.copy(volumeStyle = VolumeTransitionStyle.FADE_IN_1_BAR_CUT_OUT, customVolumeMidpoint = 0.38f)), 0.0001f)
+    }
+
+    @Test
+    fun `MixTransitionKeys rejects pl-uuid legacy IDs blank IDs malformed arrows and double arrows`() {
+        val realPlId = "pl:550e8400-e29b-41d4-a716-446655440000"
+        val legacyArrow = "$realPlId|trk->a|trk-b"
+        val legacyLocal = "$realPlId|local:a->b|local:c"
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId(legacyArrow))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId(legacyArrow, realPlId))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId(legacyLocal))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId(legacyLocal, realPlId))
+        assertTrue(MixTransitionKeys.isItemScopedEdgeId("$realPlId:e1->e2"))
+        assertTrue(MixTransitionKeys.isItemScopedEdgeId("$realPlId:e1->e2", realPlId))
+        assertNull(MixTransitionKeys.extractItemEdgeKey(" ", " :a->b"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl:1", "pl:1: -> "))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl:1", "pl:1:a->->"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl:1", "pl:1:a->b->c"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl:1", "pl:1:a|b->c"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl:1: -> "))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl:1:a->->"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl:1:a->->", "pl:1"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl:1:a->b->c"))
+    }
+
+    @Test
+    fun `A3 getCachedDeckBuffer rejects truncated or capped cross-deck reuse`() {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val underreported = fakeStudioTrack("a3-under", durMs = 180_000L, bpm = 1200)
+            val cappedIntro = fakeStudioBuf(underreported, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 50_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(underreported.id, isDeckA = false, buf = cappedIntro)
+            assertNull(
+                "Capped 55s INTRO slice with shorter sourceDurationMs must NOT satisfy OUTRO",
+                DualDeckStudioEngine.getCachedDeckBuffer(underreported.id, isDeckA = true)
+            )
+
+            val truncated = fakeStudioTrack("a3-trunc", durMs = 55_000L, bpm = 1200)
+            val truncatedIntro = fakeStudioBuf(truncated, decodedMs = 30_000L, bpm = 1200).copy(sourceDurationMs = 55_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(truncated.id, isDeckA = false, buf = truncatedIntro)
+            assertNull(
+                "Truncated 30s INTRO slice of a 55s track must NOT satisfy OUTRO",
+                DualDeckStudioEngine.getCachedDeckBuffer(truncated.id, isDeckA = true)
+            )
+
+            val complete = fakeStudioTrack("a3-full", durMs = 55_000L, bpm = 1200)
+            val completeIntro = fakeStudioBuf(complete, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 55_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(complete.id, isDeckA = false, buf = completeIntro)
+            assertSameBuffer(completeIntro, DualDeckStudioEngine.getCachedDeckBuffer(complete.id, isDeckA = true))
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    @Test
+    fun `A2 openEdgePair meta-only hit and resolvePreferredDurationMs obey anchor priority`() {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            assertEquals(180_000L, DualDeckStudioEngine.resolvePreferredDurationMs(180_000L, 300_000L, 250_000L, 55_000L))
+            assertEquals(300_000L, DualDeckStudioEngine.resolvePreferredDurationMs(0L, 300_000L, 250_000L, 55_000L))
+            assertEquals(250_000L, DualDeckStudioEngine.resolvePreferredDurationMs(0L, -10L, 250_000L, 55_000L))
+            assertEquals(55_000L, DualDeckStudioEngine.resolvePreferredDurationMs(0L, 0L, 0L, 55_000L))
+            assertEquals(0L, DualDeckStudioEngine.resolvePreferredDurationMs(0L, -5L, 0L, -1L))
+
+            val tA = fakeStudioTrack("meta-a", durMs = 300_000L, bpm = 1200)
+            val tB = fakeStudioTrack("meta-b", durMs = 240_000L, bpm = 1240)
+            // Seed 8 more buffers to evict meta-a from deckBufferCache (cap 8) while keeping trackMetaCache (cap 64)
+            DualDeckStudioEngine.cacheDecodedBuffer(
+                tA.id,
+                isDeckA = true,
+                buf = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 180_000L)
+            )
+            for (i in 0 until 8) {
+                val filler = fakeStudioTrack("meta-fill-$i", durMs = 30_000L, bpm = 1200)
+                DualDeckStudioEngine.cacheDecodedBuffer(
+                    filler.id,
+                    isDeckA = true,
+                    buf = fakeStudioBuf(filler, decodedMs = 30_000L, bpm = 1200).copy(sourceDurationMs = 30_000L)
+                )
+            }
+            assertNull(DualDeckStudioEngine.getCachedDeckBuffer(tA.id, isDeckA = true))
+
+            val engine = newTestEngine()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job())
+            try {
+                engine.openEdgePair(scope, MixEdgeKey("pl-meta", "e1", "e2"), tA, tB, null)
+                assertEquals(180_000L, engine.state.value.deckATrack?.durationMs)
+            } finally {
+                engine.disposePreview("test")
+            }
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    @Test
+    fun `E2 openEdgePair uncached preserves initialConfigSnapshot so resetTransition sets isDirty true`() {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val engine = newTestEngine()
+            val tA = fakeStudioTrack("e2u-a", durMs = 180_000L, bpm = 1200)
+            val tB = fakeStudioTrack("e2u-b", durMs = 180_000L, bpm = 1200)
+            val savedFade = PlaylistTransitionEntity(
+                id = "pl-e2u:i1->i2",
+                playlistId = "pl-e2u",
+                fromTrackId = tA.id,
+                toTrackId = tB.id,
+                presetName = TransitionPreset.FADE.name,
+                transitionBars = 4,
+                volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE.name,
+                eqStyle = DualDeckStudioEngine.encodeEqAndBass(EqTransitionStyle.NONE, BassSwapStyle.NONE),
+                filterStyle = FilterTransitionStyle.NONE.name,
+                effectStyle = EffectTransitionStyle.NONE.name,
+                loopingStyle = DualDeckStudioEngine.encodeLoopAndTarget(LoopingTransitionStyle.NONE, LoopTarget.OUTRO_A),
+                beatmatchingEnabled = true,
+                deckAOffsetMs = 0L,
+                deckBOffsetMs = 0L,
+                isCustom = true,
+                updatedAtMs = 1L
+            )
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job())
+            try {
+                engine.openEdgePair(scope, MixEdgeKey("pl-e2u", "i1", "i2"), tA, tB, savedFade)
+                assertFalse("Fresh uncached saved open must start clean", engine.state.value.isDirty)
+                engine.selectPreset(TransitionPreset.MELT)
+                assertTrue(engine.state.value.isDirty)
+                engine.resetTransition()
+                assertFalse(engine.state.value.canUndo)
+                assertTrue(
+                    "resetTransition diverging from uncached saved FADE/4 must keep isDirty=true",
+                    engine.state.value.isDirty
+                )
+            } finally {
+                engine.disposePreview("test")
+            }
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    @Test
+    fun `shouldResetAutomixOnSeek resets NO_TRANSITION seek to zero and respects active window bounds`() {
+        assertTrue(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 0L, 0L, skipFade = true))
+        assertTrue(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 120_000L, 0L, skipFade = true))
+        assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 179_500L, 0L, skipFade = true))
+        assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 0L, 0L, skipFade = false))
+        assertTrue(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 0L, 8_000L, skipFade = false))
+        assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 175_000L, 8_000L, skipFade = false))
+        assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(6_000L, 0L, 4_000L, skipFade = false))
+        assertTrue(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(0L, 0L, 0L, skipFade = true))
+    }
 }

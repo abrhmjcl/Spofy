@@ -37,6 +37,8 @@ class SpofyContainer(context: Context) {
     private val appContext = context.applicationContext
     @Volatile var canSkipNext: Boolean = false
     @Volatile var canSkipPrevious: Boolean = false
+    @Volatile var isPlaylistMixBridging: Boolean = false
+    @Volatile var onBridgePauseRequested: (() -> Unit)? = null
     @Volatile var onQueueNavAvailabilityChanged: (() -> Unit)? = null
     val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(
         replay = 0,

@@ -438,10 +438,10 @@ interface SpofyDao {
     @Transaction
     suspend fun savePlaylistTransitionAtomic(entity: PlaylistTransitionEntity) {
         val existingById = getPlaylistTransitionById(entity.id)
-        if (existingById == null && MixTransitionKeys.isItemScopedEdgeId(entity.id, entity.playlistId)) {
-            val legacy = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
-            if (legacy != null && !MixTransitionKeys.isItemScopedEdgeId(legacy.id, legacy.playlistId)) {
-                deletePlaylistTransitionById(legacy.id)
+        if (existingById == null) {
+            val colliding = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
+            if (colliding != null && colliding.id != entity.id) {
+                deletePlaylistTransitionById(colliding.id)
             }
         }
         upsertPlaylistTransition(entity)

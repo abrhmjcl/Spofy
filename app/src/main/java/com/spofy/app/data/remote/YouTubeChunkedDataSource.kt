@@ -802,7 +802,8 @@ private class YouTubeChunkedDataSource(
         } else {
             val allowedRoots = listOf(
                 File(context.filesDir, "offline_cache"),
-                File(context.cacheDir, "yt_stream_buf")
+                File(context.cacheDir, "yt_stream_buf"),
+                File(context.cacheDir, "studio_media")
             )
             if (!SecurityGuard.isAllowedStreamUri(rawUri, allowedRoots)) {
                 throw IOException("Blocked stream URI")

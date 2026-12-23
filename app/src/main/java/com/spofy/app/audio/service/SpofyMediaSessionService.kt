@@ -144,6 +144,27 @@ class SpofyMediaSessionService : MediaSessionService() {
                 container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
             }
 
+            override fun pause() {
+                if (container.isPlaylistMixBridging &&
+                    mediaSession?.controllerForCurrentRequest?.let { it.uid != Process.myUid() } == true
+                ) {
+                    container.onBridgePauseRequested?.invoke()
+                    return
+                }
+                super.pause()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (!playWhenReady &&
+                    container.isPlaylistMixBridging &&
+                    mediaSession?.controllerForCurrentRequest?.let { it.uid != Process.myUid() } == true
+                ) {
+                    container.onBridgePauseRequested?.invoke()
+                    return
+                }
+                super.setPlayWhenReady(playWhenReady)
+            }
+
             override fun seekToPrevious() {
                 container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
             }
@@ -173,6 +194,11 @@ class SpofyMediaSessionService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val container = (application as? SpofyApplication)?.container
+        if (container?.isPlaylistMixBridging == true) {
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         val player = mediaSession?.player
         if (player == null ||
             !player.playWhenReady ||
