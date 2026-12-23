@@ -1246,14 +1246,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     saveSheetTitle = "Simpan di"
                     saveToPlaylistTargetTrack = target
                 },
-                onLoadToDeckA = {
-                    viewModel.loadStudioDeck(isDeckA = true, track = target)
-                    viewModel.showBanner("\"${target.title}\" dimuat ke Studio Deck A")
-                },
-                onLoadToDeckB = {
-                    viewModel.loadStudioDeck(isDeckA = false, track = target)
-                    viewModel.showBanner("\"${target.title}\" dimuat ke Studio Deck B")
-                },
+                onLoadToDeckA = null,
+                onLoadToDeckB = null,
                 isFavorite = target.id in favoriteTrackIds,
                 onToggleFavorite = { viewModel.toggleFavorite(target) },
                 onOpenArtist = { viewModel.openArtistForTrack(target) },
@@ -1670,7 +1664,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 bottomReserve = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp,
                 mixRenderStatus = null,
                 mixRenderError = null,
-                onLoadDeck = viewModel::loadStudioDeck,
+                onLoadDeck = null,
                 onSelectPreset = viewModel.studioEngine::selectPreset,
                 onSelectBars = viewModel.studioEngine::setTransitionBars,
                 onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,

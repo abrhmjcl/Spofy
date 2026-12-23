@@ -1,6 +1,7 @@
 package com.spofy.app.audio.studio
 
 import android.content.ContextWrapper
+import com.spofy.app.data.db.PlaylistTransitionEntity
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SpofyDao
 import com.spofy.app.data.db.TrackEntity
@@ -741,60 +742,66 @@ class StudioMixRulesTest {
             waveformPeaks = List(8) { RgbWaveformBin(0.5f, 0.5f, 0.5f) },
             keyLabel = "8A"
         )
-        val tA = fakeTrack("track-A")
-        val tB = fakeTrack("track-B")
-        val tC = fakeTrack("track-C")
-        engine.seedDeckCacheForTest(tA.id, fakeBuf(tA))
-        engine.seedDeckCacheForTest(tB.id, fakeBuf(tB))
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val tA = fakeTrack("track-A")
+            val tB = fakeTrack("track-B")
+            val tC = fakeTrack("track-C")
+            engine.seedDeckCacheForTest(tA.id, fakeBuf(tA))
+            engine.seedDeckCacheForTest(tB.id, fakeBuf(tB))
 
-        val scope = TestScope(StandardTestDispatcher())
-        val edgeAB = MixEdgeKey("pl-1", "item-1", "item-2")
-        engine.openEdgePair(scope, edgeAB, tA, tB, null)
-        assertEquals(edgeAB, engine.state.value.activeEdgeKey)
-        assertFalse(engine.state.value.deckALoading)
-        assertFalse(engine.state.value.deckBLoading)
-        assertFalse(engine.hasActivePairLoadJobForTest())
+            val scope = TestScope(StandardTestDispatcher())
+            val edgeAB = MixEdgeKey("pl-1", "item-1", "item-2")
+            engine.openEdgePair(scope, edgeAB, tA, tB, null)
+            assertEquals(edgeAB, engine.state.value.activeEdgeKey)
+            assertFalse(engine.state.value.deckALoading)
+            assertFalse(engine.state.value.deckBLoading)
+            assertFalse(engine.hasActivePairLoadJobForTest())
 
-        // Navigating (A, B) -> (B, C) hits trackId cache on Track B immediately; only Track C loads
-        val edgeBC = MixEdgeKey("pl-1", "item-2", "item-3")
-        engine.openEdgePair(scope, edgeBC, tB, tC, null)
-        assertEquals(edgeBC, engine.state.value.activeEdgeKey)
-        assertEquals("track-B", engine.state.value.deckATrack?.id)
-        assertEquals("track-C", engine.state.value.deckBTrack?.id)
-        assertFalse("Track B must hit cache instantly", engine.state.value.deckALoading)
-        assertTrue("Track C must enter loading state", engine.state.value.deckBLoading)
-        assertTrue(engine.hasActivePairLoadJobForTest())
-        assertTrue(engine.cachedBufferKeysForTest().contains("track-B"))
-        assertTrue(engine.cachedMetaKeysForTest().contains("track-B"))
+            // Navigating (A, B) -> (B, C) hits trackId cache on Track B immediately; only Track C loads
+            val edgeBC = MixEdgeKey("pl-1", "item-2", "item-3")
+            engine.openEdgePair(scope, edgeBC, tB, tC, null)
+            assertEquals(edgeBC, engine.state.value.activeEdgeKey)
+            assertEquals("track-B", engine.state.value.deckATrack?.id)
+            assertEquals("track-C", engine.state.value.deckBTrack?.id)
+            assertFalse("Track B must hit cache instantly", engine.state.value.deckALoading)
+            assertTrue("Track C must enter loading state", engine.state.value.deckBLoading)
+            assertTrue(engine.hasActivePairLoadJobForTest())
+            assertTrue(engine.cachedBufferKeysForTest().contains(DualDeckStudioEngine.deckCacheKey("track-B", isDeckA = true)))
+            assertTrue(engine.cachedBufferKeysForTest().contains("track-B_OUTRO"))
+            assertTrue(engine.cachedMetaKeysForTest().contains("track-B"))
 
-        // disposePreview cancels pending load job and hard-resets playback state
-        engine.disposePreview("unit_test_unmount")
-        assertFalse(engine.hasActivePairLoadJobForTest())
-        assertFalse(engine.state.value.isPlaying)
-        assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
+            // disposePreview cancels pending load job and hard-resets playback state
+            engine.disposePreview("unit_test_unmount")
+            assertFalse(engine.hasActivePairLoadJobForTest())
+            assertFalse(engine.state.value.isPlaying)
+            assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
 
-        // selectPreset stays paused when paused, restarts (increments restartSeq) only when playing
-        val seq0 = engine.currentRestartSeqForTest()
-        engine.selectPreset(TransitionPreset.DISSOLVE)
-        assertFalse(engine.state.value.isPlaying)
-        assertEquals(seq0, engine.currentRestartSeqForTest())
-        assertEquals(TransitionPreset.DISSOLVE, engine.state.value.preset)
+            // selectPreset stays paused when paused, restarts (increments restartSeq) only when playing
+            val seq0 = engine.currentRestartSeqForTest()
+            engine.selectPreset(TransitionPreset.DISSOLVE)
+            assertFalse(engine.state.value.isPlaying)
+            assertEquals(seq0, engine.currentRestartSeqForTest())
+            assertEquals(TransitionPreset.DISSOLVE, engine.state.value.preset)
 
-        engine.setPlayingStateForTest(true)
-        engine.selectPreset(TransitionPreset.MELT)
-        assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
-        assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
-        // Custom parameter hot-swap MUST NOT trigger restart
-        engine.setCustomVolumeMidpoint(0.65f)
-        engine.setCustomEffectMix(0.8f)
-        assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
+            engine.setPlayingStateForTest(true)
+            engine.selectPreset(TransitionPreset.MELT)
+            assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
+            assertEquals(0f, engine.state.value.playheadFraction, 1e-5f)
+            // Custom parameter hot-swap MUST NOT trigger restart
+            engine.setCustomVolumeMidpoint(0.65f)
+            engine.setCustomEffectMix(0.8f)
+            assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
 
-        // Beat-grid snap in drag commit helper
-        assertEquals(-1_000L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-1_120L, 1200, -10_000L, 0L))
-        assertEquals(1_500L, DualDeckStudioEngine.snapOffsetToBeatGridMs(1_260L, 1200, 0L, 10_000L))
-        // 124 BPM beat grid = 483.87 ms -> rounds to 484 ms (NOT hardcoded 500 ms)
-        assertEquals(484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(500L, 1240, 0L, 10_000L))
-        assertEquals(-484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-500L, 1240, -10_000L, 0L))
+            // Beat-grid snap in drag commit helper
+            assertEquals(-1_000L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-1_120L, 1200, -10_000L, 0L))
+            assertEquals(1_500L, DualDeckStudioEngine.snapOffsetToBeatGridMs(1_260L, 1200, 0L, 10_000L))
+            // 124 BPM beat grid = 483.87 ms -> rounds to 484 ms (NOT hardcoded 500 ms)
+            assertEquals(484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(500L, 1240, 0L, 10_000L))
+            assertEquals(-484L, DualDeckStudioEngine.snapOffsetToBeatGridMs(-500L, 1240, -10_000L, 0L))
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
     }
 
     @Test
@@ -1511,5 +1518,224 @@ class StudioMixRulesTest {
         // NO_TRANSITION skips bridge completely
         val tSkip = engine.computePlaylistTransitionTiming(stFade.copy(preset = TransitionPreset.NO_TRANSITION), bufA, bufB)
         assertTrue(tSkip.skipTransition)
+    }
+
+    @Test
+    fun `A3 shared deck cache separates INTRO and OUTRO over 55s and cross-reuses at or under 55s`() {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val longTrack = fakeStudioTrack("a3-long", durMs = 180_000L, bpm = 1200)
+            val longIntroBuf = fakeStudioBuf(longTrack, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 180_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(longTrack.id, isDeckA = false, buf = longIntroBuf)
+
+            assertEquals("a3-long_INTRO", DualDeckStudioEngine.deckCacheKey(longTrack.id, isDeckA = false))
+            assertEquals("a3-long_OUTRO", DualDeckStudioEngine.deckCacheKey(longTrack.id, isDeckA = true))
+            assertSameBuffer(longIntroBuf, DualDeckStudioEngine.getCachedDeckBuffer(longTrack.id, isDeckA = false))
+            assertNull(
+                "Long track (>55s) cached for INTRO must NOT satisfy OUTRO Deck A lookup",
+                DualDeckStudioEngine.getCachedDeckBuffer(longTrack.id, isDeckA = true)
+            )
+
+            val shortTrack = fakeStudioTrack("a3-short", durMs = 30_000L, bpm = 1240)
+            val shortIntroBuf = fakeStudioBuf(shortTrack, decodedMs = 30_000L, bpm = 1240).copy(sourceDurationMs = 30_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(shortTrack.id, isDeckA = false, buf = shortIntroBuf)
+            assertSameBuffer(shortIntroBuf, DualDeckStudioEngine.getCachedDeckBuffer(shortTrack.id, isDeckA = true))
+
+            val exact55s = fakeStudioTrack("a3-55s", durMs = 55_000L, bpm = 1200)
+            val exact55sBuf = fakeStudioBuf(exact55s, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 55_000L)
+            DualDeckStudioEngine.cacheDecodedBuffer(exact55s.id, isDeckA = false, buf = exact55sBuf)
+            assertSameBuffer(exact55sBuf, DualDeckStudioEngine.getCachedDeckBuffer(exact55s.id, isDeckA = true))
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    private fun assertSameBuffer(expected: DecodedDeckBuffer, actual: DecodedDeckBuffer?) {
+        assertNotNull(actual)
+        assertTrue("Expected cached buffer instance reuse", expected === actual)
+    }
+
+    @Test
+    fun `A2 resolveEffectiveTrackDurationMs ignores stale larger dbDurationMs and obeys priority order`() {
+        val engine = newTestEngine()
+        val baseTrack = fakeStudioTrack("a2-track", durMs = 195_000L, bpm = 1200)
+
+        // 1. decoded.sourceDurationMs wins even when dbDurationMs and track.durationMs are larger
+        val bufWithSource = fakeStudioBuf(baseTrack, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 180_000L)
+        assertEquals(180_000L, engine.resolveEffectiveTrackDurationMs(baseTrack, bufWithSource, dbDurationMs = 999_000L))
+
+        // 2. track.durationMs wins over stale larger dbDurationMs when sourceDurationMs == 0
+        val bufNoSource = bufWithSource.copy(sourceDurationMs = 0L)
+        assertEquals(195_000L, engine.resolveEffectiveTrackDurationMs(baseTrack, bufNoSource, dbDurationMs = 999_000L))
+
+        // 3. dbDurationMs used when sourceDurationMs == 0 and track.durationMs == 0
+        val zeroTrack = baseTrack.copy(durationMs = 0L)
+        val bufZeroTrack = bufNoSource.copy(track = zeroTrack)
+        assertEquals(210_000L, engine.resolveEffectiveTrackDurationMs(zeroTrack, bufZeroTrack, dbDurationMs = 210_000L))
+
+        // 4. decoded.track.durationMs used next
+        val bufWithInnerDur = bufNoSource.copy(track = baseTrack.copy(durationMs = 160_000L))
+        assertEquals(160_000L, engine.resolveEffectiveTrackDurationMs(zeroTrack, bufWithInnerDur, dbDurationMs = 0L))
+
+        // 5. decoded.durationMs is last fallback
+        assertEquals(55_000L, engine.resolveEffectiveTrackDurationMs(zeroTrack, bufZeroTrack, dbDurationMs = 0L))
+    }
+
+    @Test
+    fun `A4 computePlaylistHandoffPosBMs enforces anti-rewind INTRO_B completion and duration clamp`() {
+        val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+        // Normal anti-rewind at 1.0x: initial 1s + played 2s = 3,000ms
+        assertEquals(
+            3_000L,
+            DualDeckStudioEngine.computePlaylistHandoffPosBMs(
+                initialBFrame = sr,
+                playedFrames = (sr * 2).toLong(),
+                tempoB = 1.0f,
+                durBMs = 180_000L,
+                isIntroBLoopCleanComplete = false,
+                bIntroStart = 0,
+                rawLoopSpanB = 0,
+                fxTailFrames = 0
+            )
+        )
+
+        // Tempo-scaled anti-rewind at 1.25x: 1s + round(2s * 1.25) = 3,500ms
+        assertEquals(
+            3_500L,
+            DualDeckStudioEngine.computePlaylistHandoffPosBMs(
+                initialBFrame = sr,
+                playedFrames = (sr * 2).toLong(),
+                tempoB = 1.25f,
+                durBMs = 180_000L,
+                isIntroBLoopCleanComplete = false,
+                bIntroStart = 0,
+                rawLoopSpanB = 0,
+                fxTailFrames = 0
+            )
+        )
+
+        // INTRO_B clean loop completion advances by bIntroStart + rawLoopSpanB + round(fxTail * tempoB)
+        assertEquals(
+            4_000L,
+            DualDeckStudioEngine.computePlaylistHandoffPosBMs(
+                initialBFrame = sr * 10, // ignored on clean INTRO_B loop completion
+                playedFrames = (sr * 8).toLong(),
+                tempoB = 1.0f,
+                durBMs = 180_000L,
+                isIntroBLoopCleanComplete = true,
+                bIntroStart = sr,
+                rawLoopSpanB = sr * 2,
+                fxTailFrames = sr
+            )
+        )
+
+        // Clamped to durBMs - 500L
+        assertEquals(
+            3_500L,
+            DualDeckStudioEngine.computePlaylistHandoffPosBMs(
+                initialBFrame = 0,
+                playedFrames = (sr * 10).toLong(),
+                tempoB = 1.0f,
+                durBMs = 4_000L,
+                isIntroBLoopCleanComplete = false,
+                bIntroStart = 0,
+                rawLoopSpanB = 0,
+                fxTailFrames = 0
+            )
+        )
+
+        // Non-finite tempoB safely falls back to 1.0f
+        assertEquals(
+            2_000L,
+            DualDeckStudioEngine.computePlaylistHandoffPosBMs(
+                initialBFrame = sr,
+                playedFrames = sr.toLong(),
+                tempoB = Float.NaN,
+                durBMs = 180_000L,
+                isIntroBLoopCleanComplete = false,
+                bIntroStart = 0,
+                rawLoopSpanB = 0,
+                fxTailFrames = 0
+            )
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `E2 isDirty tracks divergence from saved entity even when resetTransition clears undo stack`() = kotlinx.coroutines.test.runTest {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val engine = newTestEngine()
+            val tA = fakeStudioTrack("e2-a", durMs = 30_000L, bpm = 1200)
+            val tB = fakeStudioTrack("e2-b", durMs = 30_000L, bpm = 1200)
+            engine.seedDeckCacheForTest(tA.id, fakeStudioBuf(tA, decodedMs = 30_000L, bpm = 1200))
+            engine.seedDeckCacheForTest(tB.id, fakeStudioBuf(tB, decodedMs = 30_000L, bpm = 1200))
+
+            val savedFade = PlaylistTransitionEntity(
+                id = "pl-e2|e2-a|e2-b",
+                playlistId = "pl-e2",
+                fromTrackId = tA.id,
+                toTrackId = tB.id,
+                presetName = TransitionPreset.FADE.name,
+                transitionBars = 4,
+                volumeStyle = VolumeTransitionStyle.SMOOTH_CROSSFADE.name,
+                eqStyle = DualDeckStudioEngine.encodeEqAndBass(EqTransitionStyle.NONE, BassSwapStyle.NONE),
+                filterStyle = FilterTransitionStyle.NONE.name,
+                effectStyle = EffectTransitionStyle.NONE.name,
+                loopingStyle = DualDeckStudioEngine.encodeLoopAndTarget(LoopingTransitionStyle.NONE, LoopTarget.OUTRO_A),
+                beatmatchingEnabled = true,
+                deckAOffsetMs = 0L,
+                deckBOffsetMs = 0L,
+                isCustom = true,
+                updatedAtMs = 1L
+            )
+
+            engine.openEdgePair(this, MixEdgeKey("pl-e2", "i1", "i2"), tA, tB, savedFade)
+            assertFalse("Clean saved open must have isDirty=false", engine.state.value.isDirty)
+            assertFalse(engine.state.value.canUndo)
+
+            // Normal edit sets isDirty=true; undo reverts back to saved -> isDirty=false
+            engine.selectPreset(TransitionPreset.MELT)
+            assertTrue(engine.state.value.canUndo)
+            assertTrue(engine.state.value.isDirty)
+            engine.undo()
+            assertFalse("Undoing back to saved entity must reset isDirty=false", engine.state.value.isDirty)
+
+            // resetTransition() clears undo stack yet diverges from saved FADE/4-bar -> isDirty MUST stay true
+            engine.resetTransition()
+            assertFalse("resetTransition clears undoStack", engine.state.value.canUndo)
+            assertTrue("resetTransition diverging from saved entity must set isDirty=true", engine.state.value.isDirty)
+
+            // Reverting parameters back to saved entity clears isDirty=false
+            engine.applyTransitionEntity(savedFade)
+            assertFalse(engine.state.value.isDirty)
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `E1 playlist transition context pins activeEdgeKey and preserves entity pairing`() = kotlinx.coroutines.test.runTest {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val engine = newTestEngine()
+            val tA = fakeStudioTrack("e1-a", durMs = 30_000L, bpm = 1200)
+            val tB = fakeStudioTrack("e1-b", durMs = 30_000L, bpm = 1200)
+            engine.seedDeckCacheForTest(tA.id, fakeStudioBuf(tA, decodedMs = 30_000L, bpm = 1200))
+            engine.seedDeckCacheForTest(tB.id, fakeStudioBuf(tB, decodedMs = 30_000L, bpm = 1200))
+
+            val edge = MixEdgeKey("pl-e1", "item-1", "item-2")
+            engine.openEdgePair(this, edge, tA, tB, null)
+            assertEquals(edge, engine.state.value.activeEdgeKey)
+            val entity = engine.toPlaylistTransitionEntity("pl-e1", tA.id, tB.id, isCustom = true)
+            assertEquals("pl-e1|e1-a|e1-b", entity.id)
+            assertEquals(tA.id, entity.fromTrackId)
+            assertEquals(tB.id, entity.toTrackId)
+            // Note: SpofyViewModel.loadStudioDeck early-return and StudioScreen(onLoadDeck = null)
+            // require Android/Room/Compose runtime and are verified via code inspection + live emulator QA.
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
     }
 }

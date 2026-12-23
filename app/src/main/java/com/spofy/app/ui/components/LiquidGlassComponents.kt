@@ -872,8 +872,7 @@ fun PlaylistCollageArtwork(
 }
 
 /**
- * Spotify Mix style color-coded Camelot Key pill (1A cyan, 2A/B green, 3A/B lime,
- * 6A rose, 7B hot pink, 12A teal, etc.).
+ * Spotify Mix style color-coded Camelot Key pill (1A–12B outer B major / inner A minor).
  */
 @Composable
 fun CamelotKeyBadge(
@@ -882,21 +881,20 @@ fun CamelotKeyBadge(
 ) {
     val bgColor = remember(camelotKey) { camelotBadgeColor(camelotKey) }
     val fgColor = remember(bgColor) {
-        val lum = 0.299f * bgColor.red + 0.587f * bgColor.green + 0.114f * bgColor.blue
-        if (lum > 0.55f) Color(0xFF0A0A0A) else Color.White
+        if (bgColor.luminance() > 0.17f) Color.Black else Color.White
     }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .background(bgColor)
-            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = camelotKey.uppercase(),
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Bold,
             color = fgColor,
             maxLines = 1
         )
@@ -904,21 +902,29 @@ fun CamelotKeyBadge(
 }
 
 fun camelotBadgeColor(camelotKey: String): Color {
-    val num = camelotKey.trim().uppercase().dropLast(1).toIntOrNull() ?: return Color(0xFF455A64)
+    val normalized = camelotKey.trim().uppercase()
+    if (normalized.isEmpty()) return Color(0xFF455A64)
+    val isMajor = normalized.endsWith("B")
+    val numPart = if (normalized.endsWith("A") || normalized.endsWith("B")) {
+        normalized.dropLast(1)
+    } else {
+        normalized
+    }
+    val num = numPart.toIntOrNull() ?: return Color(0xFF455A64)
     return when (num) {
-        1 -> Color(0xFF4DD0B8)  // Cyan/mint
-        2 -> Color(0xFF39D96C)  // Green
-        3 -> Color(0xFF8BE23E)  // Lime
-        4 -> Color(0xFFE5C83D)  // Amber-gold
-        5 -> Color(0xFFFF9838)  // Orange
-        6 -> Color(0xFFF08090)  // Rose
-        7 -> Color(0xFFFF59B0)  // Hot pink
-        8 -> Color(0xFFC56CF0)  // Purple
-        9 -> Color(0xFF7D7AFF)  // Indigo
-        10 -> Color(0xFF4DA6FF) // Blue
-        11 -> Color(0xFF38C9FF) // Sky
-        12 -> Color(0xFF26B8A6) // Teal
-        else -> Color(0xFF607D8B)
+        1 -> if (isMajor) Color(0xFF5EEAD4) else Color(0xFF26B8A6)   // Mint / Teal
+        2 -> if (isMajor) Color(0xFF6EE77B) else Color(0xFF2ECC71)   // Green
+        3 -> if (isMajor) Color(0xFFA3E635) else Color(0xFF76C442)   // Yellow-green
+        4 -> if (isMajor) Color(0xFFFDE047) else Color(0xFFE5C035)   // Yellow / Amber
+        5 -> if (isMajor) Color(0xFFFDBA74) else Color(0xFFF59238)   // Orange
+        6 -> if (isMajor) Color(0xFFFCA5A5) else Color(0xFFEE7674)   // Coral / Peach
+        7 -> if (isMajor) Color(0xFFF9A8D4) else Color(0xFFF264A0)   // Pink / Magenta
+        8 -> if (isMajor) Color(0xFFF0ABFC) else Color(0xFFC665DC)   // Rose-pink / Lavender
+        9 -> if (isMajor) Color(0xFFC4B5FD) else Color(0xFF8E7AF5)   // Purple / Violet
+        10 -> if (isMajor) Color(0xFF93C5FD) else Color(0xFF5390F5)  // Periwinkle / Blue
+        11 -> if (isMajor) Color(0xFF7DD3FC) else Color(0xFF38BDF8)  // Sky-blue
+        12 -> if (isMajor) Color(0xFF67E8F9) else Color(0xFF22B8CF)  // Cyan / Aqua
+        else -> Color(0xFF455A64)
     }
 }
 

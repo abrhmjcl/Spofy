@@ -727,8 +727,8 @@ fun TrackActionsSheetContent(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: (String) -> Unit,
     onPinOffline: () -> Unit,
-    onLoadToDeckA: () -> Unit,
-    onLoadToDeckB: () -> Unit,
+    onLoadToDeckA: (() -> Unit)? = null,
+    onLoadToDeckB: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onOpenArtist: () -> Unit = {},
@@ -824,13 +824,17 @@ fun TrackActionsSheetContent(
                     onClose()
                 }
             }
-            ActionSheetRow(Icons.Rounded.Equalizer, "Muat ke Studio Deck A") {
-                onLoadToDeckA()
-                onClose()
+            if (onLoadToDeckA != null) {
+                ActionSheetRow(Icons.Rounded.Equalizer, "Muat ke Studio Deck A") {
+                    onLoadToDeckA()
+                    onClose()
+                }
             }
-            ActionSheetRow(Icons.Rounded.Equalizer, "Muat ke Studio Deck B") {
-                onLoadToDeckB()
-                onClose()
+            if (onLoadToDeckB != null) {
+                ActionSheetRow(Icons.Rounded.Equalizer, "Muat ke Studio Deck B") {
+                    onLoadToDeckB()
+                    onClose()
+                }
             }
         } else {
             Text(
