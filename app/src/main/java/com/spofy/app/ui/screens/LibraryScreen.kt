@@ -154,6 +154,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.spofy.app.audio.studio.DualDeckStudioEngine
+import com.spofy.app.audio.studio.MixTransitionKeys
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.data.db.OfflineAssetRow
@@ -2277,11 +2278,14 @@ fun PlaylistDetailOverlay(
                         }
                         val nextRow = displayRows.getOrNull(idx + 1)
                         val transition = nextRow?.let {
-                            val edgeId = "${playlistId}:${row.entryId}->${it.entryId}"
-                            val itemEdgeKey = "${row.entryId}->${it.entryId}"
-                            transitionsMap[edgeId]
-                                ?: transitionsMap[itemEdgeKey]
-                                ?: transitionsMap["${row.track.id}->${it.track.id}"]
+                            MixTransitionKeys.lookupTransition(
+                                transitions = transitionsMap,
+                                playlistId = playlistId,
+                                outgoingItemId = row.entryId,
+                                incomingItemId = it.entryId,
+                                fromTrackId = row.track.id,
+                                toTrackId = it.track.id
+                            )
                         }
                         val isCurrent = row.track.id == activeTrackId
 

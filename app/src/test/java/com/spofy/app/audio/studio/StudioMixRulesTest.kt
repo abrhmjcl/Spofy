@@ -767,7 +767,7 @@ class StudioMixRulesTest {
             assertFalse("Track B must hit cache instantly", engine.state.value.deckALoading)
             assertTrue("Track C must enter loading state", engine.state.value.deckBLoading)
             assertTrue(engine.hasActivePairLoadJobForTest())
-            assertTrue(engine.cachedBufferKeysForTest().contains(DualDeckStudioEngine.deckCacheKey("track-B", isDeckA = true)))
+            assertTrue(engine.cachedBufferKeysForTest().contains(MixTransitionKeys.deckCacheKey("track-B", isDeckA = true)))
             assertTrue(engine.cachedBufferKeysForTest().contains("track-B_OUTRO"))
             assertTrue(engine.cachedMetaKeysForTest().contains("track-B"))
 
@@ -1528,8 +1528,8 @@ class StudioMixRulesTest {
             val longIntroBuf = fakeStudioBuf(longTrack, decodedMs = 55_000L, bpm = 1200).copy(sourceDurationMs = 180_000L)
             DualDeckStudioEngine.cacheDecodedBuffer(longTrack.id, isDeckA = false, buf = longIntroBuf)
 
-            assertEquals("a3-long_INTRO", DualDeckStudioEngine.deckCacheKey(longTrack.id, isDeckA = false))
-            assertEquals("a3-long_OUTRO", DualDeckStudioEngine.deckCacheKey(longTrack.id, isDeckA = true))
+            assertEquals("a3-long_INTRO", MixTransitionKeys.deckCacheKey(longTrack.id, isDeckA = false))
+            assertEquals("a3-long_OUTRO", MixTransitionKeys.deckCacheKey(longTrack.id, isDeckA = true))
             assertSameBuffer(longIntroBuf, DualDeckStudioEngine.getCachedDeckBuffer(longTrack.id, isDeckA = false))
             assertNull(
                 "Long track (>55s) cached for INTRO must NOT satisfy OUTRO Deck A lookup",
@@ -1737,5 +1737,103 @@ class StudioMixRulesTest {
         } finally {
             DualDeckStudioEngine.clearSharedDeckCacheForTest()
         }
+    }
+
+    @Test
+    fun `MixTransitionKeys preserves exact wire formats and delegated MixEdgeKey properties`() {
+        val edge = MixEdgeKey(playlistId = "pl-42", outgoingItemId = "row-1", incomingItemId = "row-2")
+        assertEquals("row-1__row-2", MixTransitionKeys.pairKey("row-1", "row-2"))
+        assertEquals("row-1__row-2", edge.pairKey)
+        assertEquals("pl-42:row-1__row-2", MixTransitionKeys.stageKey("pl-42", "row-1", "row-2"))
+        assertEquals("pl-42:row-1__row-2", MixTransitionKeys.stageKey(edge))
+        assertEquals("pl-42:row-1__row-2", edge.stageKey)
+        assertEquals("row-1->row-2", MixTransitionKeys.itemEdgeKey("row-1", "row-2"))
+        assertEquals("row-1->row-2", edge.itemEdgeKey)
+        assertEquals("trk-A->trk-B", MixTransitionKeys.legacyTrackEdgeKey("trk-A", "trk-B"))
+        assertEquals("pl-42:row-1->row-2", MixTransitionKeys.edgeId("pl-42", "row-1", "row-2"))
+        assertEquals("pl-42:row-1->row-2", MixTransitionKeys.edgeId(edge))
+        assertEquals("pl-42:row-1->row-2", edge.edgeId)
+        assertEquals("pl-42|trk-A|trk-B", MixTransitionKeys.legacyEntityId("pl-42", "trk-A", "trk-B"))
+        assertTrue(MixTransitionKeys.isItemScopedEdgeId("pl-42:row-1->row-2"))
+        assertTrue(MixTransitionKeys.isItemScopedEdgeId("pl-42:row-1->row-2", "pl-42"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl-42:row-1->row-2", "pl-99"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl-42|trk-A|trk-B"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl-1|trk->a|trk-b"))
+        assertFalse(MixTransitionKeys.isItemScopedEdgeId("pl-1|local:a->b|local:c", "pl-1"))
+        assertEquals("row-1->row-2", MixTransitionKeys.extractItemEdgeKey("pl-42", "pl-42:row-1->row-2"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl-42", "pl-99:row-1->row-2"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl-42", "pl-42|trk-A|trk-B"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl-1", "pl-1:not-an-edge"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl-1", "pl-1:->b"))
+        assertNull(MixTransitionKeys.extractItemEdgeKey("pl-1", "pl-1:a->"))
+        assertEquals("trk-A_OUTRO", MixTransitionKeys.deckCacheKey("trk-A", isDeckA = true))
+        assertEquals("trk-A_INTRO", MixTransitionKeys.deckCacheKey("trk-A", isDeckA = false))
+    }
+
+    @Test
+    fun `MixTransitionKeys lookupTransition enforces precedence fallback and duplicate disambiguation`() {
+        val legacy = PlaylistTransitionEntity(
+            id = MixTransitionKeys.legacyEntityId("pl-1", "dup", "dup"),
+            playlistId = "pl-1",
+            fromTrackId = "dup",
+            toTrackId = "dup",
+            presetName = TransitionPreset.FADE.name,
+            updatedAtMs = 1L
+        )
+        val itemFirst = legacy.copy(
+            id = MixTransitionKeys.edgeId("pl-1", "e1", "e2"),
+            presetName = TransitionPreset.RISE.name,
+            updatedAtMs = 2L
+        )
+        val itemSecond = legacy.copy(
+            id = MixTransitionKeys.edgeId("pl-1", "e2", "e3"),
+            presetName = TransitionPreset.MELT.name,
+            updatedAtMs = 3L
+        )
+        val itemOnly = legacy.copy(
+            id = MixTransitionKeys.edgeId("pl-1", "e4", "e5"),
+            presetName = TransitionPreset.WAVE.name,
+            updatedAtMs = 4L
+        )
+
+        val map = mapOf(
+            "pl-1:e1->e2" to itemFirst,
+            "e1->e2" to itemOnly,
+            "pl-1:e2->e3" to itemSecond,
+            "e4->e5" to itemOnly,
+            "dup->dup" to legacy
+        )
+
+        // Exact edgeId wins over itemEdgeKey and legacyTrackEdgeKey
+        assertEquals(
+            itemFirst,
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e1", "e2", "dup", "dup")
+        )
+        // Duplicate track IDs resolve to distinct transition entities by entryId
+        assertEquals(
+            itemSecond,
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e2", "e3", "dup", "dup")
+        )
+        // Falls back to itemEdgeKey when full edgeId is absent
+        assertEquals(
+            itemOnly,
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e4", "e5", "dup", "dup")
+        )
+        // Falls back to legacyTrackEdgeKey when item keys are missing or null
+        assertEquals(
+            legacy,
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e9", "e10", "dup", "dup")
+        )
+        assertEquals(
+            legacy,
+            MixTransitionKeys.lookupTransition(map, "pl-1", null, "e2", "dup", "dup")
+        )
+        assertEquals(
+            legacy,
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e1", null, "dup", "dup")
+        )
+        assertNull(
+            MixTransitionKeys.lookupTransition(map, "pl-1", "e9", "e10", "other-a", "other-b")
+        )
     }
 }

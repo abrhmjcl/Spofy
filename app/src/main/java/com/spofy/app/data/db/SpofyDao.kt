@@ -10,6 +10,7 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.spofy.app.audio.studio.MixTransitionKeys
 import kotlinx.coroutines.flow.Flow
 
 @Immutable
@@ -437,9 +438,9 @@ interface SpofyDao {
     @Transaction
     suspend fun savePlaylistTransitionAtomic(entity: PlaylistTransitionEntity) {
         val existingById = getPlaylistTransitionById(entity.id)
-        if (existingById == null && entity.id.contains("->")) {
+        if (existingById == null && MixTransitionKeys.isItemScopedEdgeId(entity.id, entity.playlistId)) {
             val legacy = getPlaylistTransition(entity.playlistId, entity.fromTrackId, entity.toTrackId)
-            if (legacy != null && !legacy.id.contains("->")) {
+            if (legacy != null && !MixTransitionKeys.isItemScopedEdgeId(legacy.id, legacy.playlistId)) {
                 deletePlaylistTransitionById(legacy.id)
             }
         }

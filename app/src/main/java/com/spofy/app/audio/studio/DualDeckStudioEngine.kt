@@ -116,7 +116,10 @@ data class MixEdgeKey(
     val outgoingItemId: String,
     val incomingItemId: String
 ) {
-    val pairKey: String get() = "${outgoingItemId}__${incomingItemId}"
+    val pairKey: String get() = MixTransitionKeys.pairKey(outgoingItemId, incomingItemId)
+    val itemEdgeKey: String get() = MixTransitionKeys.itemEdgeKey(outgoingItemId, incomingItemId)
+    val edgeId: String get() = MixTransitionKeys.edgeId(this)
+    val stageKey: String get() = MixTransitionKeys.stageKey(this)
 }
 
 @Immutable
@@ -1746,7 +1749,7 @@ class DualDeckStudioEngine(
         fun safeFloat(v: Float, fallback: Float, minV: Float, maxV: Float): Float =
             (if (v.isFinite()) v else fallback).coerceIn(minV, maxV)
         return PlaylistTransitionEntity(
-            id = "${playlistId}|${fromTrackId}|${toTrackId}",
+            id = MixTransitionKeys.legacyEntityId(playlistId, fromTrackId, toTrackId),
             playlistId = playlistId,
             fromTrackId = fromTrackId,
             toTrackId = toTrackId,
@@ -4970,13 +4973,10 @@ class DualDeckStudioEngine(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTrackMeta>?): Boolean = size > 64
         }
 
-        internal fun deckCacheKey(trackId: String, isDeckA: Boolean): String =
-            if (isDeckA) "${trackId}_OUTRO" else "${trackId}_INTRO"
-
         internal fun getCachedDeckBuffer(trackId: String, isDeckA: Boolean): DecodedDeckBuffer? =
             synchronized(cacheLock) {
-                deckBufferCache[deckCacheKey(trackId, isDeckA)]?.let { return it }
-                val other = deckBufferCache[deckCacheKey(trackId, !isDeckA)]
+                deckBufferCache[MixTransitionKeys.deckCacheKey(trackId, isDeckA)]?.let { return it }
+                val other = deckBufferCache[MixTransitionKeys.deckCacheKey(trackId, !isDeckA)]
                 if (other != null && other.sourceDurationMs in 1L..(MAX_STUDIO_DECODE_SECONDS * 1000L)) {
                     other
                 } else {
@@ -4995,7 +4995,7 @@ class DualDeckStudioEngine(
                     ?: buf.durationMs
             )
             synchronized(cacheLock) {
-                deckBufferCache[deckCacheKey(trackId, isDeckA)] = buf
+                deckBufferCache[MixTransitionKeys.deckCacheKey(trackId, isDeckA)] = buf
                 trackMetaCache[trackId] = meta
             }
         }

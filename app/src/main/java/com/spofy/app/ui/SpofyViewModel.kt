@@ -31,6 +31,7 @@ import com.spofy.app.audio.service.SpofyMediaSessionService
 import com.spofy.app.audio.studio.DualDeckStudioEngine
 import com.spofy.app.audio.studio.MixEdgeKey
 import com.spofy.app.audio.studio.MixRenderWorker
+import com.spofy.app.audio.studio.MixTransitionKeys
 import com.spofy.app.audio.studio.PreparedPlaylistTransition
 import com.spofy.app.audio.studio.StudioPlayheadState
 import com.spofy.app.audio.studio.StudioUiState
@@ -478,7 +479,8 @@ data class PlaylistTransitionEditContext(
     val fromTrack: TrackEntity,
     val toTrack: TrackEntity
 ) {
-    val pairKey: String get() = "${outgoingItemId}__${incomingItemId}"
+    val pairKey: String get() = MixTransitionKeys.pairKey(outgoingItemId, incomingItemId)
+    val edgeKey: MixEdgeKey get() = MixEdgeKey(playlistId, outgoingItemId, incomingItemId)
 }
 
 @Immutable
@@ -786,8 +788,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var automixStageJob: Job? = null
     private var prepareNextTrackJob: Job? = null
     @Volatile private var stagedPlaylistTransition: PreparedPlaylistTransition? = null
-    @Volatile private var stagingEdgeKey: String? = null
-    @Volatile private var failedStageEdgeKey: String? = null
+    @Volatile private var stagingEdgeKey: MixEdgeKey? = null
+    @Volatile private var failedStageEdgeKey: MixEdgeKey? = null
     @Volatile private var isPlaylistMixBridging: Boolean = false
     @Volatile private var bridgingTargetTrack: TrackEntity? = null
     @Volatile private var bridgingHandoffPosBMs: Long = 0L
@@ -2222,7 +2224,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             val dur = mediaController?.duration?.takeIf { it > 0L }
                 ?: playbackStore.model.value.durationMs.takeIf { it > 0L }
                 ?: curTrack.durationMs
-            val nextTr = resolveNextAutomixTrack(curTrack, playbackStore.model.value.playbackMode)
+            val curMode = playbackStore.model.value.playbackMode
+            val nextTr = resolveNextAutomixTrack(curTrack, curMode)
+                ?: resolveNextAutomixTrack(curTrack, PlaybackMode.REPEAT_ALL)
             val edgeInfo = resolveAutomixEdgeInfo(activeMixPlId, curTrack, nextTr)
             val resetWindowMs = edgeInfo?.let { maxOf(it.estimatedTriggerFromEndMs, it.fadeWindowMs) } ?: 0L
             if (edgeInfo != null && dur > 8_000L && resetWindowMs > 0L) {
@@ -2233,6 +2237,34 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         if (activeAutomixEdgeKey == edgeInfo.edgeKey) {
                             activeAutomixEdgeKey = null
                         }
+                    }
+                    if (nextTr != null) {
+                        val legacyEdgeKey = MixTransitionKeys.legacyTrackEdgeKey(curTrack.id, nextTr.id)
+                        if (automixEdgeStates[legacyEdgeKey] != null) {
+                            automixEdgeStates[legacyEdgeKey] = AutomixTransitionState.PENDING
+                            if (activeAutomixEdgeKey == legacyEdgeKey) {
+                                activeAutomixEdgeKey = null
+                            }
+                        }
+                    }
+                    val prevFailed = failedStageEdgeKey
+                    if (prevFailed != null && prevFailed.playlistId == activeMixPlId) {
+                        val failedItemKey = prevFailed.itemEdgeKey
+                        if (automixEdgeStates[failedItemKey] != null) {
+                            automixEdgeStates[failedItemKey] = AutomixTransitionState.PENDING
+                        }
+                        if (activeAutomixEdgeKey == failedItemKey) {
+                            activeAutomixEdgeKey = null
+                        }
+                        failedStageEdgeKey = null
+                    }
+                    if (stagingEdgeKey?.playlistId == activeMixPlId ||
+                        stagedPlaylistTransition?.edgeKey?.playlistId == activeMixPlId
+                    ) {
+                        automixStageJob?.cancel()
+                        automixStageJob = null
+                        stagingEdgeKey = null
+                        stagedPlaylistTransition = null
                     }
                     if (automixFadeInUntilWallMs > 0L) {
                         val doneKey = activeAutomixEdgeKey
@@ -2247,6 +2279,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         automixFadeInUntilWallMs = 0L
                         runCatching { mediaController?.volume = 1f }
+                    } else if (activeAutomixEdgeKey != null && automixEdgeStates[activeAutomixEdgeKey] != null) {
+                        automixEdgeStates[activeAutomixEdgeKey!!] = AutomixTransitionState.PENDING
+                        activeAutomixEdgeKey = null
                     }
                 }
             }
@@ -2640,11 +2675,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun invalidateStagedTransition(playlistId: String, outgoingItemId: String, incomingItemId: String) {
-        val savedPairKey = "${outgoingItemId}__${incomingItemId}"
-        val fullKey = "$playlistId:$savedPairKey"
-        if (stagedPlaylistTransition?.edgeKey?.pairKey == savedPairKey ||
-            stagingEdgeKey == fullKey ||
-            failedStageEdgeKey == fullKey
+        val targetKey = MixEdgeKey(playlistId, outgoingItemId, incomingItemId)
+        if (stagedPlaylistTransition?.edgeKey == targetKey ||
+            stagingEdgeKey == targetKey ||
+            failedStageEdgeKey == targetKey
         ) {
             automixStageJob?.cancel()
             automixStageJob = null
@@ -2820,29 +2854,31 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                 outgoingItemId = edgeInfo.fromEntryId ?: curTrack.id,
                                 incomingItemId = edgeInfo.toEntryId ?: nextTr.id
                             )
-                            val stageKey = "${activeMixPlId}:${expectedEdgeKey.pairKey}"
                             val stageLeadMs = maxOf(45_000L, edgeInfo.estimatedTriggerFromEndMs + 25_000L)
                             val currentStaged = stagedPlaylistTransition?.takeIf {
-                                it.edgeKey.playlistId == activeMixPlId &&
-                                    it.edgeKey.pairKey == expectedEdgeKey.pairKey &&
+                                it.edgeKey == expectedEdgeKey &&
                                     it.fromTrack.id == curTrack.id &&
                                     it.toTrack.id == nextTr.id
                             }
                             if (currentStaged == null &&
-                                stagingEdgeKey != stageKey &&
-                                failedStageEdgeKey != stageKey &&
+                                stagingEdgeKey != expectedEdgeKey &&
+                                failedStageEdgeKey != expectedEdgeKey &&
                                 remainingMs <= stageLeadMs &&
                                 ((nowMs - trackPlayStartedWallMs) >= 2_500L || remainingMs <= 12_000L)
                             ) {
-                                stagingEdgeKey = stageKey
-                                val edgeId = "$activeMixPlId:${edgeInfo.edgeKey}"
+                                stagingEdgeKey = expectedEdgeKey
+                                val edgeId: String? = if (edgeInfo.fromEntryId != null && edgeInfo.toEntryId != null) {
+                                    expectedEdgeKey.edgeId
+                                } else {
+                                    null
+                                }
                                 val region = userPrefs.value.chartRegion
                                 val trackACopy = curTrack.copy(durationMs = dur)
                                 automixStageJob?.cancel()
                                 automixStageJob = viewModelScope.launch {
                                     val freshSaved = withContext(Dispatchers.IO) {
-                                        _optimisticPlaylistTransitions.value[edgeId]
-                                            ?: runCatching { dao.getPlaylistTransitionById(edgeId) }.getOrNull()
+                                        (edgeId?.let { _optimisticPlaylistTransitions.value[it] })
+                                            ?: (edgeId?.let { runCatching { dao.getPlaylistTransitionById(it) }.getOrNull() })
                                             ?: edgeInfo.transition
                                             ?: runCatching {
                                                 dao.getPlaylistTransition(activeMixPlId, curTrack.id, nextTr.id)
@@ -2855,12 +2891,12 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         savedEntity = freshSaved,
                                         region = region
                                     )
-                                    if (stagingEdgeKey == stageKey) {
+                                    if (stagingEdgeKey == expectedEdgeKey) {
                                         if (prepared != null) {
                                             stagedPlaylistTransition = prepared
                                             failedStageEdgeKey = null
                                         } else {
-                                            failedStageEdgeKey = stageKey
+                                            failedStageEdgeKey = expectedEdgeKey
                                         }
                                         stagingEdgeKey = null
                                     }
@@ -2880,7 +2916,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                 lateStartOffset >= 0L &&
                                 lateStartOffset > (currentStaged.transitionWindowMs * 0.35f).toLong()
                             if (isStagedLate) {
-                                failedStageEdgeKey = stageKey
+                                failedStageEdgeKey = expectedEdgeKey
                                 stagedPlaylistTransition = null
                             }
                             val usableStaged = if (isStagedLate) null else currentStaged
@@ -2964,7 +3000,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         },
                                         onAborted = {
                                             if (isPlaylistMixBridging) {
-                                                failedStageEdgeKey = stageKey
+                                                failedStageEdgeKey = expectedEdgeKey
                                                 automixEdgeStates[bridgeEdgeKey] = AutomixTransitionState.FAILED_SKIPPED
                                                 activeAutomixEdgeKey = null
                                                 isPlaylistMixBridging = false
@@ -3014,13 +3050,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         bridgingHandoffPosBMs = 0L
                                         automixEdgeStates[bridgeEdgeKey] = AutomixTransitionState.FAILED_SKIPPED
                                         activeAutomixEdgeKey = null
-                                        failedStageEdgeKey = stageKey
+                                        failedStageEdgeKey = expectedEdgeKey
                                     }
                                 } else if (usableStaged.triggerPosAMs - pos <= 5_000L) {
                                     pollDelayMs = 50L
                                 }
                             } else if (currentStaged == null &&
-                                stagingEdgeKey == stageKey &&
+                                stagingEdgeKey == expectedEdgeKey &&
                                 remainingMs > 1_500L
                             ) {
                                 pollDelayMs = 80L
@@ -3891,13 +3927,20 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
         val fromEntryId = matchIdx?.let { plRows[it].entryId }
         val toEntryId = matchIdx?.let { plRows[it + 1].entryId }
-        val itemEdgeKey = matchIdx?.let { "${plRows[it].entryId}->${plRows[it + 1].entryId}" }
-        val itemEdgeId = itemEdgeKey?.let { "$activeMixPlId:$it" }
-        val legacyKey = "${curTrack.id}->${nextTr.id}"
-        val transitions = activeAutomixTransitions.value
-        val pairTrans = (itemEdgeId?.let { transitions[it] })
-            ?: (itemEdgeKey?.let { transitions[it] })
-            ?: transitions[legacyKey]
+        val itemEdgeKey = if (fromEntryId != null && toEntryId != null) {
+            MixTransitionKeys.itemEdgeKey(fromEntryId, toEntryId)
+        } else {
+            null
+        }
+        val legacyKey = MixTransitionKeys.legacyTrackEdgeKey(curTrack.id, nextTr.id)
+        val pairTrans = MixTransitionKeys.lookupTransition(
+            transitions = activeAutomixTransitions.value,
+            playlistId = activeMixPlId,
+            outgoingItemId = fromEntryId,
+            incomingItemId = toEntryId,
+            fromTrackId = curTrack.id,
+            toTrackId = nextTr.id
+        )
         val effectiveKey = itemEdgeKey ?: legacyKey
         val skipFade = pairTrans?.presetName == TransitionPreset.NO_TRANSITION.name
         val bars = (pairTrans?.transitionBars ?: 4).coerceIn(2, 16)
@@ -3938,11 +3981,16 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         entity: PlaylistTransitionEntity
     ) {
         map[entity.id] = entity
-        val itemPrefix = "${entity.playlistId}:"
-        if (entity.id.startsWith(itemPrefix)) {
-            map[entity.id.removePrefix(itemPrefix)] = entity
+        val itemEdgeKey = MixTransitionKeys.extractItemEdgeKey(entity.playlistId, entity.id)
+        if (itemEdgeKey != null) {
+            map[itemEdgeKey] = entity
+        } else {
+            val legacyKey = MixTransitionKeys.legacyTrackEdgeKey(entity.fromTrackId, entity.toTrackId)
+            val existingLegacy = map[legacyKey]
+            if (existingLegacy == null || entity.updatedAtMs >= existingLegacy.updatedAtMs) {
+                map[legacyKey] = entity
+            }
         }
-        map["${entity.fromTrackId}->${entity.toTrackId}"] = entity
     }
 
     private fun buildPlaylistTransitionsMap(
@@ -4001,16 +4049,15 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             toTrack = toTrack
         )
         _activePlaylistTransitionContext.value = ctx
-        val edgeId = "${playlistId}:${outgoingItemId}->${incomingItemId}"
-        val itemEdgeKey = "${outgoingItemId}->${incomingItemId}"
-        val legacyKey = "${fromTrack.id}->${toTrack.id}"
-        val knownSaved = selectedPlaylistTransitions.value[edgeId]
-            ?: selectedPlaylistTransitions.value[itemEdgeKey]
-            ?: selectedPlaylistTransitions.value[legacyKey]
-        val edgeKey = MixEdgeKey(
+        val edgeKey = ctx.edgeKey
+        val edgeId = edgeKey.edgeId
+        val knownSaved = MixTransitionKeys.lookupTransition(
+            transitions = selectedPlaylistTransitions.value,
             playlistId = playlistId,
             outgoingItemId = outgoingItemId,
-            incomingItemId = incomingItemId
+            incomingItemId = incomingItemId,
+            fromTrackId = fromTrack.id,
+            toTrackId = toTrack.id
         )
         val region = userPrefs.value.chartRegion
         if (knownSaved != null) {
@@ -4024,7 +4071,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     }.getOrNull()
                 }
                 val current = _activePlaylistTransitionContext.value
-                if (current?.pairKey != ctx.pairKey || current.playlistId != ctx.playlistId) {
+                if (current?.edgeKey != ctx.edgeKey) {
                     return@launch
                 }
                 studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, saved, region)
@@ -4036,7 +4083,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         ctx: PlaylistTransitionEditContext,
         onComplete: (Boolean) -> Unit
     ): PlaylistTransitionEntity {
-        val edgeId = "${ctx.playlistId}:${ctx.outgoingItemId}->${ctx.incomingItemId}"
+        val edgeId = ctx.edgeKey.edgeId
         val entity = studioEngine.toPlaylistTransitionEntity(
             playlistId = ctx.playlistId,
             fromTrackId = ctx.fromTrack.id,
