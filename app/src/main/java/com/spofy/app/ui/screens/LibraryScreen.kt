@@ -83,6 +83,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -1478,10 +1479,12 @@ fun FavoritesDetailOverlay(
     onClose: () -> Unit,
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onOpenTrackActions: (TrackEntity) -> Unit,
     onOpenArtist: (String) -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
+    val isPlaybackPlaying = LocalIsPlaybackPlaying.current
     val view = LocalView.current
     val isDark = colors.background.luminance() < 0.5f
 
@@ -1500,9 +1503,17 @@ fun FavoritesDetailOverlay(
     var favSearchQuery by remember { mutableStateOf("") }
     var favSortMode by remember { mutableIntStateOf(0) } // 0=Terbaru, 1=Judul, 2=Artis
     val listState = rememberLazyListState()
-    val showStickyHeader by remember {
+    val density = LocalDensity.current
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val stickyBarHeightPx = statusBarTopPx + with(density) { 56.dp.roundToPx() }
+    val showStickyHeader by remember(stickyBarHeightPx) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 300
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "fav-header" }
+            if (info != null) {
+                info.offset + info.size <= stickyBarHeightPx
+            } else {
+                listState.firstVisibleItemIndex > 0
+            }
         }
     }
 
@@ -1663,17 +1674,26 @@ fun FavoritesDetailOverlay(
                             ) {
                                 Icon(Icons.Rounded.Shuffle, "Shuffle", tint = Color(0xFF1ED760), modifier = Modifier.size(26.dp))
                             }
+                            val isFavActive = filteredFavs.any { it.id == activeTrackId }
+                            val isFavPlayingNow = isFavActive && isPlaybackPlaying
                             Box(
                                 modifier = Modifier
                                     .size(52.dp)
+                                    .graphicsLayer { alpha = if (showStickyHeader) 0f else 1f }
                                     .clip(CircleShape)
                                     .background(Color(0xFF1ED760))
-                                    .tactileClickable(reduceMotion, enabled = filteredFavs.isNotEmpty()) {
-                                        onPlayTrack(filteredFavs.first(), filteredFavs)
+                                    .tactileClickable(reduceMotion, enabled = filteredFavs.isNotEmpty() && !showStickyHeader) {
+                                        if (isFavActive) onTogglePlayPause()
+                                        else onPlayTrack(filteredFavs.first(), filteredFavs)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, "Putar semua", tint = Color.Black, modifier = Modifier.size(30.dp))
+                                Icon(
+                                    imageVector = if (isFavPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isFavPlayingNow) "Jeda" else "Putar semua",
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(30.dp)
+                                )
                             }
                         }
                     }
@@ -1718,8 +1738,8 @@ fun FavoritesDetailOverlay(
         // Spotify-parity scrolled sticky header + floating emerald Play FAB straddling its bottom edge
         AnimatedVisibility(
             visible = showStickyHeader,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -1747,6 +1767,8 @@ fun FavoritesDetailOverlay(
                     )
                 }
                 if (filteredFavs.isNotEmpty()) {
+                    val isFavActive = filteredFavs.any { it.id == activeTrackId }
+                    val isFavPlayingNow = isFavActive && isPlaybackPlaying
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1757,13 +1779,14 @@ fun FavoritesDetailOverlay(
                             .clip(CircleShape)
                             .background(Color(0xFF1ED760))
                             .tactileClickable(reduceMotion = reduceMotion) {
-                                onPlayTrack(filteredFavs.first(), filteredFavs)
+                                if (isFavActive) onTogglePlayPause()
+                                else onPlayTrack(filteredFavs.first(), filteredFavs)
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Putar semua",
+                            imageVector = if (isFavPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isFavPlayingNow) "Jeda" else "Putar semua",
                             tint = Color.Black,
                             modifier = Modifier.size(30.dp)
                         )
@@ -1814,11 +1837,13 @@ fun PlaylistDetailOverlay(
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit,
     onAddTrackToPlaylist: (String, TrackEntity, ((Boolean, String) -> Unit)?) -> Unit,
     onPlayTrack: (TrackEntity, List<TrackEntity>, String?, Int) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onOpenTrackActions: (TrackEntity) -> Unit,
     onOpenPlaylistTrackActions: (PlaylistTrackRow, String) -> Unit = { row, _ -> onOpenTrackActions(row.track) },
     onOpenArtist: (String) -> Unit = {}
 ) {
     val colors = LocalSpofyColors.current
+    val isPlaybackPlaying = LocalIsPlaybackPlaying.current
     val scope = rememberCoroutineScope()
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
@@ -1833,9 +1858,18 @@ fun PlaylistDetailOverlay(
     var playlistPendingDelete by remember { mutableStateOf<PlaylistEntity?>(null) }
     var lastRemoveTapMs by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
-    val showStickyHeader by remember {
+    val plDensity = LocalDensity.current
+    val plStatusBarTopPx = WindowInsets.statusBars.getTop(plDensity)
+    val plStickyHeightPx = plStatusBarTopPx + with(plDensity) { 56.dp.roundToPx() }
+    val plChipsExtraBelowPlayPx = with(plDensity) { 64.dp.roundToPx() }
+    val showStickyHeader by remember(plStickyHeightPx, plChipsExtraBelowPlayPx) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 360
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "pl-hero" }
+            if (info != null) {
+                (info.offset + info.size - plChipsExtraBelowPlayPx) <= plStickyHeightPx
+            } else {
+                listState.firstVisibleItemIndex > 0
+            }
         }
     }
 
@@ -2110,28 +2144,40 @@ fun PlaylistDetailOverlay(
                             ) {
                                 Icon(Icons.Rounded.Shuffle, "Shuffle", tint = colors.accentPrimary, modifier = Modifier.size(26.dp))
                             }
+                            val isPlaylistActive = tracksList.any { it.id == activeTrackId }
+                            val isPlaylistPlayingNow = isPlaylistActive && isPlaybackPlaying
                             if (isMixedMode) {
-                                MixedPlayFab(
-                                    isPlaying = tracksList.any { it.id == activeTrackId },
-                                    size = 56.dp,
-                                    onClick = {
-                                        if (tracksList.isNotEmpty()) {
-                                            onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec)
+                                Box(modifier = Modifier.graphicsLayer { alpha = if (showStickyHeader) 0f else 1f }) {
+                                    MixedPlayFab(
+                                        isPlaying = isPlaylistPlayingNow,
+                                        size = 56.dp,
+                                        onClick = {
+                                            if (!showStickyHeader && tracksList.isNotEmpty()) {
+                                                if (isPlaylistActive) onTogglePlayPause()
+                                                else onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec)
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .size(52.dp)
+                                        .graphicsLayer { alpha = if (showStickyHeader) 0f else 1f }
                                         .clip(CircleShape)
                                         .background(colors.accentPrimary)
-                                        .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty()) {
-                                            onPlayTrack(tracksList.first(), tracksList, null, blendSec)
+                                        .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty() && !showStickyHeader) {
+                                            if (isPlaylistActive) onTogglePlayPause()
+                                            else onPlayTrack(tracksList.first(), tracksList, null, blendSec)
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.PlayArrow, "Putar semua", tint = colors.onAccent, modifier = Modifier.size(30.dp))
+                                    Icon(
+                                        imageVector = if (isPlaylistPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlaylistPlayingNow) "Jeda" else "Putar semua",
+                                        tint = colors.onAccent,
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
                             }
                         }
@@ -2460,11 +2506,11 @@ fun PlaylistDetailOverlay(
             }
         }
 
-        // Collapsing sticky playlist toolbar matching Spotify Mix scrolled state
+        // Collapsing sticky playlist toolbar matching Spotify Mix scrolled state (smooth crossfade, zero jump)
         AnimatedVisibility(
             visible = showStickyHeader,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Row(
@@ -2499,13 +2545,16 @@ fun PlaylistDetailOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val isPlaylistActive = tracksList.any { it.id == activeTrackId }
+                val isPlaylistPlayingNow = isPlaylistActive && isPlaybackPlaying
                 if (isMixedMode) {
                     MixedPlayFab(
-                        isPlaying = tracksList.any { it.id == activeTrackId },
+                        isPlaying = isPlaylistPlayingNow,
                         size = 42.dp,
                         onClick = {
                             if (tracksList.isNotEmpty()) {
-                                onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec)
+                                if (isPlaylistActive) onTogglePlayPause()
+                                else onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec)
                             }
                         }
                     )
@@ -2516,13 +2565,14 @@ fun PlaylistDetailOverlay(
                             .clip(CircleShape)
                             .background(colors.accentPrimary)
                             .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty()) {
-                                onPlayTrack(tracksList.first(), tracksList, null, blendSec)
+                                if (isPlaylistActive) onTogglePlayPause()
+                                else onPlayTrack(tracksList.first(), tracksList, null, blendSec)
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Putar semua",
+                            imageVector = if (isPlaylistPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaylistPlayingNow) "Jeda" else "Putar semua",
                             tint = colors.onAccent,
                             modifier = Modifier.size(24.dp)
                         )

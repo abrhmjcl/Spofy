@@ -26,6 +26,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.spofy.app.MediaNavCommand
 import com.spofy.app.SpofyApplication
 import com.spofy.app.audio.dsp.DspMathEngine
+import com.spofy.app.audio.dsp.MixSplicePlan
 import com.spofy.app.audio.service.OutputRouteInfo
 import com.spofy.app.audio.service.SpofyMediaSessionService
 import com.spofy.app.audio.studio.DualDeckStudioEngine
@@ -113,6 +114,15 @@ import java.util.concurrent.atomic.AtomicLong
 enum class HomeFilterMode {
     SONGS_ONLY, PERSONAL_TOP, VIDEOS_REMIX
 }
+
+@Immutable
+data class ArtistAboutState(
+    val artistName: String = "",
+    val artworkUri: String? = null,
+    val subscriberCount: Long = 0L,
+    val description: String = "",
+    val isLoading: Boolean = false
+)
 
 @Immutable
 data class HomeRecommendationItem(
@@ -692,6 +702,13 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
+    private val _activeArtistAbout = MutableStateFlow(ArtistAboutState())
+    val activeArtistAbout: StateFlow<ArtistAboutState> = _activeArtistAbout.asStateFlow()
+    private val artistAboutCache = object : LinkedHashMap<String, ArtistAboutState>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArtistAboutState>?): Boolean = size > 24
+    }
+    private var artistAboutJob: Job? = null
+
     private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
     val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
 
@@ -775,6 +792,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var prepareJob: Job? = null
     private var prewarmJob: Job? = null
     private var lyricJob: Job? = null
+    private var loadedLyricsTrackId: String? = null
+    private var loadingLyricsTrackId: String? = null
     private var progressJob: Job? = null
     private var playTrackJob: Job? = null
     private val playTrackSeq = AtomicLong(0L)
@@ -786,10 +805,14 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var automixFadeInUntilWallMs: Long = 0L
     private var activePlaylistBlendSec: Int = 10
     private var automixStageJob: Job? = null
+    private var spliceArmJob: Job? = null
     private var prepareNextTrackJob: Job? = null
     @Volatile private var stagedPlaylistTransition: PreparedPlaylistTransition? = null
     @Volatile private var stagingEdgeKey: MixEdgeKey? = null
     @Volatile private var failedStageEdgeKey: MixEdgeKey? = null
+    @Volatile private var spliceArmEdgeKey: MixEdgeKey? = null
+    @Volatile private var spliceHandledUiEdgeKey: MixEdgeKey? = null
+    @Volatile private var spliceFallbackEdgeKey: MixEdgeKey? = null
     @Volatile private var isPlaylistMixBridging: Boolean = false
     @Volatile private var bridgingTargetTrack: TrackEntity? = null
     @Volatile private var bridgingHandoffPosBMs: Long = 0L
@@ -811,6 +834,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var autoRecoverAnchorPosMs: Long = -1L
     @Volatile private var autoRecoverStartedWallMs: Long = 0L
     @Volatile private var forceM4aFallbackTrackId: String? = null
+    @Volatile private var forceFreshStreamTrackId: String? = null
     @Volatile private var failedUrlToExclude: String? = null
     private val detailBackStack = ArrayDeque<SearchUiState>()
     @Volatile private var pendingResumeTrackId: String? = null
@@ -847,7 +871,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     val resumePlaying = shouldPlayAfterSeek ||
                         playbackStore.model.value.state == PlaybackLifecycleState.PLAYING
                     shouldPlayAfterSeek = false
-                    ctrl.seekTo(effect.positionMs)
+                    val localSeekMs = (effect.positionMs - container.mixBridgeCoordinator.activeClipOffsetMs).coerceAtLeast(0L)
+                    ctrl.seekTo(localSeekMs)
                     if (resumePlaying) {
                         if (!ctrl.playWhenReady) ctrl.play()
                         startProgressPolling()
@@ -891,6 +916,28 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackState: StateFlow<PlaybackSessionModel> = playbackStore.model
 
+    private var lastSavedPlaybackTrackId: String? = null
+    private var lastSavedPlaybackPosMs: Long = -1L
+    private var lastSavedPlaybackWallMs: Long = 0L
+
+    private fun persistLastPlayed(trackId: String?, positionMs: Long, force: Boolean = false) {
+        if (trackId.isNullOrBlank()) return
+        val safePos = positionMs.coerceAtLeast(0L)
+        val now = SystemClock.elapsedRealtime()
+        if (!force &&
+            trackId == lastSavedPlaybackTrackId &&
+            (now - lastSavedPlaybackWallMs < 3_000L || abs(safePos - lastSavedPlaybackPosMs) < 1_500L)
+        ) {
+            return
+        }
+        lastSavedPlaybackTrackId = trackId
+        lastSavedPlaybackPosMs = safePos
+        lastSavedPlaybackWallMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prefsRepo.saveLastPlayedState(trackId, safePos) }
+        }
+    }
+
     init {
         container.onBridgePauseRequested = {
             viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -901,6 +948,68 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        container.mixBridgeCoordinator.onSpliceStartedMain = { plan ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                val itemKey = plan.edgeKey.itemEdgeKey
+                automixEdgeStates[itemKey] = AutomixTransitionState.ACTIVE
+                activeAutomixEdgeKey = itemKey
+                stagedPlaylistTransition = null
+                stagingEdgeKey = null
+                if (plan.uiTakeoverFrac <= 0f && spliceHandledUiEdgeKey != plan.edgeKey) {
+                    spliceHandledUiEdgeKey = plan.edgeKey
+                    val safePosB = plan.deckBStartPosMs.coerceAtLeast(0L)
+                    trackPlayStartedWallMs = System.currentTimeMillis()
+                    recordPlayedSessionId(plan.toTrack.id)
+                    autoQueuedIds.remove(plan.toTrack.id)
+                    _activeTrack.value = plan.toTrack
+                    _playbackPositionMs.value = safePosB
+                    persistLastPlayed(plan.toTrack.id, safePosB, force = true)
+                    playbackStore.dispatch(
+                        PlaybackEvent.ProgressTick(safePosB, plan.toTrack.durationMs)
+                    )
+                    loadLyricsForTrack(plan.toTrack)
+                    refreshSignalPath(plan.toTrack)
+                }
+            }
+        }
+        container.mixBridgeCoordinator.onAutoTransitionToSplice = { plan ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                val itemKey = plan.edgeKey.itemEdgeKey
+                val alreadySwitched = spliceHandledUiEdgeKey == plan.edgeKey
+                automixEdgeStates[itemKey] = AutomixTransitionState.COMPLETED
+                activeAutomixEdgeKey = null
+                spliceArmEdgeKey = null
+                spliceHandledUiEdgeKey = null
+                spliceFallbackEdgeKey = null
+                DualDeckStudioEngine.promotePreloadedPinToActive()
+                if (!alreadySwitched) {
+                    trackPlayStartedWallMs = System.currentTimeMillis()
+                    recordPlayedSessionId(plan.toTrack.id)
+                    autoQueuedIds.remove(plan.toTrack.id)
+                    _activeTrack.value = plan.toTrack
+                    loadLyricsForTrack(plan.toTrack)
+                    refreshSignalPath(plan.toTrack)
+                }
+                val livePosB = plan.clipStartBMs.coerceAtLeast(0L)
+                _playbackPositionMs.value = livePosB
+                persistLastPlayed(plan.toTrack.id, livePosB, force = true)
+                playbackStore.dispatch(
+                    PlaybackEvent.SeamlessTrackHandoff(
+                        fromTrackId = plan.fromTrackId,
+                        fromDurationMs = plan.fromDurationMs,
+                        nextTrackId = plan.toTrack.id,
+                        nextDurationMs = plan.toTrack.durationMs,
+                        positionMs = livePosB
+                    )
+                )
+                warmNextTrackStream(plan.toTrack.id)
+            }
+        }
+        container.mixBridgeCoordinator.onSpliceFinishedMain = { plan ->
+            runCatching {
+                Log.d("SpofyMixAudit", "onSingleSinkSpliceDone pairKey=${plan.edgeKey.pairKey} to=${plan.toTrack.id}")
+            }
+        }
         connectMediaController()
         observeMediaNavCommands()
         observeQueueNavAvailability()
@@ -909,6 +1018,37 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         observePersonalTop()
         observeSearchPipeline()
         loadHomeCharts(forceRefresh = false)
+        restoreLastPlayedTrackIfNeeded()
+    }
+
+    private fun restoreLastPlayedTrackIfNeeded() {
+        viewModelScope.launch {
+            val prefs = runCatching { prefsRepo.preferences.first() }.getOrNull() ?: return@launch
+            val savedId = prefs.lastPlayedTrackId ?: return@launch
+            val savedPos = prefs.lastPlayedPositionMs.coerceAtLeast(0L)
+            // Yield briefly so an already-running MediaSessionService can hydrate live playback first.
+            delay(250L)
+            if (_activeTrack.value != null || mediaController?.currentMediaItem != null) return@launch
+            val track = withContext(Dispatchers.IO) {
+                runCatching { dao.getTrackById(savedId) }.getOrNull()
+            } ?: return@launch
+            if (_activeTrack.value != null || mediaController?.currentMediaItem != null) return@launch
+            val clampedPos = if (track.durationMs > 0L) savedPos.coerceIn(0L, (track.durationMs - 1_000L).coerceAtLeast(0L)) else savedPos
+            _activeTrack.value = track
+            _queue.value = listOf(track)
+            _playbackPositionMs.value = clampedPos
+            lastSavedPlaybackTrackId = track.id
+            lastSavedPlaybackPosMs = clampedPos
+            playbackStore.dispatch(
+                PlaybackEvent.RestorePaused(
+                    trackId = track.id,
+                    positionMs = clampedPos,
+                    durationMs = track.durationMs
+                )
+            )
+            loadLyricsForTrack(track)
+            refreshSignalPath(track)
+        }
     }
 
     private fun observeMediaNavCommands() {
@@ -1031,7 +1171,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         if (active != null && erroredMediaId != null && erroredMediaId != active.id) {
                             return
                         }
-                        val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
+                        val resumePos = container.mixBridgeCoordinator.activeClipOffsetMs +
+                            ctrl.currentPosition.coerceAtLeast(0L)
                         val erroredUri = currentMediaItem?.localConfiguration?.uri
                         val wasFileUri = erroredUri?.scheme?.equals("file", ignoreCase = true) == true
                         val erroredFile = if (wasFileUri) erroredUri?.path?.let { File(it) } else null
@@ -1066,10 +1207,15 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             autoRecoverAnchorPosMs = resumePos
                             autoRecoverStartedWallMs = SystemClock.elapsedRealtime()
+                            container.mixBridgeCoordinator.cancel(removeQueuedItem = true)
+                            container.mixBridgeCoordinator.activeClipOffsetMs = 0L
                             forceM4aFallbackTrackId = recoverTrackId
+                            forceFreshStreamTrackId = recoverTrackId
                             failedUrlToExclude = active.streamOrUri
                             pendingResumeTrackId = recoverTrackId
                             pendingResumePositionMs = resumePos
+                            ytClient.invalidateResolvedStream(active.externalId)
+                            YouTubeChunkedDownloader.invalidateUrl(active.streamOrUri)
                             viewModelScope.launch {
                                 if (wasStudioMediaFile) {
                                     withContext(Dispatchers.IO) {
@@ -1110,8 +1256,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         pendingResumeTrackId = null
                         pendingResumePositionMs = null
                         forceM4aFallbackTrackId = null
+                        forceFreshStreamTrackId = null
                         failedUrlToExclude = null
                         shouldPlayAfterSeek = false
+                        if (active != null && active.sourceType == SourceType.YT_MUSIC) {
+                            ytClient.invalidateResolvedStream(active.externalId)
+                            YouTubeChunkedDownloader.invalidateUrl(active.streamOrUri)
+                            val clearedActive = active.copy(
+                                streamExpiresAtMs = 0L,
+                                streamOrUri = "https://music.youtube.com/watch?v=${active.externalId}"
+                            )
+                            _activeTrack.value = clearedActive
+                            viewModelScope.launch(Dispatchers.IO) {
+                                runCatching { dao.updateTrackStreamInfo(clearedActive.id, clearedActive.streamOrUri, 0L) }
+                            }
+                        }
                         val isForbidden = errText.contains("403") ||
                             errText.contains("memutus stream", ignoreCase = true) ||
                             error.cause is com.spofy.app.data.remote.StreamForbiddenException
@@ -1683,7 +1842,27 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 detailLoading = true
             )
             val profileResult = runCatching {
-                ytClient.fetchArtistProfile(artist.url, artist.name, userPrefs.value.chartRegion)
+                ytClient.fetchArtistProfile(
+                    channelUrl = artist.url,
+                    artistName = artist.name,
+                    region = userPrefs.value.chartRegion,
+                    onPartialProfile = { partial ->
+                        if (isActive && gen == detailRequestGen) {
+                            _searchState.value = _searchState.value.copy(
+                                detailTitle = partial.name,
+                                detailSubtitle = formatSubscriberLabel(
+                                    partial.subscriberCount.takeIf { it > 0L } ?: artist.subscriberCount
+                                ),
+                                detailArtworkUri = partial.artworkUri ?: artist.artworkUri,
+                                detailDescription = partial.description,
+                                detailTracks = partial.popularTracks,
+                                detailReleases = partial.releases,
+                                detailFeaturedPlaylists = partial.featuredPlaylists,
+                                detailLoading = false
+                            )
+                        }
+                    }
+                )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
             }
@@ -1717,6 +1896,90 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         if (count <= 0L) return "Artis Terverifikasi"
         val jt = count / 1_000_000.0
         return if (jt >= 1.0) "%.1f jt pelanggan".format(jt) else "${count / 1_000L} rb pelanggan"
+    }
+
+    fun loadActiveArtistAbout(track: TrackEntity) {
+        val primaryName = AutoQueueRecommender.primaryArtist(track.artist).trim()
+        if (primaryName.isBlank()) {
+            _activeArtistAbout.value = ArtistAboutState()
+            return
+        }
+        val cacheKey = primaryName.lowercase()
+        val cached = synchronized(artistAboutCache) { artistAboutCache[cacheKey] }
+        if (cached != null) {
+            _activeArtistAbout.value = cached
+            return
+        }
+        if (_activeArtistAbout.value.artistName.equals(primaryName, ignoreCase = true) &&
+            _activeArtistAbout.value.isLoading
+        ) {
+            return
+        }
+        artistAboutJob?.cancel()
+        _activeArtistAbout.value = ArtistAboutState(
+            artistName = primaryName,
+            artworkUri = track.artworkUri,
+            isLoading = true
+        )
+        artistAboutJob = viewModelScope.launch {
+            delay(250L)
+            val seedVideoId = track.takeIf { it.sourceType == SourceType.YT_MUSIC }
+                ?.externalId
+                ?.trim()
+                ?.removePrefix("yt_")
+                ?.takeIf { it.isNotBlank() }
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val summary = ytClient.resolveArtistForTrack(
+                        trackId = seedVideoId,
+                        trackTitle = track.title,
+                        artistName = primaryName,
+                        region = userPrefs.value.chartRegion
+                    )
+                    if (summary != null) {
+                        val profile = ytClient.fetchArtistProfile(
+                            channelUrl = summary.url,
+                            artistName = summary.name,
+                            region = userPrefs.value.chartRegion
+                        )
+                        ArtistAboutState(
+                            artistName = profile.name.ifBlank { primaryName },
+                            artworkUri = profile.artworkUri ?: summary.artworkUri ?: track.artworkUri,
+                            subscriberCount = profile.subscriberCount.takeIf { it > 0L } ?: summary.subscriberCount,
+                            description = profile.description.trim(),
+                            isLoading = false
+                        )
+                    } else {
+                        ArtistAboutState(
+                            artistName = primaryName,
+                            artworkUri = track.artworkUri,
+                            isLoading = false
+                        )
+                    }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    ArtistAboutState(
+                        artistName = primaryName,
+                        artworkUri = track.artworkUri,
+                        isLoading = false
+                    )
+                }
+            }
+            if (isActive) {
+                synchronized(artistAboutCache) {
+                    if (resolved.description.isNotBlank() || resolved.subscriberCount > 0L ||
+                        (resolved.artworkUri != null && resolved.artworkUri != track.artworkUri)
+                    ) {
+                        artistAboutCache[cacheKey] = resolved
+                    }
+                }
+                if (AutoQueueRecommender.primaryArtist(_activeTrack.value?.artist.orEmpty())
+                        .equals(primaryName, ignoreCase = true)
+                ) {
+                    _activeArtistAbout.value = resolved
+                }
+            }
+        }
     }
 
     fun openArtistForTrack(track: TrackEntity) {
@@ -1760,8 +2023,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         detailJob = viewModelScope.launch {
             _searchState.value = _searchState.value.copy(
                 detailTitle = primaryName,
-                detailSubtitle = "Memuat profil artis...",
-                detailArtworkUri = null,
+                detailSubtitle = "Artis",
+                detailArtworkUri = effectiveSeed?.artworkUri,
                 detailIsArtist = true,
                 detailDescription = "",
                 detailTracks = emptyList(),
@@ -1898,16 +2161,25 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         activeAutomixEdgeKey = null
         automixFadeInUntilWallMs = 0L
         trackPlayStartedWallMs = System.currentTimeMillis()
+        val isManualRetry = prevTrack?.id == track.id && (
+            playbackStore.model.value.state == PlaybackLifecycleState.ERROR ||
+                autoRecoveredTrackId == track.id
+            )
         pendingResumeTrackId = null
         pendingResumePositionMs = null
         forceM4aFallbackTrackId = null
-        failedUrlToExclude = null
-        shouldPlayAfterSeek = false
-        if (track.id != autoRecoveredTrackId) {
-            autoRecoveredTrackId = null
-            autoRecoverAttempts = 0
-            autoRecoverAnchorPosMs = -1L
+        forceFreshStreamTrackId = if (isManualRetry && track.sourceType == SourceType.YT_MUSIC) track.id else null
+        failedUrlToExclude = if (isManualRetry && track.sourceType == SourceType.YT_MUSIC) {
+            prevTrack?.streamOrUri?.takeIf { it.startsWith("https://") && !it.contains("music.youtube.com/watch") }
+        } else null
+        if (isManualRetry && track.sourceType == SourceType.YT_MUSIC) {
+            ytClient.invalidateResolvedStream(track.externalId)
+            YouTubeChunkedDownloader.invalidateUrl(prevTrack?.streamOrUri)
         }
+        shouldPlayAfterSeek = false
+        autoRecoveredTrackId = null
+        autoRecoverAttempts = 0
+        autoRecoverAnchorPosMs = -1L
         val nextQueue = when {
             queueContext.isEmpty() -> {
                 autoQueuedIds.clear()
@@ -1927,6 +2199,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         _queue.value = nextQueue
         _activeTrack.value = track
         _playbackPositionMs.value = 0L
+        persistLastPlayed(track.id, 0L, force = true)
         val curIdx = nextQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         val upcomingCount = (nextQueue.size - curIdx - 1).coerceAtLeast(0)
         val shouldRefill = queueContext.isEmpty() ||
@@ -2218,13 +2491,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     abortPlaylistMixBridge("user_pause")
                     runCatching { mediaController?.pause() }
                 }
+                persistLastPlayed(_activeTrack.value?.id, _playbackPositionMs.value, force = true)
                 playbackStore.dispatch(PlaybackEvent.Pause)
             }
             PlaybackLifecycleState.PAUSED -> {
                 val reloadId = needsReloadTrackIdAfterBridgeAbort
                 val active = _activeTrack.value
-                if (reloadId != null && active != null && reloadId == active.id) {
-                    needsReloadTrackIdAfterBridgeAbort = null
+                val ctrlMediaId = mediaController?.currentMediaItem?.mediaId
+                val spliceInFlight = container.mixBridgeCoordinator.isSpliceActiveOrSplicing()
+                val needsColdReload = active != null && !spliceInFlight && (reloadId == active.id || ctrlMediaId != active.id)
+                if (needsColdReload && active != null) {
+                    if (reloadId == active.id) needsReloadTrackIdAfterBridgeAbort = null
                     pendingResumeTrackId = active.id
                     pendingResumePositionMs = _playbackPositionMs.value.coerceAtLeast(0L)
                     playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(active.id, active.durationMs))
@@ -2248,16 +2525,32 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(targetMs: Long) {
         val safeTarget = targetMs.coerceAtLeast(0L)
-        if (isPlaylistMixBridging) {
+        val clipOffset = container.mixBridgeCoordinator.activeClipOffsetMs
+        val armedNow = container.mixBridgeCoordinator.armedPlan
+        val keepArmedSplice = armedNow != null &&
+            !container.mixBridgeCoordinator.isSpliceActiveOrSplicing() &&
+            safeTarget >= clipOffset &&
+            safeTarget < armedNow.triggerPosAMs - 200L
+        if (isPlaylistMixBridging || !keepArmedSplice) {
             abortPlaylistMixBridge("user_seek")
         }
         shouldPlayAfterSeek = playbackStore.model.value.state == PlaybackLifecycleState.PLAYING
         lastUserSeekTargetMs = safeTarget
         lastUserSeekWallMs = SystemClock.elapsedRealtime()
+        persistLastPlayed(_activeTrack.value?.id, safeTarget, force = true)
         val curTrack = _activeTrack.value
+        if (clipOffset > 0L && curTrack != null && safeTarget < clipOffset) {
+            container.mixBridgeCoordinator.cancel(removeQueuedItem = true)
+            container.mixBridgeCoordinator.activeClipOffsetMs = 0L
+            pendingResumeTrackId = curTrack.id
+            pendingResumePositionMs = safeTarget
+            _playbackPositionMs.value = safeTarget
+            playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(curTrack.id, curTrack.durationMs))
+            return
+        }
         val activeMixPlId = _activePlaylistAutomixId.value
         if (curTrack != null && activeMixPlId != null) {
-            val dur = mediaController?.duration?.takeIf { it > 0L }
+            val dur = mediaController?.duration?.takeIf { it > 0L }?.let { clipOffset + it }
                 ?: playbackStore.model.value.durationMs.takeIf { it > 0L }
                 ?: curTrack.durationMs
             val curMode = playbackStore.model.value.playbackMode
@@ -2653,6 +2946,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             var updatedTrack: TrackEntity = track
             var selectedStudioMediaPath: String? = null
             val useM4aFallback = forceM4aFallbackTrackId == track.id
+            val forceFresh = forceFreshStreamTrackId == track.id || useM4aFallback
 
             if (cachedAsset != null && cachedAsset.status == OfflineStatus.CACHED_VERIFIED &&
                 File(cachedAsset.localCachePath).exists()
@@ -2675,12 +2969,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     resolvedUri = track.streamOrUri
                 } else {
                     val now = System.currentTimeMillis()
-                    val excludeUrl = if (useM4aFallback) failedUrlToExclude else null
+                    val excludeUrl = if (forceFresh) failedUrlToExclude else null
                     if (useM4aFallback) {
                         forceM4aFallbackTrackId = null
+                    }
+                    if (forceFreshStreamTrackId == track.id) {
+                        forceFreshStreamTrackId = null
+                    }
+                    if (forceFresh) {
                         failedUrlToExclude = null
                     }
-                    val canReuse = !useM4aFallback &&
+                    val canReuse = !forceFresh &&
                         track.streamOrUri.startsWith("https://") &&
                         !track.streamOrUri.contains("music.youtube.com/watch") &&
                         (track.streamExpiresAtMs ?: 0L) > now + 60_000L
@@ -2693,7 +2992,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                 videoIdOrUrl = track.externalId,
                                 region = userPrefs.value.chartRegion,
                                 preferM4a = useM4aFallback,
-                                forceRefresh = useM4aFallback,
+                                forceRefresh = forceFresh,
                                 excludeUrl = excludeUrl
                             )
                         }
@@ -2814,6 +3113,18 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         val resumeBPos = lastBridgeDeckBPosMs.coerceAtLeast(0L)
         val wasPreloadedId = preloadedNextTrackId
         val savedTargetMs = preloadedNextTrackTargetMs
+        val keepSingleSinkSpliceOnPause = reason == "user_pause" || reason == "service_pause"
+        if (!keepSingleSinkSpliceOnPause) {
+            spliceArmJob?.cancel()
+            spliceArmJob = null
+            spliceArmEdgeKey = null
+            spliceHandledUiEdgeKey = null
+            spliceFallbackEdgeKey = null
+            container.mixBridgeCoordinator.cancel(removeQueuedItem = true)
+            if (reason == "play_track" || reason == "manual_next" || reason == "open_editor") {
+                container.mixBridgeCoordinator.activeClipOffsetMs = 0L
+            }
+        }
         automixStageJob?.cancel()
         automixStageJob = null
         prepareNextTrackJob?.cancel()
@@ -3000,15 +3311,57 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
                 if (ctrl != null && model.state == PlaybackLifecycleState.PLAYING) {
-                    val rawPos = ctrl.currentPosition.coerceAtLeast(0L)
+                    val spliceSnap = container.mixBridgeCoordinator.getProgressSnapshot()
+                    if (spliceSnap != null) {
+                        val sp = spliceSnap.plan
+                        if (spliceSnap.phase != com.spofy.app.audio.dsp.MixBridgeAudioProcessor.SplicePhase.MICRO_XFADE_TO_B) {
+                            if (spliceSnap.mixProgress >= sp.uiTakeoverFrac && spliceHandledUiEdgeKey != sp.edgeKey) {
+                                spliceHandledUiEdgeKey = sp.edgeKey
+                                val safePosB = spliceSnap.deckBPosMs.coerceAtLeast(0L)
+                                trackPlayStartedWallMs = System.currentTimeMillis()
+                                recordPlayedSessionId(sp.toTrack.id)
+                                autoQueuedIds.remove(sp.toTrack.id)
+                                _activeTrack.value = sp.toTrack
+                                _playbackPositionMs.value = safePosB
+                                persistLastPlayed(sp.toTrack.id, safePosB, force = true)
+                                playbackStore.dispatch(
+                                    PlaybackEvent.ProgressTick(safePosB, sp.toTrack.durationMs)
+                                )
+                                loadLyricsForTrack(sp.toTrack)
+                                refreshSignalPath(sp.toTrack)
+                            } else {
+                                val uiPos = if (spliceHandledUiEdgeKey == sp.edgeKey) {
+                                    spliceSnap.deckBPosMs
+                                } else {
+                                    spliceSnap.mixPosAMs
+                                }
+                                _playbackPositionMs.value = uiPos.coerceAtLeast(0L)
+                            }
+                        }
+                        delay(50L)
+                        continue
+                    }
+                    // Guard the ~300-500 ms window after MixBridgeAudioProcessor finishes on the audio thread
+                    // and before ExoPlayer posts onMediaItemTransition(AUTO) to Main so we never read stale EOF of Song A.
+                    val pendingTransitionPlan = container.mixBridgeCoordinator.armedPlan
+                    if (pendingTransitionPlan != null &&
+                        _activeTrack.value?.id == pendingTransitionPlan.toTrack.id &&
+                        ctrl.currentMediaItem?.mediaId == pendingTransitionPlan.fromTrackId
+                    ) {
+                        delay(50L)
+                        continue
+                    }
+                    val clipOffset = container.mixBridgeCoordinator.activeClipOffsetMs
+                    val rawPos = clipOffset + ctrl.currentPosition.coerceAtLeast(0L)
                     val justSeeked = (SystemClock.elapsedRealtime() - lastUserSeekWallMs) < 700L
                     val pos = if (justSeeked && abs(rawPos - lastUserSeekTargetMs) > 2_000L) {
                         lastUserSeekTargetMs
                     } else {
                         rawPos
                     }
-                    val dur = ctrl.duration.takeIf { it > 0L } ?: model.durationMs
+                    val dur = ctrl.duration.takeIf { it > 0L }?.let { clipOffset + it } ?: model.durationMs
                     _playbackPositionMs.value = pos
+                    persistLastPlayed(_activeTrack.value?.id, pos)
                     val recoveredId = autoRecoveredTrackId
                     if (recoveredId != null) {
                         val activeId = _activeTrack.value?.id
@@ -3077,7 +3430,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                     it.toTrack.id == nextTr.id
                             }
                             val readyToStage = pos >= 3_000L || remainingMs <= stageLeadMs
+                            val alreadyArmed = container.mixBridgeCoordinator.isArmedFor(expectedEdgeKey)
                             if (currentStaged == null &&
+                                !alreadyArmed &&
                                 stagingEdgeKey != expectedEdgeKey &&
                                 failedStageEdgeKey != expectedEdgeKey &&
                                 readyToStage &&
@@ -3122,13 +3477,14 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
                             val lateStartOffset = if (currentStaged != null &&
                                 !currentStaged.skipTransition &&
-                                pos >= currentStaged.triggerPosAMs - 80L
+                                pos >= currentStaged.triggerPosAMs - 15L
                             ) {
                                 (pos - currentStaged.triggerPosAMs).coerceAtLeast(0L)
                             } else {
                                 -1L
                             }
-                            val isStagedLate = currentStaged != null &&
+                            val isStagedLate = !alreadyArmed &&
+                                currentStaged != null &&
                                 !currentStaged.skipTransition &&
                                 lateStartOffset >= 0L &&
                                 lateStartOffset > (currentStaged.transitionWindowMs * 0.35f).toLong()
@@ -3138,8 +3494,82 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val usableStaged = if (isStagedLate) null else currentStaged
 
-                            if (usableStaged != null && !usableStaged.skipTransition) {
-                                if (pos >= usableStaged.triggerPosAMs - 80L) {
+                            if (alreadyArmed) {
+                                val armedPlan = container.mixBridgeCoordinator.armedPlan
+                                val distToTrigger = if (armedPlan != null) armedPlan.triggerPosAMs - pos else Long.MAX_VALUE
+                                pollDelayMs = if (distToTrigger in 0L..2_000L) 50L else 120L
+                            } else if (usableStaged != null && !usableStaged.skipTransition) {
+                                if (spliceFallbackEdgeKey != expectedEdgeKey &&
+                                    spliceArmEdgeKey != expectedEdgeKey &&
+                                    ctrl.duration > 0L &&
+                                    pos < usableStaged.triggerPosAMs - 180L
+                                ) {
+                                    spliceArmEdgeKey = expectedEdgeKey
+                                    val armTrackId = curTrack.id
+                                    val armFullDurA = clipOffset + ctrl.duration
+                                    val armClipOffsetA = clipOffset
+                                    val armNextTrack = nextTr
+                                    val armMixPlId = activeMixPlId
+                                    spliceArmJob?.cancel()
+                                    spliceArmJob = viewModelScope.launch {
+                                        var pinnedPath: String? = null
+                                        try {
+                                            val resolved = resolvePlayableTrack(armNextTrack.id, isPreload = true).getOrNull()
+                                            if (resolved == null) {
+                                                if (spliceArmEdgeKey == expectedEdgeKey) {
+                                                    spliceFallbackEdgeKey = expectedEdgeKey
+                                                    spliceArmEdgeKey = null
+                                                }
+                                                return@launch
+                                            }
+                                            pinnedPath = resolved.studioMediaPath
+                                            val plan = withContext(Dispatchers.Default) {
+                                                playlistMixEngine.renderPlaylistTransitionSplice(
+                                                    edgeKey = expectedEdgeKey,
+                                                    toMediaUri = resolved.uri,
+                                                    fullDurAMs = armFullDurA,
+                                                    activeClipOffsetMsA = armClipOffsetA,
+                                                    pinnedMediaPath = pinnedPath
+                                                )
+                                            }
+                                            if (plan == null) {
+                                                DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
+                                                if (spliceArmEdgeKey == expectedEdgeKey) {
+                                                    spliceFallbackEdgeKey = expectedEdgeKey
+                                                    spliceArmEdgeKey = null
+                                                }
+                                                return@launch
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                val liveCtrl = mediaController
+                                                val liveClip = container.mixBridgeCoordinator.activeClipOffsetMs
+                                                val livePos = liveCtrl?.let { liveClip + it.currentPosition.coerceAtLeast(0L) } ?: Long.MAX_VALUE
+                                                val stillValid = liveCtrl != null &&
+                                                    _activeTrack.value?.id == armTrackId &&
+                                                    _activePlaylistAutomixId.value == armMixPlId &&
+                                                    livePos < plan.triggerPosAMs - 150L
+                                                if (!stillValid || !container.mixBridgeCoordinator.arm(plan)) {
+                                                    DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
+                                                    if (spliceArmEdgeKey == expectedEdgeKey) {
+                                                        spliceFallbackEdgeKey = expectedEdgeKey
+                                                        spliceArmEdgeKey = null
+                                                    }
+                                                } else {
+                                                    spliceArmEdgeKey = null
+                                                }
+                                            }
+                                        } catch (ce: CancellationException) {
+                                            DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
+                                            if (spliceArmEdgeKey == expectedEdgeKey) {
+                                                spliceArmEdgeKey = null
+                                            }
+                                            throw ce
+                                        }
+                                    }
+                                    pollDelayMs = 80L
+                                } else if (spliceArmEdgeKey == expectedEdgeKey) {
+                                    pollDelayMs = 50L
+                                } else if (pos >= usableStaged.triggerPosAMs - 15L) {
                                     val bridgeStaged = usableStaged
                                     val bridgeEdgeKey = edgeInfo.edgeKey
                                     val bridgeFromTrack = curTrack.copy(durationMs = dur)
@@ -3155,8 +3585,54 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                     needsReloadTrackIdAfterBridgeAbort = null
                                     stagedPlaylistTransition = null
                                     stagingEdgeKey = null
+                                    // Keep Song A audible while Mix AudioTrack allocates & pre-fills its first 46ms.
+                                    val canSilentWake = bridgeStaged.handoffPosBMs > 420L &&
+                                        bridgeStaged.transitionWindowMs >= 1_200L
+                                    val wakeLeadMs = if (canSilentWake) {
+                                        380L.coerceAtMost(bridgeStaged.transitionWindowMs / 3L)
+                                    } else 0L
+                                    val exoPreloadPosMs = (bridgeStaged.handoffPosBMs - wakeLeadMs).coerceAtLeast(0L)
                                     val started = playlistMixEngine.startPlaylistTransitionPlayback(
                                         startOffsetMs = startOffset,
+                                        wakeLeadMs = wakeLeadMs,
+                                        onAudioStarted = {
+                                            if (!isPlaylistMixBridging) return@startPlaylistTransitionPlayback
+                                            val entryCtrl = mediaController
+                                            if (entryCtrl != null) {
+                                                // Short 10ms fade-down once Mix PCM is physically playing through AudioFlinger.
+                                                viewModelScope.launch(Dispatchers.Main) {
+                                                    runCatching { entryCtrl.volume = 0.35f }
+                                                    delay(10L)
+                                                    if (isPlaylistMixBridging) {
+                                                        runCatching {
+                                                            entryCtrl.volume = 0f
+                                                            entryCtrl.pause()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            prepareNextTrackPausedAt(bridgeNextTrack, exoPreloadPosMs)
+                                        },
+                                        onWakeExoPlayer = {
+                                            if (!isPlaylistMixBridging) return@startPlaylistTransitionPlayback
+                                            val wakeCtrl = mediaController ?: return@startPlaylistTransitionPlayback
+                                            if (preloadedNextTrackId == bridgeNextTrack.id &&
+                                                wakeCtrl.currentMediaItem?.mediaId == bridgeNextTrack.id
+                                            ) {
+                                                // Start ExoPlayer silently at the exact matching Song B timestamp so
+                                                // AudioTrack/AudioSink warm up completely before the exit crossfade.
+                                                runCatching {
+                                                    wakeCtrl.volume = 0f
+                                                    wakeCtrl.play()
+                                                }
+                                                runCatching {
+                                                    Log.d(
+                                                        "SpofyMixAudit",
+                                                        "onWakeExoPlayer track=${bridgeNextTrack.id} exoTargetMs=$exoPreloadPosMs wakeLeadMs=$wakeLeadMs"
+                                                    )
+                                                }
+                                            }
+                                        },
                                         onUiTakeover = { deckBPosMs ->
                                             if (!isPlaylistMixBridging || hasSwitchedUiToNextDuringBridge) {
                                                 return@startPlaylistTransitionPlayback
@@ -3169,6 +3645,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                             autoQueuedIds.remove(bridgeNextTrack.id)
                                             _activeTrack.value = bridgeNextTrack
                                             _playbackPositionMs.value = safePosB
+                                            persistLastPlayed(bridgeNextTrack.id, safePosB, force = true)
                                             playbackStore.dispatch(
                                                 PlaybackEvent.ProgressTick(safePosB, bridgeNextTrack.durationMs)
                                             )
@@ -3231,12 +3708,30 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                                 refreshSignalPath(bridgeNextTrack)
                                             }
                                             _playbackPositionMs.value = handoffMs
+                                            persistLastPlayed(bridgeNextTrack.id, handoffMs, force = true)
                                             if (isPreloadedItem) {
-                                                handoffCtrl.volume = 1f
-                                                if (abs(handoffMs - savedTargetMs) > 250L) {
+                                                val liveExoPos = runCatching { handoffCtrl.currentPosition }.getOrDefault(savedTargetMs)
+                                                val wasAlreadyRunning = runCatching { handoffCtrl.playWhenReady }.getOrDefault(false)
+                                                if (!wasAlreadyRunning) {
+                                                    handoffCtrl.volume = 0.25f
+                                                    if (abs(handoffMs - savedTargetMs) > 500L) {
+                                                        handoffCtrl.seekTo(handoffMs)
+                                                    }
+                                                    handoffCtrl.play()
+                                                } else if (abs(handoffMs - liveExoPos) > 650L) {
+                                                    // Only seek when wildly drifted; never flush a warm aligned decoder.
                                                     handoffCtrl.seekTo(handoffMs)
                                                 }
-                                                handoffCtrl.play()
+                                                val expectedNextId = bridgeNextTrack.id
+                                                viewModelScope.launch(Dispatchers.Main) {
+                                                    val steps = floatArrayOf(0.28f, 0.55f, 0.82f, 1f)
+                                                    for (vol in steps) {
+                                                        if (_activeTrack.value?.id == expectedNextId && !isPlaylistMixBridging) {
+                                                            runCatching { handoffCtrl.volume = vol }
+                                                        }
+                                                        delay(16L)
+                                                    }
+                                                }
                                                 playbackStore.dispatch(
                                                     PlaybackEvent.SeamlessTrackHandoff(
                                                         fromTrackId = bridgeFromTrack.id,
@@ -3326,11 +3821,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         }
                                     )
                                     if (started) {
-                                        ctrl.volume = 0f
-                                        ctrl.pause()
-                                        prepareNextTrackPausedAt(bridgeNextTrack, bridgeStaged.handoffPosBMs)
                                         pollDelayMs = 100L
                                     } else {
+                                        ctrl.volume = 1f
+                                        ctrl.play()
                                         setPlaylistMixBridging(false)
                                         bridgingTargetTrack = null
                                         bridgingHandoffPosBMs = 0L
@@ -3340,6 +3834,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         activeAutomixEdgeKey = null
                                         failedStageEdgeKey = expectedEdgeKey
                                     }
+                                } else if (usableStaged.triggerPosAMs - pos <= 1_000L) {
+                                    pollDelayMs = 16L
                                 } else if (usableStaged.triggerPosAMs - pos <= 5_000L) {
                                     pollDelayMs = 50L
                                 }
@@ -3383,11 +3879,25 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadLyricsForTrack(track: TrackEntity) {
+        // Guard against duplicate reloads (e.g. MediaController reconnect or metadata update) wiping active lyrics
+        if (track.id == loadedLyricsTrackId &&
+            !_lyricsState.value.isLoading &&
+            _lyricsState.value.parsed.lines.isNotEmpty()
+        ) {
+            return
+        }
+        if (track.id == loadingLyricsTrackId && lyricJob?.isActive == true) {
+            return
+        }
         lyricJob?.cancel()
         translateRequestGen++
         translateJob?.cancel()
+        loadingLyricsTrackId = track.id
         lyricJob = viewModelScope.launch {
-            _lyricsState.value = LyricsUiState(isLoading = true)
+            if (_lyricsState.value.parsed.lines.isEmpty() || loadedLyricsTrackId != track.id) {
+                loadedLyricsTrackId = null
+                _lyricsState.value = LyricsUiState(isLoading = true)
+            }
             val cached = withContext(Dispatchers.IO) { dao.getLyric(track.id) }
             if (_activeTrack.value?.id != track.id) return@launch
             if (cached != null) {
@@ -3402,40 +3912,52 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     origin = cached.sourceOrigin,
                     trackOffsetMs = cached.syncOffsetMs
                 )
+                if (parsed.lines.isNotEmpty()) {
+                    loadedLyricsTrackId = track.id
+                }
                 refineAutoQueueLocaleFromLyrics(track, parsed)
                 if (parsed.tier == SyncTier.LINE || parsed.tier == SyncTier.WORD) {
+                    loadingLyricsTrackId = null
                     return@launch
                 }
             }
 
-            // Try YouTube Music built-in lyrics first for YT_MUSIC, then LRCLIB fallback
-            val fromYt = if (track.sourceType == SourceType.YT_MUSIC) {
-                try {
-                    ytClient.fetchYouTubeMusicLyrics(track.externalId, userPrefs.value.chartRegion)
-                } catch (ce: kotlinx.coroutines.CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
+            // Fetch YouTube Music built-in lyrics and LRCLIB concurrently so lyrics appear up to 2x faster
+            val region = userPrefs.value.chartRegion
+            val (fromYt, fromLrc) = coroutineScope {
+                val ytDef = async {
+                    if (track.sourceType == SourceType.YT_MUSIC) {
+                        try {
+                            ytClient.fetchYouTubeMusicLyrics(track.externalId, region)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else null
                 }
-            } else {
-                null
+                val lrcDef = async {
+                    try {
+                        lrclibClient.fetchLyrics(
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            durationMs = track.durationMs
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                ytDef.await() to lrcDef.await()
             }
 
-            val remote = if (fromYt != null && fromYt.syncTier == SyncTier.LINE) {
-                fromYt
-            } else {
-                try {
-                    lrclibClient.fetchLyrics(
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        durationMs = track.durationMs
-                    )
-                } catch (ce: kotlinx.coroutines.CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                } ?: fromYt
+            val remote = when {
+                fromYt != null && fromYt.syncTier == SyncTier.LINE -> fromYt
+                fromLrc != null && fromLrc.syncTier == SyncTier.LINE -> fromLrc
+                fromLrc != null -> fromLrc
+                else -> fromYt
             }
 
             if (_activeTrack.value?.id != track.id) return@launch
@@ -3467,14 +3989,22 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     origin = remote.origin,
                     trackOffsetMs = preservedOffsetMs
                 )
+                if (parsed.lines.isNotEmpty()) {
+                    loadedLyricsTrackId = track.id
+                }
                 refineAutoQueueLocaleFromLyrics(track, parsed)
-            } else {
+            } else if (cached == null) {
+                // Only emit empty error when nothing was already loaded from cache
+                loadedLyricsTrackId = null
                 _lyricsState.value = LyricsUiState(
                     isLoading = false,
                     parsed = ParsedLyrics(SyncTier.NONE, emptyList()),
                     origin = null,
                     errorMessage = "Lirik tidak tersedia untuk lagu ini."
                 )
+            }
+            if (loadingLyricsTrackId == track.id) {
+                loadingLyricsTrackId = null
             }
         }
     }
@@ -5227,9 +5757,14 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         studioSearchJob?.cancel()
         transitionOpenJob?.cancel()
         automixStageJob?.cancel()
+        spliceArmJob?.cancel()
         prepareNextTrackJob?.cancel()
         setPlaylistMixBridging(false)
         container.onBridgePauseRequested = null
+        container.mixBridgeCoordinator.onSpliceStartedMain = null
+        container.mixBridgeCoordinator.onAutoTransitionToSplice = null
+        container.mixBridgeCoordinator.onSpliceFinishedMain = null
+        container.mixBridgeCoordinator.cancel(removeQueuedItem = true)
         DualDeckStudioEngine.setPinnedPlaybackMediaPath(null)
         DualDeckStudioEngine.setPreloadedPinnedPlaybackMediaPath(null)
         playlistMixEngine.stopPlaylistTransition()

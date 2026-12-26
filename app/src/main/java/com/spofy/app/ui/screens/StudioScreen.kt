@@ -177,14 +177,15 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.round
 
 private const val MAX_STUDIO_DECODE_MS = 55_000L
 private const val MIN_WINDOW_FRAC = 0.005f
 
-// Spotify Mix 1:1 OLED Palette
+// Spotify Mix 1:1 OLED Palette (exact reference-sampled tones)
 private val MixBgOled = Color(0xFF121212)
-private val MixTransitionBox = Color(0xFF242424)
+private val MixTransitionBox = Color(0xFF252525)
 private val MixInactiveCard = Color(0xFF262626)
 private val MixOverflowBg = Color(0xFF2A2A2A)
 private val MixSheetBg = Color(0xFF1B1B1B)
@@ -196,10 +197,11 @@ private val MixDivider = Color.White.copy(alpha = 0.06f)
 private val MixSaveCleanBg = Color(0xFF1E5734)
 private val MixSaveCleanFg = Color(0xFFB6C8BC)
 private val MixSaveDirtyBg = Color(0xFF1ED760)
+private val MixTickGreen = Color(0xFF47C86A)
 
-// Curve & Parameter Indicator Colors
-private val VolumeBlue = Color(0xFF42A8E8)
-private val EqAmber = Color(0xFFE8B931)
+// Curve & Parameter Indicator Colors (sampled from reference crop)
+private val VolumeBlue = Color(0xFF49ABD8)
+private val EqAmber = Color(0xFFFACE43)
 private val FilterViolet = Color(0xFFD57AE8)
 private val EffectWhite = Color(0xFFECECEE)
 private val LoopGold = Color(0xFFE3A220)
@@ -209,10 +211,10 @@ private val ErrorText = Color(0xFFFFB4AB)
 private val SuccessSurface = Color(0xFF143521)
 private val SuccessText = Color(0xFF9BF0B4)
 
-// Dual-Deck Continuous RGB Waveform Colors
-private val WaveHighBlue = Color(0xFF2E6BF0)
-private val WaveLowOrange = Color(0xFFB8621E)
-private val WaveMidCream = Color(0xFFEAE6DF)
+// Dual-Deck Continuous RGB Waveform Colors (exact Spotify Mix reference sample)
+private val WaveHighBlue = Color(0xFF1C37A1)
+private val WaveLowOrange = Color(0xFF985F27)
+private val WaveMidCream = Color(0xFFC9C1B2)
 
 private val SpotifyParamTabs = listOf(
     TransitionParamTab.VOLUME,
@@ -1008,38 +1010,32 @@ fun StudioScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Surface(
-                        color = if (hasBothDecks) MixSaveDirtyBg.copy(alpha = 0.14f) else MixInactiveCard,
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (hasBothDecks) MixSaveDirtyBg.copy(alpha = 0.50f) else MixDivider
-                        ),
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+                            .height(50.dp)
+                            .clip(CircleShape)
+                            .background(if (hasBothDecks) MixSaveDirtyBg else MixInactiveCard)
                             .tactileClickable(reduceMotion = reduceMotion, enabled = hasBothDecks) {
                                 onSaveAndPlayPlaylistTransition()
-                            }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = null,
-                                tint = if (hasBothDecks) MixSaveDirtyBg else MixTextSecondary,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (hasBothDecks) Color.Black else MixTextSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Simpan & Putar",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (hasBothDecks) MixSaveDirtyBg else MixTextSecondary
+                                color = if (hasBothDecks) Color.Black else MixTextSecondary
                             )
                         }
                     }
@@ -2134,7 +2130,7 @@ private fun StudioEmptyWaveformCard(
     }
 }
 
-private fun buildMirroredBandPath(
+private fun buildDetailedSpectralBarsPath(
     samples: List<RgbWaveformBin>,
     trackWidthPx: Float,
     centerY: Float,
@@ -2143,8 +2139,9 @@ private fun buildMirroredBandPath(
 ): Path {
     val path = Path()
     if (samples.isEmpty() || trackWidthPx <= 0f) return path
-    if (samples.size == 1) {
-        val halfH = ampSelector(samples[0]).coerceIn(0.04f, 1f) * maxBarHalfH
+    val n = samples.size
+    if (n == 1) {
+        val halfH = ampSelector(samples[0]).coerceIn(0.03f, 1f) * maxBarHalfH
         path.moveTo(0f, centerY - halfH)
         path.lineTo(trackWidthPx, centerY - halfH)
         path.lineTo(trackWidthPx, centerY + halfH)
@@ -2152,23 +2149,26 @@ private fun buildMirroredBandPath(
         path.close()
         return path
     }
-    val stepX = trackWidthPx / (samples.size - 1).toFloat()
-    for (i in samples.indices) {
-        val x = i * stepX
-        val halfH = ampSelector(samples[i]).coerceIn(0.04f, 1f) * maxBarHalfH
-        if (i == 0) path.moveTo(x, centerY - halfH) else path.lineTo(x, centerY - halfH)
+    // Pure real-audio continuous mirrored polygon from 720-bin PCM DSP (zero synthetic zigzags, zero gaps).
+    val stepX = trackWidthPx / (n - 1).toFloat()
+    val halfHeights = FloatArray(n) { i ->
+        ampSelector(samples[i]).coerceIn(0.02f, 1f) * maxBarHalfH
     }
-    for (i in samples.lastIndex downTo 0) {
+    for (i in 0 until n) {
         val x = i * stepX
-        val halfH = ampSelector(samples[i]).coerceIn(0.04f, 1f) * maxBarHalfH
-        path.lineTo(x, centerY + halfH)
+        val y = centerY - halfHeights[i]
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    for (i in n - 1 downTo 0) {
+        val x = i * stepX
+        path.lineTo(x, centerY + halfHeights[i])
     }
     path.close()
     return path
 }
 
 /**
- * Cached 3-Path continuous mirrored RGB waveform layer.
+ * Cached 3-Path real-audio continuous mirrored RGB waveform matching Spotify Mix reference geometry.
  * Dynamic drag/rubber-band offsets are read strictly inside onDrawBehind so
  * dragging translates GPU-cached paths with zero per-frame allocations or path rebuilds.
  */
@@ -2206,22 +2206,23 @@ private fun CachedRgbWaveformLane(
                 val pxPerMs = winWidth / windowMs.coerceAtLeast(100L).toFloat()
                 val trackWidthPx = (decodedLaneMs.coerceAtLeast(1L).toFloat() * pxPerMs).coerceAtLeast(1f)
                 val centerY = h * centerYFraction
-                val maxBarHalfH = h * 0.18f
+                val maxBarHalfH = h * 0.225f
 
-                val highPath = buildMirroredBandPath(samples, trackWidthPx, centerY, maxBarHalfH) { bin ->
-                    maxOf(bin.high, bin.low * 0.90f).coerceIn(0.06f, 1f)
+                // Reference-matched dynamic contrast layering: pinched cream beads, rich orange valleys, sharp cobalt peaks.
+                val highPath = buildDetailedSpectralBarsPath(samples, trackWidthPx, centerY, maxBarHalfH) { bin ->
+                    maxOf(bin.high, bin.low * 1.06f).coerceIn(0.03f, 1f).pow(1.18f)
                 }
-                val lowPath = buildMirroredBandPath(samples, trackWidthPx, centerY, maxBarHalfH * 0.84f) { bin ->
-                    bin.low.coerceIn(0.05f, 1f)
+                val lowPath = buildDetailedSpectralBarsPath(samples, trackWidthPx, centerY, maxBarHalfH * 0.86f) { bin ->
+                    maxOf(bin.low, bin.mid * 0.78f).coerceIn(0.025f, 1f).pow(1.30f)
                 }
-                val midPath = buildMirroredBandPath(samples, trackWidthPx, centerY, maxBarHalfH * 0.36f) { bin ->
-                    bin.mid.coerceIn(0.04f, 1f)
+                val midPath = buildDetailedSpectralBarsPath(samples, trackWidthPx, centerY, maxBarHalfH * 0.36f) { bin ->
+                    bin.mid.coerceIn(0.02f, 1f).pow(1.65f)
                 }
 
-                val dimBlue = WaveHighBlue.copy(alpha = 0.25f)
-                val dimOrange = WaveLowOrange.copy(alpha = 0.25f)
-                val dimCream = WaveMidCream.copy(alpha = 0.25f)
-                val edgeStrokeW = 1.4.dp.toPx()
+                val dimBlue = WaveHighBlue.copy(alpha = 0.26f)
+                val dimOrange = WaveLowOrange.copy(alpha = 0.30f)
+                val dimCream = WaveMidCream.copy(alpha = 0.26f)
+                val edgeStrokeW = 1.6.dp.toPx()
 
                 onDrawBehind {
                     if (samples.isEmpty()) {
@@ -2479,7 +2480,9 @@ private fun SpotifyDualWaveformWindow(
     }
 
     val beatTickAlpha by animateFloatAsState(
-        targetValue = if (focusedTab == null && showWaveControls && !isNoTransition) 1f else 0f,
+        targetValue = if (focusedTab == null && !isNoTransition) {
+            if (showWaveControls) 1f else 0.72f
+        } else 0f,
         animationSpec = if (reduceMotion) tween(1) else tween(200),
         label = "beatTickAlpha"
     )
@@ -2733,11 +2736,26 @@ private fun SpotifyDualWaveformWindow(
                             cornerRadius = corner
                         )
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.08f),
+                            color = Color.White.copy(alpha = 0.10f),
                             topLeft = Offset(winLeft, 0f),
                             size = Size(winWidth, h),
                             cornerRadius = corner,
                             style = Stroke(width = 0.8.dp.toPx())
+                        )
+                        // Crisp white vertical transition boundary trim lines matching Spotify Mix editor
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.92f),
+                            start = Offset(winLeft, 2.dp.toPx()),
+                            end = Offset(winLeft, h - 2.dp.toPx()),
+                            strokeWidth = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.92f),
+                            start = Offset(winRight, 2.dp.toPx()),
+                            end = Offset(winRight, h - 2.dp.toPx()),
+                            strokeWidth = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round
                         )
 
                         // Center lane divider line
@@ -2889,74 +2907,71 @@ private fun SpotifyDualWaveformWindow(
                         }
                     }
 
-                    // Dual-row BPM phase ticks clipped cleanly inside [winLeft, winRight]
+                    // Full-width dual-row sub-beat tick ruler matching Spotify Mix density (bright in box, dimmed outside)
                     if (!isNoTransition && beatTickAlpha > 0.01f) {
                         val seamY = h * 0.50f
-                        val minTickGapPx = 7.dp.toPx()
+                        val minTickGapPx = 5.dp.toPx()
                         val bpmA = studioState.deckABpmTenths?.takeIf {
                             !isDeckALoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
                         }
                         val bpmB = studioState.deckBBpmTenths?.takeIf {
                             !isDeckBLoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
                         }
-                        clipRect(
-                            left = winLeft,
-                            top = seamY - 10.dp.toPx(),
-                            right = winRight,
-                            bottom = seamY + 10.dp.toPx()
-                        ) {
-                            if (bpmA != null) {
-                                val tickSpacingA = (600_000f / bpmA.toFloat()) * pxPerMs
-                                if (tickSpacingA >= 2f) {
-                                    val stepBeatsA = if (tickSpacingA < minTickGapPx) 2 else 1
-                                    val maxBeatA = ((xEndA - winLeft) / tickSpacingA).toInt().coerceAtLeast(0) + 1
-                                    val minBeatA = (((xEndA - winRight) / tickSpacingA).toInt() - 1).coerceAtLeast(0)
-                                    var bA = (minBeatA / stepBeatsA) * stepBeatsA
-                                    while (bA <= maxBeatA) {
-                                        val txA = xEndA - bA * tickSpacingA
-                                        if (txA in winLeft..winRight) {
-                                            val isDownbeat = (bA % 4 == 0)
-                                            drawLine(
-                                                color = if (isDownbeat) {
-                                                    MixSaveDirtyBg.copy(alpha = beatTickAlpha)
-                                                } else {
-                                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
-                                                },
-                                                start = Offset(txA, seamY - (if (isDownbeat) 7.5f else 5.5f).dp.toPx()),
-                                                end = Offset(txA, seamY - 1.5.dp.toPx()),
-                                                strokeWidth = (if (isDownbeat) 2.0f else 1.2f).dp.toPx(),
-                                                cap = StrokeCap.Round
-                                            )
-                                        }
-                                        bA += stepBeatsA
+                        if (bpmA != null) {
+                            val tickSpacingA = (300_000f / bpmA.toFloat()) * pxPerMs // half-beat subdivisions
+                            if (tickSpacingA >= 2f) {
+                                val stepTicksA = if (tickSpacingA < minTickGapPx) 2 else 1
+                                val maxTickA = (xEndA / tickSpacingA).toInt().coerceAtLeast(0) + 1
+                                val minTickA = (((xEndA - w) / tickSpacingA).toInt() - 1).coerceAtLeast(0)
+                                var tA = (minTickA / stepTicksA) * stepTicksA
+                                while (tA <= maxTickA) {
+                                    val txA = xEndA - tA * tickSpacingA
+                                    if (txA in 0f..w) {
+                                        val inWindow = txA in winLeft..winRight
+                                        val zoneMul = if (inWindow) 1f else 0.42f
+                                        val isGreenTick = (tA % 4 == 0)
+                                        drawLine(
+                                            color = if (isGreenTick) {
+                                                MixTickGreen.copy(alpha = beatTickAlpha * zoneMul)
+                                            } else {
+                                                Color.White.copy(alpha = 0.78f * beatTickAlpha * zoneMul)
+                                            },
+                                            start = Offset(txA, seamY - 7.dp.toPx()),
+                                            end = Offset(txA, seamY - 1.dp.toPx()),
+                                            strokeWidth = 1.25.dp.toPx(),
+                                            cap = StrokeCap.Butt
+                                        )
                                     }
+                                    tA += stepTicksA
                                 }
                             }
-                            if (bpmB != null) {
-                                val tickSpacingB = (600_000f / bpmB.toFloat()) * pxPerMs
-                                if (tickSpacingB >= 2f) {
-                                    val stepBeatsB = if (tickSpacingB < minTickGapPx) 2 else 1
-                                    val minBeatB = (((winLeft - xStartB) / tickSpacingB).toInt() - 1).coerceAtLeast(0)
-                                    val maxBeatB = ((winRight - xStartB) / tickSpacingB).toInt() + 1
-                                    var bB = (minBeatB / stepBeatsB) * stepBeatsB
-                                    while (bB <= maxBeatB) {
-                                        val txB = xStartB + bB * tickSpacingB
-                                        if (txB in winLeft..winRight) {
-                                            val isDownbeat = (bB % 4 == 0)
-                                            drawLine(
-                                                color = if (isDownbeat) {
-                                                    MixSaveDirtyBg.copy(alpha = beatTickAlpha)
-                                                } else {
-                                                    Color.White.copy(alpha = 0.72f * beatTickAlpha)
-                                                },
-                                                start = Offset(txB, seamY + 1.5.dp.toPx()),
-                                                end = Offset(txB, seamY + (if (isDownbeat) 7.5f else 5.5f).dp.toPx()),
-                                                strokeWidth = (if (isDownbeat) 2.0f else 1.2f).dp.toPx(),
-                                                cap = StrokeCap.Round
-                                            )
-                                        }
-                                        bB += stepBeatsB
+                        }
+                        if (bpmB != null) {
+                            val tickSpacingB = (300_000f / bpmB.toFloat()) * pxPerMs // half-beat subdivisions
+                            if (tickSpacingB >= 2f) {
+                                val stepTicksB = if (tickSpacingB < minTickGapPx) 2 else 1
+                                val minTickB = ((-xStartB / tickSpacingB).toInt() - 1).coerceAtLeast(0)
+                                val maxTickB = (((w - xStartB) / tickSpacingB).toInt() + 1).coerceAtLeast(0)
+                                var tB = (minTickB / stepTicksB) * stepTicksB
+                                while (tB <= maxTickB) {
+                                    val txB = xStartB + tB * tickSpacingB
+                                    if (txB in 0f..w) {
+                                        val inWindow = txB in winLeft..winRight
+                                        val zoneMul = if (inWindow) 1f else 0.42f
+                                        val isGreenTick = (tB % 4 == 0)
+                                        drawLine(
+                                            color = if (isGreenTick) {
+                                                MixTickGreen.copy(alpha = beatTickAlpha * zoneMul)
+                                            } else {
+                                                Color.White.copy(alpha = 0.78f * beatTickAlpha * zoneMul)
+                                            },
+                                            start = Offset(txB, seamY + 1.dp.toPx()),
+                                            end = Offset(txB, seamY + 7.dp.toPx()),
+                                            strokeWidth = 1.25.dp.toPx(),
+                                            cap = StrokeCap.Butt
+                                        )
                                     }
+                                    tB += stepTicksB
                                 }
                             }
                         }
@@ -3728,16 +3743,18 @@ private fun OverviewWaveformMinimap(
                     )
                 }
                 val count = samples.size
-                val barStep = waveWidthPx / count.toFloat()
-                val barW = (barStep * 0.85f).coerceAtLeast(1.2f)
-                for (i in 0 until count) {
+                val barCount = count.coerceIn(1, 360)
+                val barStep = waveWidthPx / barCount.toFloat()
+                val barW = (barStep + 0.5f).coerceAtLeast(1.0f)
+                for (i in 0 until barCount) {
+                    val srcIdx = ((i.toLong() * count) / barCount).toInt().coerceIn(0, count - 1)
+                    val bin = samples[srcIdx]
                     val x = waveStartPx + i * barStep
                     val inWindow = (x + barW * 0.5f) in winLeft..winRight
-                    val alpha = if (inWindow) 0.96f else 0.25f
-                    val bin = samples[i]
-                    val totalH = (maxOf(bin.high, bin.low * 0.95f) * h * 0.88f).coerceAtLeast(3f)
-                    val lowH = (bin.low * h * 0.58f).coerceAtLeast(2f)
-                    val midH = (bin.mid * h * 0.30f).coerceAtLeast(1f)
+                    val alpha = if (inWindow) 0.96f else 0.30f
+                    val totalH = (maxOf(bin.high, bin.low * 1.04f) * h * 0.90f).coerceAtLeast(2.0f)
+                    val lowH = (maxOf(bin.low, bin.mid * 0.80f) * h * 0.68f).coerceAtLeast(1.4f)
+                    val midH = (bin.mid * h * 0.28f).coerceAtLeast(1f)
 
                     drawRect(WaveHighBlue.copy(alpha = alpha), Offset(x, h - totalH), Size(barW, totalH))
                     drawRect(WaveLowOrange.copy(alpha = alpha), Offset(x, h - lowH), Size(barW, lowH))
@@ -3755,9 +3772,9 @@ private fun OverviewWaveformMinimap(
             )
 
             val spanPx = winRight - winLeft
-            val bracketW = 1.5.dp.toPx()
+            val bracketW = 1.8.dp.toPx()
             drawRect(
-                color = Color.White.copy(alpha = 0.12f),
+                color = Color(0xFF1D4ED8).copy(alpha = 0.26f),
                 topLeft = Offset(winLeft, 0f),
                 size = Size(spanPx.coerceAtLeast(bracketW), h)
             )

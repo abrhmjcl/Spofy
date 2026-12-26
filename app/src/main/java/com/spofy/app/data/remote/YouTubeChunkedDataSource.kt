@@ -210,6 +210,12 @@ object YouTubeChunkedDownloader {
         }
     }
 
+    fun invalidateUrl(url: String?) {
+        if (!url.isNullOrBlank()) {
+            RollingStreamManager.invalidate(url)
+        }
+    }
+
     fun downloadToFile(okHttpClient: OkHttpClient, url: String, outFile: File) {
         if (!SecurityGuard.isSafeRemoteHttpsUrl(url)) {
             throw IOException("Blocked untrusted download URI")
@@ -365,6 +371,7 @@ internal class RollingStreamSession(
             raf = RandomAccessFile(file, "rw")
             raf.setLength(0L)
             var offset = 0L
+            var transientResumeAttempts = 0
 
             while (!cancelled) {
                 val knownTotal = totalLength
@@ -376,7 +383,23 @@ internal class RollingStreamSession(
                     break
                 }
 
-                val streamed = streamNextChunk(raf, offset, knownTotal, ioBuf)
+                val streamed = try {
+                    streamNextChunk(raf, offset, knownTotal, ioBuf)
+                } catch (sfe: StreamForbiddenException) {
+                    throw sfe
+                } catch (io: IOException) {
+                    if (!cancelled &&
+                        !YouTubeChunkedDownloader.isNonRetryableRangeError(io) &&
+                        transientResumeAttempts < 2
+                    ) {
+                        transientResumeAttempts++
+                        val waitMs = if (transientResumeAttempts == 1) 800L else 1_600L
+                        sleepInterruptibly(waitMs)
+                        continue
+                    }
+                    throw io
+                }
+                transientResumeAttempts = 0
                 if (cancelled) break
                 val chunkBytes = streamed.first
                 val learnedTotal = streamed.second
@@ -444,7 +467,7 @@ internal class RollingStreamSession(
         val sizesToTry = if (offset == 0L) {
             YouTubeChunkedDownloader.ADAPTIVE_CHUNK_SIZES
         } else {
-            longArrayOf(524_288L, 262_144L, 131_072L)
+            longArrayOf(262_144L, 131_072L, 65_536L)
         }
         var lastError: IOException? = null
         var lastCode = 0
@@ -640,7 +663,7 @@ internal class RollingStreamSession(
 
 private object RollingStreamManager {
     private const val MAX_SESSIONS = 5
-    private const val FAILED_URL_COOLDOWN_MS = 30_000L
+    private const val FAILED_URL_COOLDOWN_MS = 10_000L
     private val sessionSeq = AtomicLong(1L)
     private val sessions = ConcurrentHashMap<String, RollingStreamSession>()
     private val failedUrls = ConcurrentHashMap<String, Long>()
@@ -652,6 +675,19 @@ private object RollingStreamManager {
             failedUrls.entries.removeIf { it.value <= now }
         }
         failedUrls[key] = now + FAILED_URL_COOLDOWN_MS
+    }
+
+    fun invalidate(url: String) {
+        val key = sha256Hex(url)
+        failedUrls.remove(key)
+        synchronized(lruOrder) {
+            val existing = sessions[key]
+            if (existing != null && (existing.failure != null || existing.cancelled)) {
+                lruOrder.remove(key)
+                sessions.remove(key)
+                existing.cancelAndDelete()
+            }
+        }
     }
 
     fun tryCopyCompletedBuffer(url: String, destFile: File): Boolean {

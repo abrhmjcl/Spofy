@@ -23,6 +23,7 @@ import androidx.compose.runtime.Immutable
 import com.spofy.app.audio.analysis.CuepointAnalysis
 import com.spofy.app.audio.analysis.CuepointBeatAnalyzer
 import com.spofy.app.audio.dsp.DspMathEngine
+import com.spofy.app.audio.dsp.MixSplicePlan
 import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.CrossfadeCurve
 import com.spofy.app.data.db.OfflineStatus
@@ -3782,8 +3783,257 @@ class DualDeckStudioEngine(
         return prepared
     }
 
+    /**
+     * Pre-renders the staged playlist transition (plus any dry Deck B tail needed to reach
+     * ExoPlayer's natural end of Song A) into a single contiguous 44.1 kHz stereo PCM buffer
+     * for sample-accurate single-sink playback inside [MixBridgeAudioProcessor].
+     *
+     * Reuses [TransitionDspKernel.renderMixBlock] verbatim without changing Studio DSP math.
+     */
+    fun renderPlaylistTransitionSplice(
+        edgeKey: MixEdgeKey,
+        toMediaUri: String,
+        fullDurAMs: Long,
+        activeClipOffsetMsA: Long = 0L,
+        pinnedMediaPath: String? = null
+    ): MixSplicePlan? {
+        if (fullDurAMs <= 2_000L || toMediaUri.isBlank()) return null
+        val (st, decA, decB) = synchronized(playbackLock) {
+            val curSt = _state.value
+            val curA = deckABuffer
+            val curB = deckBBuffer
+            if (curA == null || curB == null || curSt.preset == TransitionPreset.NO_TRANSITION) {
+                return null
+            }
+            if (curSt.activeEdgeKey != null && curSt.activeEdgeKey != edgeKey) {
+                return null
+            }
+            Triple(curSt, curA, curB)
+        }
+
+        val (aWinStart, winFrames) = computeTransitionWindowFrames(st, decA, decB)
+        val bIntroStart = computeDeckBIntroStartFrame(st, decA, decB)
+        val fxTailFrames = computeFxTailFrames(st, decA, decB)
+        val wrapFrames = winFrames + fxTailFrames
+        if (winFrames <= 0 || wrapFrames <= 0) return null
+
+        val timing = computePlaylistTransitionTiming(st, decA, decB)
+        // Re-anchor triggerPosAMs onto ExoPlayer's live duration for Song A so the splice aligns to EOF.
+        val winMs = (winFrames.toLong() * 1000L) / TARGET_SAMPLE_RATE
+        val safeOffA = st.deckAOffsetMs.coerceAtMost(0L)
+        val minTriggerMs = (activeClipOffsetMsA + 500L).coerceAtLeast(1_000L)
+        val maxTriggerMs = (fullDurAMs - 500L).coerceAtLeast(minTriggerMs)
+        val triggerPosAMs = (fullDurAMs - winMs + safeOffA).coerceIn(minTriggerMs, maxTriggerMs)
+        val mixTotalMs = (wrapFrames.toLong() * 1000L) / TARGET_SAMPLE_RATE
+        val mixEndInAMs = triggerPosAMs + mixTotalMs
+        val bridgeTailInAMs = (fullDurAMs - mixEndInAMs).coerceAtLeast(0L)
+        val overshootMs = (mixEndInAMs - fullDurAMs).coerceAtLeast(0L)
+
+        val bufA = decA.interleavedStereo44k
+        val bufB = decB.interleavedStereo44k
+        val framesA = bufA.size / 2
+        val framesB = bufB.size / 2
+        if (framesA <= 0 || framesB <= 0) return null
+
+        val tempoB = computeDeckBTempoRatio(st, decA, decB)
+        val loopSpan = computeLoopSpanFrames(st, decA, decB)
+        val rawLoopSpanA = if (st.loopTarget == LoopTarget.OUTRO_A && loopSpan > 0 && framesA > aWinStart) {
+            min(loopSpan, framesA - aWinStart)
+        } else 0
+        val rawLoopSpanB = if (st.loopTarget == LoopTarget.INTRO_B && loopSpan > 0 && framesB > bIntroStart) {
+            min(loopSpan, framesB - bIntroStart)
+        } else 0
+
+        val isIntroBLoopCleanComplete = rawLoopSpanB > 0
+        val durBMs = decB.sourceDurationMs.takeIf { it > 0L }
+            ?: st.deckBTrack?.durationMs?.takeIf { it > 0L }
+            ?: decB.track.durationMs.takeIf { it > 0L }
+            ?: decB.durationMs
+        val handoffPosBMs = computePlaylistHandoffPosBMs(
+            initialBFrame = bIntroStart,
+            playedFrames = wrapFrames.toLong(),
+            tempoB = tempoB,
+            durBMs = durBMs,
+            isIntroBLoopCleanComplete = isIntroBLoopCleanComplete,
+            bIntroStart = bIntroStart,
+            rawLoopSpanB = rawLoopSpanB,
+            fxTailFrames = fxTailFrames
+        )
+        val handoffFrameB = ((handoffPosBMs * TARGET_SAMPLE_RATE) / 1000L).toInt().coerceIn(0, max(0, framesB - 1))
+
+        val clipStartBMs: Long
+        val tailFrames44k: Int
+        val extraSafetyFrames44k: Int
+        if (overshootMs > 0L) {
+            if (overshootMs > handoffPosBMs) return null
+            clipStartBMs = (handoffPosBMs - overshootMs).coerceAtLeast(0L)
+            tailFrames44k = 0
+            extraSafetyFrames44k = 0
+        } else {
+            val neededTailFrames = ((bridgeTailInAMs * TARGET_SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(0)
+            if (handoffFrameB + neededTailFrames >= framesB - 441) {
+                // Extreme deck offset pushes continuation past the 55s decoded buffer; caller uses fallback.
+                return null
+            }
+            clipStartBMs = handoffPosBMs + bridgeTailInAMs
+            if (durBMs > 0L && clipStartBMs >= durBMs - 500L) return null
+            tailFrames44k = neededTailFrames
+            val maxSafety = (framesB - 1) - (handoffFrameB + neededTailFrames)
+            extraSafetyFrames44k = min(TARGET_SAMPLE_RATE / 2, maxSafety.coerceAtLeast(0))
+        }
+
+        val totalFrames44k = wrapFrames + tailFrames44k + extraSafetyFrames44k
+        val pcmOut = ShortArray(totalFrames44k * 2)
+        val dspState = TransitionDspKernel.TransitionDspState(TARGET_SAMPLE_RATE)
+        val blockFrames = AUDIO_BLOCK_FRAMES
+        val outBlock = FloatArray(blockFrames * 2)
+        var cursorFrames = 0
+        var deckAIdx = aWinStart.coerceIn(0, max(0, framesA - 1))
+        var deckBPhasePos = bIntroStart.toDouble()
+
+        while (cursorFrames < wrapFrames) {
+            val inFxTail = fxTailFrames > 0 && cursorFrames >= winFrames && cursorFrames < wrapFrames
+            val nextBoundary = if (cursorFrames < winFrames) winFrames else wrapFrames
+            val renderFrames = min(
+                blockFrames,
+                min((wrapFrames - cursorFrames).coerceAtLeast(1), (nextBoundary - cursorFrames).coerceAtLeast(1))
+            )
+            val progress = (cursorFrames.toFloat() / winFrames.toFloat()).coerceIn(0f, 1f)
+            val fxTailGain = if (inFxTail) {
+                val tailProg = ((cursorFrames - winFrames).toFloat() / fxTailFrames.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                (1f - tailProg * tailProg).coerceIn(0f, 1f)
+            } else 1f
+            val activeLoopA = if (!inFxTail) rawLoopSpanA else 0
+            val activeLoopB = if (!inFxTail) rawLoopSpanB else 0
+            val effSpanA = if (activeLoopA > 0) TransitionDspKernel.computeEffectiveLoopSpan(aWinStart, activeLoopA, framesA, isDeckB = false) else 0
+            val effSpanB = if (activeLoopB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, activeLoopB, framesB, isDeckB = true) else 0
+            val bIntStart = deckBPhasePos.toInt()
+            val bFracStart = (deckBPhasePos - bIntStart).toFloat()
+
+            TransitionDspKernel.renderMixBlock(
+                bufA = bufA,
+                bufB = bufB,
+                framesA = framesA,
+                framesB = framesB,
+                startFrameA = deckAIdx,
+                startFrameB = bIntStart,
+                tempoRatioB = tempoB,
+                numFrames = renderFrames,
+                progress = progress,
+                st = st,
+                dsp = dspState,
+                outInterleaved = outBlock,
+                loopStartFrameA = if (activeLoopA > 0) aWinStart else -1,
+                loopSpanFramesA = activeLoopA,
+                loopStartFrameB = if (activeLoopB > 0) bIntroStart else -1,
+                loopSpanFramesB = activeLoopB,
+                inFxTail = inFxTail,
+                fxTailGain = fxTailGain,
+                startFrameBFrac = bFracStart
+            )
+
+            // Short 6 ms fade-in avoids a step click if Mix begins mid-waveform inside Song A.
+            if (cursorFrames == 0) {
+                val fadeInN = min(renderFrames, (TARGET_SAMPLE_RATE * 0.006f).toInt().coerceAtLeast(1))
+                for (i in 0 until fadeInN) {
+                    val g = (0.5f * (1f - cos(PI.toFloat() * (i.toFloat() / fadeInN.toFloat())))).coerceIn(0f, 1f)
+                    outBlock[i * 2] *= g
+                    outBlock[i * 2 + 1] *= g
+                }
+            }
+
+            convertFloatsToPcm16Into(outBlock, pcmOut, cursorFrames * 2, renderFrames * 2)
+
+            val prevCursor = cursorFrames
+            cursorFrames += renderFrames
+            deckAIdx = if (effSpanA > 0) {
+                aWinStart + (((deckAIdx - aWinStart) + renderFrames).coerceAtLeast(0) % effSpanA)
+            } else {
+                (deckAIdx + renderFrames).coerceAtMost(framesA)
+            }
+            val advB = renderFrames.toDouble() * tempoB.toDouble()
+            deckBPhasePos = if (prevCursor < winFrames && cursorFrames >= winFrames && rawLoopSpanB > 0 && fxTailFrames > 0) {
+                (bIntroStart + rawLoopSpanB).toDouble().coerceAtMost(framesB.toDouble())
+            } else if (effSpanB > 0) {
+                bIntroStart.toDouble() + (((deckBPhasePos - bIntroStart.toDouble()) + advB).coerceAtLeast(0.0) % effSpanB.toDouble())
+            } else {
+                (deckBPhasePos + advB).coerceAtMost(framesB.toDouble())
+            }
+        }
+
+        // Append seamless dry Deck B continuation (plus safety tail) so Mix flows uninterrupted into Song B EOF.
+        val contFrames = tailFrames44k + extraSafetyFrames44k
+        if (contFrames > 0) {
+            val rawTrimB = 10.0.pow((st.deckBTrimTenthsDb / 10.0) / 20.0).toFloat()
+            val trimBGain = if (rawTrimB.isFinite()) rawTrimB else 1f
+            val seamFadeFrames = min(contFrames, (TARGET_SAMPLE_RATE * 0.008f).toInt().coerceAtLeast(1))
+            val lastMixL = if (wrapFrames > 0) pcmOut[(wrapFrames - 1) * 2].toFloat() else 0f
+            val lastMixR = if (wrapFrames > 0) pcmOut[(wrapFrames - 1) * 2 + 1].toFloat() else 0f
+            for (i in 0 until contFrames) {
+                val fb = (handoffFrameB + i).coerceIn(0, framesB - 1)
+                var sL = bufB[fb * 2].toFloat() * trimBGain
+                var sR = bufB[fb * 2 + 1].toFloat() * trimBGain
+                if (i < seamFadeFrames) {
+                    val t = (i.toFloat() / seamFadeFrames.toFloat()).coerceIn(0f, 1f)
+                    val wOld = cos(t * (PI.toFloat() * 0.5f))
+                    val wNew = sin(t * (PI.toFloat() * 0.5f))
+                    sL = lastMixL * wOld + sL * wNew
+                    sR = lastMixR * wOld + sR * wNew
+                }
+                val dst = (wrapFrames + i) * 2
+                pcmOut[dst] = sL.roundToInt().coerceIn(-32768, 32767).toShort()
+                pcmOut[dst + 1] = sR.roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+
+        val toTrack = st.deckBTrack ?: decB.track
+        val fromTrack = st.deckATrack ?: decA.track
+        val uiTakeoverFrac = computeUiTakeoverFraction(st)
+        val deckBStartPosMs = (bIntroStart.toLong() * 1000L) / TARGET_SAMPLE_RATE
+
+        return MixSplicePlan(
+            edgeKey = edgeKey,
+            fromTrackId = fromTrack.id,
+            toTrack = toTrack,
+            toMediaUri = toMediaUri,
+            pcm44kStereo = pcmOut,
+            mixTotalFrames44k = wrapFrames,
+            winFrames44k = winFrames,
+            totalFrames44k = totalFrames44k,
+            triggerPosAMs = triggerPosAMs,
+            mixEndInAMs = mixEndInAMs,
+            fullDurAMs = fullDurAMs,
+            overshootMs = overshootMs,
+            handoffPosBMs = handoffPosBMs,
+            clipStartBMs = clipStartBMs,
+            deckBStartPosMs = deckBStartPosMs,
+            deckBTempoRatio = tempoB,
+            uiTakeoverFrac = uiTakeoverFrac,
+            activeClipOffsetMsA = activeClipOffsetMsA,
+            fromDurationMs = fullDurAMs,
+            presetName = st.preset.name,
+            transitionBars = st.transitionBars,
+            isIntroBLoopCleanComplete = isIntroBLoopCleanComplete,
+            bIntroStartFrame44k = bIntroStart,
+            rawLoopSpanB44k = rawLoopSpanB,
+            fxTailFrames44k = fxTailFrames,
+            pinnedMediaPath = pinnedMediaPath
+        )
+    }
+
+    private fun convertFloatsToPcm16Into(src: FloatArray, dst: ShortArray, dstOffset: Int, count: Int) {
+        for (i in 0 until count) {
+            val s = src[i]
+            val clamped = if (s.isFinite()) s.coerceIn(-1f, 1f) else 0f
+            dst[dstOffset + i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
     fun startPlaylistTransitionPlayback(
         startOffsetMs: Long = 0L,
+        wakeLeadMs: Long = 0L,
+        onAudioStarted: () -> Unit = {},
+        onWakeExoPlayer: () -> Unit = {},
         onProgress: (progress: Float, deckBPosMs: Long) -> Unit = { _, _ -> },
         onUiTakeover: (deckBPosMs: Long) -> Unit = {},
         onComplete: (handoffPosBMs: Long) -> Unit,
@@ -3791,7 +4041,19 @@ class DualDeckStudioEngine(
     ): Boolean = synchronized(startStopLock) {
         val mainHandler = Handler(Looper.getMainLooper())
         val callbackFired = AtomicBoolean(false)
+        val audioStartedFired = AtomicBoolean(false)
+        val wakeExoFired = AtomicBoolean(false)
         val uiTakeoverFired = AtomicBoolean(false)
+        fun fireAudioStarted() {
+            if (audioStartedFired.compareAndSet(false, true)) {
+                mainHandler.post { onAudioStarted() }
+            }
+        }
+        fun fireWakeExo() {
+            if (wakeExoFired.compareAndSet(false, true)) {
+                mainHandler.post { onWakeExoPlayer() }
+            }
+        }
         fun fireComplete(handoffMs: Long) {
             if (callbackFired.compareAndSet(false, true)) {
                 mainHandler.post { onComplete(handoffMs) }
@@ -3861,7 +4123,7 @@ class DualDeckStudioEngine(
 
         val trackReleased = AtomicBoolean(false)
         var abortedDuringSetup = false
-        val startPlayOk = runCatching {
+        val registeredOk = runCatching {
             synchronized(playbackLock) {
                 if (stopRequested || playTokenSeq.get() != myToken) {
                     abortedDuringSetup = true
@@ -3869,13 +4131,12 @@ class DualDeckStudioEngine(
                 } else {
                     activeAudioTrack = track
                     activeTrackReleased = trackReleased
-                    track.play()
-                    track.playState == AudioTrack.PLAYSTATE_PLAYING
+                    true
                 }
             }
         }.getOrDefault(false)
 
-        if (!startPlayOk) {
+        if (!registeredOk) {
             releaseAudioTrackSafely(track, trackReleased)
             synchronized(playbackLock) {
                 if (activeAudioTrack === track) {
@@ -3886,6 +4147,10 @@ class DualDeckStudioEngine(
             if (abortedDuringSetup) fireAborted()
             return@synchronized false
         }
+
+        val wakeLeadFrames = ((wakeLeadMs.coerceAtLeast(0L) * TARGET_SAMPLE_RATE) / 1000L)
+            .toInt()
+            .coerceIn(0, max(0, wrapFrames / 2))
 
         val worker = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -3914,15 +4179,17 @@ class DualDeckStudioEngine(
                     }
                 )
             }
-            val fadeInTotal = (TARGET_SAMPLE_RATE * 0.022f).toInt().coerceAtLeast(1)
+            val fadeInTotal = (TARGET_SAMPLE_RATE * 0.008f).toInt().coerceAtLeast(1)
             val fadeOutAbortFrames = (TARGET_SAMPLE_RATE * 0.020f).toInt().coerceAtLeast(1)
-            val handoffRampFrames = (TARGET_SAMPLE_RATE * 0.012f).toInt().coerceAtLeast(1)
+            val handoffRampFrames = (TARGET_SAMPLE_RATE * 0.065f).toInt().coerceAtLeast(1)
             var fadeInRemaining = fadeInTotal
             var cursorFrames = initialCursorFrames
             var deckBPhasePos = deckBFrameIdx.toDouble()
             var lastEmitNs = 0L
             var completedCleanly = false
             var totalWrittenFrames = 0L
+            var trackPlayStarted = false
+            var preRollBlocks = 0
             val bufA = decA.interleavedStereo44k
             val bufB = decB.interleavedStereo44k
             val framesA = bufA.size / 2
@@ -3936,11 +4203,38 @@ class DualDeckStudioEngine(
                 min(loopSpan, framesB - bIntroStart)
             } else 0
 
+            fun ensureTrackStartedAndNotify() {
+                if (trackPlayStarted) return
+                val startedNow = runCatching {
+                    track.play()
+                    track.playState == AudioTrack.PLAYSTATE_PLAYING
+                }.getOrDefault(false)
+                trackPlayStarted = startedNow
+                if (startedNow) {
+                    val waitDeadline = SystemClock.elapsedRealtime() + 55L
+                    while (!stopRequested &&
+                        !Thread.currentThread().isInterrupted &&
+                        playTokenSeq.get() == myToken &&
+                        SystemClock.elapsedRealtime() < waitDeadline
+                    ) {
+                        val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+                        if (head > 0L) break
+                        try {
+                            Thread.sleep(3)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                    }
+                    fireAudioStarted()
+                }
+            }
+
             runCatching {
                 Log.d(
                     "SpofyMixAudit",
                     "playlistBridgeStart preset=${st.preset.name} bars=${st.transitionBars} winMs=${timing.transitionWindowMs} " +
-                        "fxTailMs=${timing.fxTailMs} handoffPosBMs=${timing.handoffPosBMs} offA=${timing.deckAOffsetMs} offB=${timing.deckBOffsetMs} startOffMs=$startOffsetMs takeoverFrac=$uiTakeoverFrac"
+                        "fxTailMs=${timing.fxTailMs} handoffPosBMs=${timing.handoffPosBMs} offA=${timing.deckAOffsetMs} offB=${timing.deckBOffsetMs} startOffMs=$startOffsetMs wakeLeadMs=$wakeLeadMs takeoverFrac=$uiTakeoverFrac"
                 )
             }
             if (initialFrac >= uiTakeoverFrac) {
@@ -4053,6 +4347,11 @@ class DualDeckStudioEngine(
                     )
                     if (written > 0) {
                         totalWrittenFrames += (written / 2).toLong()
+                        preRollBlocks++
+                        // Pre-fill 2 blocks (~46ms) before track.play() so AudioFlinger emits audio instantly.
+                        if (!trackPlayStarted && (preRollBlocks >= 2 || cursorFrames + renderFrames >= wrapFrames)) {
+                            ensureTrackStartedAndNotify()
+                        }
                     }
                     if (written < 0 || Thread.currentThread().isInterrupted) break
                     if (written < reqFloats) {
@@ -4081,6 +4380,11 @@ class DualDeckStudioEngine(
                     val currentBMs = (deckBPhasePos.roundToLong() * 1000L) / TARGET_SAMPLE_RATE
                     maybeFireUiTakeover(progOut, currentBMs)
 
+                    // Wake paused ExoPlayer silently while Mix keeps playing the exact same beat window.
+                    if (wakeLeadFrames > 0 && (wrapFrames - cursorFrames) <= wakeLeadFrames) {
+                        fireWakeExo()
+                    }
+
                     val nowNs = System.nanoTime()
                     if (nowNs - lastEmitNs >= 80_000_000L) {
                         lastEmitNs = nowNs
@@ -4088,6 +4392,7 @@ class DualDeckStudioEngine(
                     }
 
                     if (cursorFrames >= wrapFrames) {
+                        ensureTrackStartedAndNotify()
                         completedCleanly = !stopRequested && playTokenSeq.get() == myToken
                         break
                     }
@@ -4110,7 +4415,8 @@ class DualDeckStudioEngine(
                             track.stop()
                         }
                     }
-                    val overlapLeadFrames = (TARGET_SAMPLE_RATE * 0.020f).toLong()
+                    // Mix ramps down smoothly over final 65ms while already-woken ExoPlayer ramps up 0 -> 1.
+                    val overlapLeadFrames = (TARGET_SAMPLE_RATE * 0.065f).toLong()
                     val deadline = SystemClock.elapsedRealtime() + 400L
                     while (!stopRequested &&
                         !Thread.currentThread().isInterrupted &&
@@ -4120,16 +4426,12 @@ class DualDeckStudioEngine(
                         val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
                         if (head + overlapLeadFrames >= totalWrittenFrames) break
                         try {
-                            Thread.sleep(8)
+                            Thread.sleep(6)
                         } catch (_: InterruptedException) {
                             Thread.currentThread().interrupt()
                             break
                         }
                     }
-                    val finalPlayedFrames = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }
-                        .getOrDefault(0L)
-                        .let { if (it > 0L) it else totalWrittenFrames }
-                    releaseAudioTrackSafely(track, trackReleased, flushFirst = false)
                     val durBMs = decB.sourceDurationMs.takeIf { it > 0L }
                         ?: st.deckBTrack?.durationMs?.takeIf { it > 0L }
                         ?: decB.track.durationMs.takeIf { it > 0L }
@@ -4137,7 +4439,7 @@ class DualDeckStudioEngine(
                     val isIntroBLoopCleanComplete = rawLoopSpanB > 0 && !stopRequested && cursorFrames >= wrapFrames
                     val actualHandoffMs = computePlaylistHandoffPosBMs(
                         initialBFrame = initialBFrame,
-                        playedFrames = finalPlayedFrames,
+                        playedFrames = totalWrittenFrames,
                         tempoB = tempoB,
                         durBMs = durBMs,
                         isIntroBLoopCleanComplete = isIntroBLoopCleanComplete,
@@ -4148,12 +4450,28 @@ class DualDeckStudioEngine(
                     runCatching {
                         Log.d(
                             "SpofyMixAudit",
-                            "playlistBridgeDone playedFrames=$finalPlayedFrames writtenFrames=$totalWrittenFrames " +
+                            "playlistBridgeDone writtenFrames=$totalWrittenFrames " +
                                 "handoffMs=$actualHandoffMs timedHandoffMs=${timing.handoffPosBMs} introLoopClean=$isIntroBLoopCleanComplete"
                         )
                     }
-                    releasePlaylistTransitionBuffers()
                     fireComplete(actualHandoffMs)
+                    val drainDeadline = SystemClock.elapsedRealtime() + 140L
+                    while (!stopRequested &&
+                        !Thread.currentThread().isInterrupted &&
+                        playTokenSeq.get() == myToken &&
+                        SystemClock.elapsedRealtime() < drainDeadline
+                    ) {
+                        val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+                        if (head >= totalWrittenFrames) break
+                        try {
+                            Thread.sleep(6)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                    }
+                    releaseAudioTrackSafely(track, trackReleased, flushFirst = false)
+                    releasePlaylistTransitionBuffers()
                 } else {
                     releaseAudioTrackSafely(track, trackReleased, flushFirst = true)
                     fireAborted()
@@ -4561,7 +4879,7 @@ class DualDeckStudioEngine(
             val mono22 = CuepointBeatAnalyzer.downmixPcm16StereoToMono22050(pcm44k)
             val diag = CuepointBeatAnalyzer.analyzeWithDiagnostics(mono22, sourceDurationMs)
             val analysis = diag.analysis
-            val waveform = extractRgbWaveform(pcm44k, barCount = 72)
+            val waveform = extractRgbWaveform(pcm44k, barCount = 720)
             val keyLabel = detectCamelotKeyFromMono(mono22, TARGET_SAMPLE_RATE / 2)
             runCatching {
                 Log.d(
@@ -4658,11 +4976,13 @@ class DualDeckStudioEngine(
             maxEnergy = max(maxEnergy, max(l, max(m, h)))
         }
 
+        val floor = if (barCount >= 200) 0.04f else 0.1f
+        val span = 1f - floor
         return List(barCount) { b ->
             RgbWaveformBin(
-                low = ((lows[b] / maxEnergy) * 0.9f + 0.1f).coerceIn(0.1f, 1f),
-                mid = ((mids[b] / maxEnergy) * 0.9f + 0.1f).coerceIn(0.1f, 1f),
-                high = ((highs[b] / maxEnergy) * 0.9f + 0.1f).coerceIn(0.1f, 1f)
+                low = ((lows[b] / maxEnergy) * span + floor).coerceIn(floor, 1f),
+                mid = ((mids[b] / maxEnergy) * span + floor).coerceIn(floor, 1f),
+                high = ((highs[b] / maxEnergy) * span + floor).coerceIn(floor, 1f)
             )
         }
     }

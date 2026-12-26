@@ -9,6 +9,8 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.spofy.app.audio.dsp.MixBridgeAudioProcessor
+import com.spofy.app.audio.dsp.MixBridgeCoordinator
 import com.spofy.app.audio.dsp.SpofyAudioProcessor
 import com.spofy.app.audio.service.AudioDeviceRouteMonitor
 import com.spofy.app.audio.studio.DualDeckStudioEngine
@@ -174,6 +176,8 @@ class SpofyContainer(context: Context) {
             ytMusicClient
         )
     }
+    val mixBridgeProcessor = MixBridgeAudioProcessor()
+    val mixBridgeCoordinator = MixBridgeCoordinator(mixBridgeProcessor)
     val audioProcessor = SpofyAudioProcessor()
     val routeMonitor = AudioDeviceRouteMonitor(appContext)
     val studioEngine by lazy {

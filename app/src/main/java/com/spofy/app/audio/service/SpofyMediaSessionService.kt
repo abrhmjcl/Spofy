@@ -2,11 +2,15 @@ package com.spofy.app.audio.service
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Process
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -21,6 +25,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.spofy.app.MediaNavCommand
 import com.spofy.app.SpofyApplication
+import com.spofy.app.audio.dsp.MixBridgeCoordinator
 import com.spofy.app.data.remote.StreamForbiddenException
 import com.spofy.app.data.remote.YouTubeChunkedDataSourceFactory
 
@@ -46,7 +51,7 @@ class SpofyMediaSessionService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(container.audioProcessor))
+                    .setAudioProcessors(arrayOf(container.mixBridgeProcessor, container.audioProcessor))
                     .build()
             }
         }
@@ -72,10 +77,10 @@ class SpofyMediaSessionService : MediaSessionService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000, // minBufferMs
-                90_000, // maxBufferMs
-                1_200,  // bufferForPlaybackMs (fast initial audio)
-                2_500   // bufferForPlaybackAfterRebufferMs (steady resume)
+                50_000, // minBufferMs (steady cushion against flaky connections)
+                120_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs (smooth start without instant stutter)
+                5_000   // bufferForPlaybackAfterRebufferMs (prevent rapid rebuffer loops)
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -89,6 +94,117 @@ class SpofyMediaSessionService : MediaSessionService() {
             .build()
 
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val coordinator = container.mixBridgeCoordinator
+        val mixProcessor = container.mixBridgeProcessor
+
+        fun removePendingSpliceItems() {
+            val curIdx = exoPlayer.currentMediaItemIndex
+            for (i in exoPlayer.mediaItemCount - 1 downTo 0) {
+                if (i == curIdx) continue
+                val item = exoPlayer.getMediaItemAt(i)
+                if (item.localConfiguration?.tag == MixBridgeCoordinator.SPLICE_TAG) {
+                    exoPlayer.removeMediaItem(i)
+                }
+            }
+        }
+
+        mixProcessor.setCallbacks(
+            started = { plan ->
+                mainHandler.post {
+                    Log.d(
+                        "SpofyMixAudit",
+                        "singleSinkSpliceStart pairKey=${plan.edgeKey.pairKey} preset=${plan.presetName} " +
+                            "bars=${plan.transitionBars} triggerPosAMs=${plan.triggerPosAMs} " +
+                            "clipStartBMs=${plan.clipStartBMs} overshootMs=${plan.overshootMs} " +
+                            "mixTotalFrames=${plan.mixTotalFrames44k} totalFrames=${plan.totalFrames44k}"
+                    )
+                    coordinator.onSpliceStartedMain?.invoke(plan)
+                }
+            },
+            finished = { plan ->
+                mainHandler.post {
+                    Log.d(
+                        "SpofyMixAudit",
+                        "singleSinkSpliceFinished pairKey=${plan.edgeKey.pairKey} clipStartBMs=${plan.clipStartBMs}"
+                    )
+                    coordinator.onSpliceFinishedMain?.invoke(plan)
+                }
+            }
+        )
+
+        coordinator.onArmRequested = { plan ->
+            if (exoPlayer.currentMediaItem?.mediaId != plan.fromTrackId) {
+                false
+            } else {
+                removePendingSpliceItems()
+                val clippedMeta = MediaMetadata.Builder()
+                    .setTitle(plan.toTrack.title)
+                    .setArtist(plan.toTrack.artist)
+                    .setAlbumTitle(plan.toTrack.album)
+                    .setArtworkUri(plan.toTrack.artworkUri?.let { Uri.parse(it) })
+                    .build()
+                val clippedItem = MediaItem.Builder()
+                    .setMediaId(plan.toTrack.id)
+                    .setUri(plan.toMediaUri)
+                    .setMediaMetadata(clippedMeta)
+                    .setTag(MixBridgeCoordinator.SPLICE_TAG)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(plan.clipStartBMs.coerceAtLeast(0L))
+                            .build()
+                    )
+                    .build()
+                val insertIndex = (exoPlayer.currentMediaItemIndex + 1).coerceIn(0, exoPlayer.mediaItemCount)
+                exoPlayer.addMediaItem(insertIndex, clippedItem)
+                mixProcessor.armPlan(plan, currentFallbackPosMs = exoPlayer.currentPosition.coerceAtLeast(0L))
+                Log.d(
+                    "SpofyMixAudit",
+                    "singleSinkSpliceArmed pairKey=${plan.edgeKey.pairKey} triggerPosAMs=${plan.triggerPosAMs} " +
+                        "mixEndInAMs=${plan.mixEndInAMs} fullDurAMs=${plan.fullDurAMs} " +
+                        "handoffPosBMs=${plan.handoffPosBMs} clipStartBMs=${plan.clipStartBMs} " +
+                        "overshootMs=${plan.overshootMs} activeClipOffsetMsA=${plan.activeClipOffsetMsA}"
+                )
+                true
+            }
+        }
+
+        coordinator.onCancelRequested = { removeQueuedItem ->
+            if (removeQueuedItem) {
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    removePendingSpliceItems()
+                } else {
+                    mainHandler.post { removePendingSpliceItems() }
+                }
+            }
+        }
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val plan = coordinator.armedPlan
+                val isSpliceItem = mediaItem?.localConfiguration?.tag == MixBridgeCoordinator.SPLICE_TAG
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    plan != null &&
+                    isSpliceItem &&
+                    mediaItem?.mediaId == plan.toTrack.id
+                ) {
+                    coordinator.armedPlan = null
+                    coordinator.activeClipOffsetMs = plan.clipStartBMs
+                    mixProcessor.onAutoTransitionIntoNextItem()
+                    Log.d(
+                        "SpofyMixAudit",
+                        "singleSinkAutoTransition pairKey=${plan.edgeKey.pairKey} to=${plan.toTrack.id} " +
+                            "clipStartBMs=${plan.clipStartBMs} handoffPosBMs=${plan.handoffPosBMs}"
+                    )
+                    coordinator.onAutoTransitionToSplice?.invoke(plan)
+                } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    // Only reset clip offset if the active item is not a splice item.
+                    if (!isSpliceItem) {
+                        coordinator.activeClipOffsetMs = 0L
+                    }
+                }
+            }
+        })
+
         val navListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
         // Expose Next/Previous controls in the Media3 notification & lockscreen because queue management lives in SpofyViewModel.
         val navForwardingPlayer = object : ForwardingPlayer(exoPlayer) {
@@ -135,6 +251,71 @@ class SpofyMediaSessionService : MediaSessionService() {
 
             override fun hasNextMediaItem(): Boolean = container.canSkipNext
             override fun hasPreviousMediaItem(): Boolean = container.canSkipPrevious
+
+            override fun seekTo(positionMs: Long) {
+                val cancelled = mixProcessor.onUserSeek(positionMs, isSameItem = true)
+                if (cancelled) {
+                    coordinator.armedPlan = null
+                    removePendingSpliceItems()
+                }
+                super.seekTo(positionMs)
+            }
+
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                val sameItem = mediaItemIndex == exoPlayer.currentMediaItemIndex
+                val cancelled = mixProcessor.onUserSeek(positionMs, isSameItem = sameItem)
+                if (cancelled || !sameItem) {
+                    coordinator.armedPlan = null
+                    removePendingSpliceItems()
+                }
+                super.seekTo(mediaItemIndex, positionMs)
+            }
+
+            override fun setMediaItem(mediaItem: MediaItem) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(0L)
+                super.setMediaItem(mediaItem)
+            }
+
+            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(startPositionMs)
+                super.setMediaItem(mediaItem, startPositionMs)
+            }
+
+            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(if (resetPosition) 0L else exoPlayer.currentPosition)
+                super.setMediaItem(mediaItem, resetPosition)
+            }
+
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(0L)
+                super.setMediaItems(mediaItems)
+            }
+
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(if (resetPosition) 0L else exoPlayer.currentPosition)
+                super.setMediaItems(mediaItems, resetPosition)
+            }
+
+            override fun setMediaItems(
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long
+            ) {
+                coordinator.armedPlan = null
+                coordinator.activeClipOffsetMs = 0L
+                mixProcessor.onNewMediaItem(startPositionMs)
+                super.setMediaItems(mediaItems, startIndex, startPositionMs)
+            }
 
             override fun seekToNext() {
                 container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
@@ -212,7 +393,13 @@ class SpofyMediaSessionService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        (application as? SpofyApplication)?.container?.onQueueNavAvailabilityChanged = null
+        (application as? SpofyApplication)?.container?.let { c ->
+            c.onQueueNavAvailabilityChanged = null
+            c.mixBridgeCoordinator.onArmRequested = null
+            c.mixBridgeCoordinator.onCancelRequested = null
+            c.mixBridgeProcessor.setCallbacks(null, null)
+            c.mixBridgeCoordinator.cancel(removeQueuedItem = false)
+        }
         mediaSession?.run {
             player.release()
             release()

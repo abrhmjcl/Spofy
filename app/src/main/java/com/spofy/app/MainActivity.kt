@@ -138,6 +138,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -148,12 +149,15 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -293,6 +297,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val favoriteTracks by viewModel.favoriteTracks.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val activeTrack by viewModel.activeTrack.collectAsStateWithLifecycle()
+    val activeArtistAbout by viewModel.activeArtistAbout.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val bluetoothOffsetMs by viewModel.bluetoothOffsetMs.collectAsStateWithLifecycle()
@@ -433,8 +438,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         selectedPlaylistId != null
 
     CompositionLocalProvider(
-        LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING),
-        LocalIsOverlayCoveringMainContent provides hasFullOverlay
+        LocalIsPlaybackPlaying provides (playbackState.state == PlaybackLifecycleState.PLAYING)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
@@ -490,8 +494,29 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             // Collapsed (0f) = compact circular artwork puck with progress ring beside narrower nav bar.
             var isDockExpanded by remember { mutableStateOf(true) }
             var settledDockExpanded by remember { mutableStateOf(true) }
+            val dockScrollProgress = remember { mutableFloatStateOf(1f) }
+            var dockCollapseDelayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            var dockExpandDelayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            var dockIdleTick by remember { mutableIntStateOf(0) }
             LaunchedEffect(selectedTabIndex, activeTrack?.id) {
+                dockCollapseDelayJob?.cancel()
+                dockExpandDelayJob?.cancel()
+                dockScrollProgress.floatValue = 1f
                 isDockExpanded = true
+            }
+            // Auto-expand collapsed circular dock back into full mini-player after 2s idle.
+            LaunchedEffect(hasMiniPlayer, dockIdleTick) {
+                if (!hasMiniPlayer) return@LaunchedEffect
+                delay(2_000L)
+                while (homeListState.isScrollInProgress) {
+                    delay(250L)
+                }
+                if (dockScrollProgress.floatValue < 0.99f || !isDockExpanded) {
+                    dockCollapseDelayJob?.cancel()
+                    dockExpandDelayJob?.cancel()
+                    dockScrollProgress.floatValue = 1f
+                    isDockExpanded = true
+                }
             }
             LaunchedEffect(isDockExpanded, hasMiniPlayer) {
                 if (!hasMiniPlayer) {
@@ -500,7 +525,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     // Wait until active Home scroll settles so contentPadding never re-measures mid-fling.
                     while (true) {
                         snapshotFlow { homeListState.isScrollInProgress }.first { !it }
-                        delay(260L)
+                        delay(280L)
                         if (!homeListState.isScrollInProgress) {
                             settledDockExpanded = isDockExpanded
                             break
@@ -515,47 +540,152 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 hasMiniPlayer && settledDockExpanded -> navBarInsetDp + 168.dp
                 else -> navBarInsetDp + 104.dp
             }
-            LaunchedEffect(isDockExpanded, hasMiniPlayer, reduceMotion) {
-                val target = if (!hasMiniPlayer || isDockExpanded) 1f else 0f
-                if (reduceMotion) {
-                    dockExpandAnim.snapTo(target)
-                } else {
-                    dockExpandAnim.animateTo(
-                        targetValue = target,
-                        animationSpec = tween(
-                            durationMillis = 180,
-                            easing = FastOutSlowInEasing
-                        )
-                    )
+            LaunchedEffect(hasMiniPlayer, reduceMotion) {
+                if (!hasMiniPlayer) {
+                    dockScrollProgress.floatValue = 1f
+                    isDockExpanded = true
+                    dockExpandAnim.snapTo(1f)
+                    return@LaunchedEffect
                 }
+                snapshotFlow { dockScrollProgress.floatValue }
+                    .collectLatest { target ->
+                        if (reduceMotion) {
+                            dockExpandAnim.snapTo(target)
+                        } else {
+                            // Smooth fluid follower spring: gentle deceleration, redirects mid-flight with zero stutter
+                            dockExpandAnim.animateTo(
+                                targetValue = target,
+                                animationSpec = spring(
+                                    dampingRatio = 0.90f,
+                                    stiffness = 165f
+                                )
+                            )
+                        }
+                    }
             }
-            val collapseThresholdPx = with(density) { 56.dp.toPx() }
-            val expandThresholdPx = with(density) { 32.dp.toPx() }
-            val dockScrollConnection = remember(collapseThresholdPx, expandThresholdPx) {
+            val collapseDeadzonePx = with(density) { 48.dp.toPx() }
+            val collapseSpanPx = with(density) { 210.dp.toPx() }
+            val expandDeadzonePx = with(density) { 22.dp.toPx() }
+            val expandSpanPx = with(density) { 120.dp.toPx() }
+            val dockScrollConnection = remember(collapseDeadzonePx, collapseSpanPx, expandDeadzonePx, expandSpanPx) {
                 object : NestedScrollConnection {
                     private var downAccum = 0f
                     private var upAccum = 0f
+                    private var collapseArmed = false
+                    private var lastScrollEventMs = 0L
+
                     override fun onPostScroll(
                         consumed: Offset,
                         available: Offset,
                         source: NestedScrollSource
                     ): Offset {
-                        if (consumed.y < -1f) {
-                            downAccum += -consumed.y
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        if (nowMs - lastScrollEventMs > 600L) {
+                            downAccum = 0f
                             upAccum = 0f
-                            if (downAccum > collapseThresholdPx && isDockExpanded) {
-                                isDockExpanded = false
-                                downAccum = 0f
+                            collapseArmed = dockScrollProgress.floatValue < 0.99f
+                        }
+                        lastScrollEventMs = nowMs
+                        // Reset idle timer so dock stays collapsed while scrolling, then auto-expands when idle.
+                        dockIdleTick++
+
+                        if (consumed.y < -1f) {
+                            val dy = -consumed.y
+                            downAccum += dy
+                            upAccum = 0f
+                            dockExpandDelayJob?.cancel()
+
+                            if (downAccum >= collapseDeadzonePx) {
+                                if (!collapseArmed) {
+                                    if (dockCollapseDelayJob?.isActive != true) {
+                                        // Scroll-adaptive grace pause: fast flicks wait ~95ms, calm scrolls ~185ms
+                                        val graceMs = when {
+                                            dy > 42f -> 95L
+                                            dy > 20f -> 135L
+                                            else -> 185L
+                                        }
+                                        dockCollapseDelayJob = scope.launch {
+                                            delay(graceMs)
+                                            collapseArmed = true
+                                            val cur = dockScrollProgress.floatValue
+                                            if (cur > 0.01f) {
+                                                dockScrollProgress.floatValue = (cur - 0.14f).coerceAtLeast(0f)
+                                                isDockExpanded = dockScrollProgress.floatValue > 0.45f
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val next = (dockScrollProgress.floatValue - dy / collapseSpanPx).coerceIn(0f, 1f)
+                                    dockScrollProgress.floatValue = next
+                                    if (next < 0.45f) isDockExpanded = false
+                                }
                             }
                         } else if (consumed.y > 1f) {
-                            upAccum += consumed.y
+                            val dy = consumed.y
+                            upAccum += dy
                             downAccum = 0f
-                            if (upAccum > expandThresholdPx && !isDockExpanded) {
-                                isDockExpanded = true
-                                upAccum = 0f
+                            collapseArmed = false
+                            dockCollapseDelayJob?.cancel()
+
+                            if (upAccum >= expandDeadzonePx) {
+                                if (dockExpandDelayJob?.isActive != true && dockScrollProgress.floatValue < 0.99f) {
+                                    dockExpandDelayJob = scope.launch {
+                                        delay(45L)
+                                        val next = (dockScrollProgress.floatValue + (dy / expandSpanPx).coerceAtLeast(0.22f)).coerceIn(0f, 1f)
+                                        dockScrollProgress.floatValue = next
+                                        if (next > 0.5f) isDockExpanded = true
+                                    }
+                                } else if (dockScrollProgress.floatValue < 1f) {
+                                    val next = (dockScrollProgress.floatValue + dy / expandSpanPx).coerceIn(0f, 1f)
+                                    dockScrollProgress.floatValue = next
+                                    if (next > 0.5f) isDockExpanded = true
+                                }
                             }
                         }
                         return Offset.Zero
+                    }
+
+                    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                        val cur = dockScrollProgress.floatValue
+                        if (cur in 0.02f..0.98f) {
+                            dockCollapseDelayJob?.cancel()
+                            dockExpandDelayJob?.cancel()
+                            val target = when {
+                                consumed.y < -900f -> 0f
+                                consumed.y > 600f -> 1f
+                                cur < 0.58f -> 0f
+                                else -> 1f
+                            }
+                            dockScrollProgress.floatValue = target
+                            isDockExpanded = target >= 0.5f
+                            collapseArmed = target < 0.5f
+                        } else if (cur > 0.98f && downAccum >= collapseDeadzonePx && consumed.y < -450f) {
+                            // Keep a quick intentional flick graceful: short delay before smoothly gliding into puck.
+                            dockExpandDelayJob?.cancel()
+                            if (dockCollapseDelayJob?.isActive != true) {
+                                dockCollapseDelayJob = scope.launch {
+                                    delay(115L)
+                                    collapseArmed = true
+                                    dockScrollProgress.floatValue = 0f
+                                    isDockExpanded = false
+                                }
+                            }
+                        } else if (cur < 0.02f && upAccum >= expandDeadzonePx && consumed.y > 300f) {
+                            dockCollapseDelayJob?.cancel()
+                            dockExpandDelayJob?.cancel()
+                            dockScrollProgress.floatValue = 1f
+                            isDockExpanded = true
+                            collapseArmed = false
+                        } else {
+                            dockCollapseDelayJob?.cancel()
+                            dockExpandDelayJob?.cancel()
+                            isDockExpanded = cur >= 0.5f
+                            collapseArmed = cur < 0.5f
+                        }
+                        downAccum = 0f
+                        upAccum = 0f
+                        dockIdleTick++
+                        return Velocity.Zero
                     }
                 }
             }
@@ -622,6 +752,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         LaunchedEffect(selectedTabIndex) {
                             visitedTabs[selectedTabIndex] = true
                         }
+                        // Pause equalizer animations only on hidden root tabs so overlays keep animating normally.
+                        CompositionLocalProvider(
+                            LocalIsOverlayCoveringMainContent provides hasFullOverlay
+                        ) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             SpofyTab.entries.forEach { tab ->
                                 val tabIdx = tab.ordinal
@@ -629,7 +763,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 val isSelectedTab = tabIdx == selectedTabIndex
                                 val tabAlpha by animateFloatAsState(
                                     targetValue = if (isSelectedTab) 1f else 0f,
-                                    animationSpec = if (reduceMotion) tween(1) else tween(110, easing = FastOutSlowInEasing),
+                                    animationSpec = if (reduceMotion) tween(1) else tween(90, easing = FastOutSlowInEasing),
                                     label = "TabAlpha_$tabIdx"
                                 )
                                 Box(
@@ -832,6 +966,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 }
                             }
                         }
+                        }
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
@@ -962,6 +1097,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onPlayTrack = { tr, q, mixPlId, blendSec ->
                                     viewModel.playTrack(tr, q, fromMixedPlaylistId = mixPlId, mixedBlendSec = blendSec)
                                 },
+                                onTogglePlayPause = viewModel::togglePlayPause,
                                 onOpenTrackActions = {
                                     actionPlaylistContext = null
                                     actionTargetTrack = it
@@ -981,6 +1117,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onClose = { showFavoritesView = false },
                                 onDownloadTracksOffline = viewModel::pinTracksOffline,
                                 onPlayTrack = viewModel::playTrack,
+                                onTogglePlayPause = viewModel::togglePlayPause,
                                 onOpenTrackActions = {
                                     actionPlaylistContext = null
                                     actionTargetTrack = it
@@ -1043,6 +1180,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     artworkRotationState = dockArtworkRotationState,
                                     hazeState = dockHazeState,
                                     onSelectTab = {
+                                        dockCollapseDelayJob?.cancel()
+                                        dockExpandDelayJob?.cancel()
+                                        dockScrollProgress.floatValue = 1f
                                         isDockExpanded = true
                                         selectedTabIndex = it.ordinal
                                     },
@@ -1057,6 +1197,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                 }
 
                 if (isDesktopTwoPane) {
+                    LaunchedEffect(activeTrack?.id) {
+                        activeTrack?.let { viewModel.loadActiveArtistAbout(it) }
+                    }
                     val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
                     val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
                     Box(
@@ -1110,6 +1253,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onAddToPlaylist = viewModel::addTrackToPlaylist,
                         onCreatePlaylistAndAdd = viewModel::createPlaylistAndAddTrack,
                         onOpenArtist = viewModel::openArtistByName,
+                        artistAbout = activeArtistAbout,
                         positionMsFlow = viewModel.playbackPositionMs,
                         modifier = Modifier
                             .weight(0.38f)
@@ -1126,9 +1270,10 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     }
 
     var keepNowPlayingMounted by remember { mutableStateOf(showNowPlayingSheet) }
-    LaunchedEffect(showNowPlayingSheet) {
+    LaunchedEffect(showNowPlayingSheet, activeTrack?.id) {
         if (showNowPlayingSheet) {
             keepNowPlayingMounted = true
+            activeTrack?.let { viewModel.loadActiveArtistAbout(it) }
         }
     }
 
@@ -1190,6 +1335,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             onOpenArtist = { artist ->
                 viewModel.openArtistByName(artist)
             },
+            artistAbout = activeArtistAbout,
             positionMsFlow = viewModel.playbackPositionMs,
             isVisible = showNowPlayingSheet,
             modifier = Modifier.fillMaxSize()
@@ -1647,57 +1793,85 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         )
     }
 
-    // Step 4 Overlay: Playlist Transition Editor reusing StudioScreen in Save-to-Playlist mode
-    if (activeTransitionCtx != null) {
-        val studioState by viewModel.studioState.collectAsStateWithLifecycle()
-        BackHandler { viewModel.cancelPlaylistTransitionEdit() }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .windowInsetsPadding(WindowInsets.statusBars)
-        ) {
-            StudioScreen(
-                studioState = studioState,
-                availableTracks = availableStudioTracks,
-                reduceMotion = reduceMotion,
-                bottomReserve = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp,
-                mixRenderStatus = null,
-                mixRenderError = null,
-                onLoadDeck = null,
-                onSelectPreset = viewModel.studioEngine::selectPreset,
-                onSelectBars = viewModel.studioEngine::setTransitionBars,
-                onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
-                onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
-                onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
-                onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
-                onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
-                onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
-                onSelectLoopTarget = viewModel.studioEngine::selectLoopTarget,
-                onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
-                onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
-                onCustomVolumeFloorBChange = viewModel.studioEngine::setCustomVolumeFloorB,
-                onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
-                onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
-                onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
-                onUndo = viewModel.studioEngine::undo,
-                onRedo = viewModel.studioEngine::redo,
-                onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
-                onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
-                onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
-                onResetTransition = viewModel.studioEngine::resetTransition,
-                onTogglePlay = viewModel::toggleStudioPreviewPlayback,
-                onExportMix = { _, _, _ -> },
-                playheadStateFlow = viewModel.studioPlayheadState,
-                playlistTransitionContext = activeTransitionCtx,
-                onSavePlaylistTransition = viewModel::saveActivePlaylistTransition,
-                onCancelPlaylistTransition = viewModel::cancelPlaylistTransitionEdit,
-                onBeginWaveformDrag = viewModel.studioEngine::beginWaveformDrag,
-                onCommitWaveformDrag = viewModel.studioEngine::commitWaveformDrag,
-                onTogglePreviewLoop = viewModel.studioEngine::setPreviewLoopEnabled,
-                onDisposePreview = { viewModel.disposeStudioPreview("transition_editor_unmount") },
-                onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
-            )
+    // Step 4 Overlay: Playlist Transition Editor reusing StudioScreen with smooth modal slide-up transition
+    var lastTransitionCtx by remember { mutableStateOf(activeTransitionCtx) }
+    LaunchedEffect(activeTransitionCtx) {
+        if (activeTransitionCtx != null) {
+            lastTransitionCtx = activeTransitionCtx
+        }
+    }
+    AnimatedVisibility(
+        visible = activeTransitionCtx != null,
+        enter = if (reduceMotion) {
+            fadeIn(tween(1))
+        } else {
+            slideInVertically(
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                initialOffsetY = { (it * 0.28f).toInt() }
+            ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(1))
+        } else {
+            slideOutVertically(
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                targetOffsetY = { (it * 0.28f).toInt() }
+            ) + fadeOut(tween(150))
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val displayTransitionCtx = activeTransitionCtx ?: lastTransitionCtx
+        if (displayTransitionCtx != null) {
+            val studioState by viewModel.studioState.collectAsStateWithLifecycle()
+            BackHandler(enabled = activeTransitionCtx != null) { viewModel.cancelPlaylistTransitionEdit() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+            ) {
+                StudioScreen(
+                    studioState = studioState,
+                    availableTracks = availableStudioTracks,
+                    reduceMotion = reduceMotion,
+                    bottomReserve = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp,
+                    mixRenderStatus = null,
+                    mixRenderError = null,
+                    onLoadDeck = null,
+                    onSelectPreset = viewModel.studioEngine::selectPreset,
+                    onSelectBars = viewModel.studioEngine::setTransitionBars,
+                    onSelectVolumeStyle = viewModel.studioEngine::selectVolumeStyle,
+                    onSelectBassStyle = viewModel.studioEngine::selectBassStyle,
+                    onSelectEqStyle = viewModel.studioEngine::selectEqStyle,
+                    onSelectFilterStyle = viewModel.studioEngine::selectFilterStyle,
+                    onSelectEffectStyle = viewModel.studioEngine::selectEffectStyle,
+                    onSelectLoopingStyle = viewModel.studioEngine::selectLoopingStyle,
+                    onSelectLoopTarget = viewModel.studioEngine::selectLoopTarget,
+                    onToggleBeatmatching = viewModel.studioEngine::setBeatmatchingEnabled,
+                    onCustomVolumeMidpoint = viewModel.studioEngine::setCustomVolumeMidpoint,
+                    onCustomVolumeFloorBChange = viewModel.studioEngine::setCustomVolumeFloorB,
+                    onCustomEqSwapPos = viewModel.studioEngine::setCustomEqSwapPos,
+                    onCustomFilterIntensity = viewModel.studioEngine::setCustomFilterIntensity,
+                    onCustomEffectMix = viewModel.studioEngine::setCustomEffectMix,
+                    onUndo = viewModel.studioEngine::undo,
+                    onRedo = viewModel.studioEngine::redo,
+                    onScrubPlayhead = viewModel.studioEngine::scrubPlayhead,
+                    onSlipDeckOffset = viewModel.studioEngine::shiftDeckOffset,
+                    onResetOffsets = viewModel.studioEngine::resetDeckOffsets,
+                    onResetTransition = viewModel.studioEngine::resetTransition,
+                    onTogglePlay = viewModel::toggleStudioPreviewPlayback,
+                    onExportMix = { _, _, _ -> },
+                    playheadStateFlow = viewModel.studioPlayheadState,
+                    playlistTransitionContext = displayTransitionCtx,
+                    onSavePlaylistTransition = viewModel::saveActivePlaylistTransition,
+                    onCancelPlaylistTransition = viewModel::cancelPlaylistTransitionEdit,
+                    onBeginWaveformDrag = viewModel.studioEngine::beginWaveformDrag,
+                    onCommitWaveformDrag = viewModel.studioEngine::commitWaveformDrag,
+                    onTogglePreviewLoop = viewModel.studioEngine::setPreviewLoopEnabled,
+                    onDisposePreview = { viewModel.disposeStudioPreview("transition_editor_unmount") },
+                    onSaveAndPlayPlaylistTransition = viewModel::saveAndPlayPlaylistTransition
+                )
+            }
         }
     }
 
@@ -2010,29 +2184,48 @@ private fun LiquidMorphingBottomDock(
         }
     }
 
-    // Single layout pass drives both navbar width & mini-player puck->capsule morph without parent relayouts!
+    // Pure GPU crossfade + vertical/scale transition: fixed-size layouts mean zero per-frame relayout
+    // and zero per-frame Haze RenderTarget buffer reallocation during scroll collapse/expand.
+    val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
+    val hasActiveTrack = activeTrack != null
+    val isPuckVisible by remember(hasActiveTrack) {
+        derivedStateOf { hasActiveTrack && expandProgressState.value < 0.99f }
+    }
+    val isMiniBarVisible by remember(hasActiveTrack) {
+        derivedStateOf { hasActiveTrack && expandProgressState.value > 0.01f }
+    }
+    val showExpandedBar by remember(hasActiveTrack) {
+        derivedStateOf { hasActiveTrack && expandProgressState.value > 0.35f }
+    }
+    val showCollapsedRow by remember(hasActiveTrack) {
+        derivedStateOf { hasActiveTrack && expandProgressState.value < 0.60f }
+    }
+    val controlsEnabled by remember {
+        derivedStateOf { expandProgressState.value > 0.65f }
+    }
+    val marqueeActive by remember(tickersActive) {
+        derivedStateOf { tickersActive && expandProgressState.value > 0.92f }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (hasTrack) 136.dp else 64.dp)
     ) {
-        // Bottom Nav Pill — smoothly narrows right-side once puck clears vertically so labels never collide!
+        val compactReservePx = with(density) { 72.dp.roundToPx() }
+        // Single navbar instance shrinks smoothly in layout phase (zero double-tab ghosting or flicker).
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
+                .fillMaxWidth()
                 .layout { measurable, constraints ->
-                    val p = if (hasTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
-                    val navP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                    val reserveRight = ((puckSizePx + gapPx) * (1f - navP)).roundToInt()
-                    val safeMaxNavW = constraints.maxWidth.coerceAtLeast(1)
-                    val navW = (safeMaxNavW - reserveRight).coerceIn(
-                        (puckSizePx * 2).coerceAtMost(safeMaxNavW),
-                        safeMaxNavW
-                    )
+                    val p = if (hasActiveTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
+                    val endTrimPx = (compactReservePx * (1f - p)).roundToInt().coerceIn(0, compactReservePx)
+                    val navWidth = (constraints.maxWidth - endTrimPx).coerceAtLeast(1)
                     val placeable = measurable.measure(
-                        Constraints.fixed(width = navW, height = navHeightPx)
+                        constraints.copy(minWidth = navWidth, maxWidth = navWidth)
                     )
-                    layout(constraints.maxWidth, navHeightPx) {
+                    layout(constraints.maxWidth, placeable.height) {
                         placeable.placeRelative(0, 0)
                     }
                 }
@@ -2045,56 +2238,25 @@ private fun LiquidMorphingBottomDock(
             )
         }
 
-        // Morphing Mini-Player: exact video choreography — puck lifts above navbar FIRST, then widens left!
         if (activeTrack != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .layout { measurable, constraints ->
-                        val p = expandProgressState.value.coerceIn(0f, 1f)
-                        val liftP = (p / 0.45f).coerceIn(0f, 1f)
-                        val widthP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                        val safeMaxW = constraints.maxWidth.coerceAtLeast(1)
-                        val minW = puckSizePx.coerceAtMost(safeMaxW)
-                        val curW = (minW + (safeMaxW - minW) * widthP).roundToInt()
-                            .coerceIn(minW, safeMaxW)
-                        val curX = safeMaxW - curW
-                        val curY = ((navHeightPx + gapPx) * (1f - liftP)).roundToInt()
-                        val placeable = measurable.measure(
-                            Constraints.fixed(width = curW, height = navHeightPx)
-                        )
-                        layout(safeMaxW, navHeightPx + gapPx + navHeightPx) {
-                            placeable.placeRelative(curX, curY)
-                        }
-                    }
-            ) {
+            // Fixed-size full-width mini-player capsule above navbar (GPU slide + subtle scale + fade)
+            if (isMiniBarVisible) {
                 val capsuleCornerShape = remember { RoundedCornerShape(32.dp) }
-                val showExpandedRow by remember {
-                    derivedStateOf {
-                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                        widthP > 0.22f
-                    }
-                }
-                val controlsEnabled by remember {
-                    derivedStateOf { expandProgressState.value > 0.72f }
-                }
-                val marqueeActive by remember(tickersActive) {
-                    derivedStateOf { tickersActive && expandProgressState.value > 0.92f }
-                }
-                val showProgressBar by remember(tickersActive) {
-                    derivedStateOf { tickersActive && expandProgressState.value > 0.45f }
-                }
-                val showRing by remember {
-                    derivedStateOf {
-                        val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                        (1f - widthP * 3.0f) > 0.01f
-                    }
-                }
-
-                val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .graphicsLayer {
+                            val p = expandProgressState.value.coerceIn(0f, 1f)
+                            val a = ((p - 0.30f) / 0.55f).coerceIn(0f, 1f)
+                            alpha = a
+                            translationY = (1f - a) * 28.dp.toPx()
+                            val s = 0.92f + 0.08f * a
+                            scaleX = s
+                            scaleY = s
+                            transformOrigin = TransformOrigin(0.92f, 0.85f)
+                        }
                         .clip(capsuleCornerShape)
                         .then(
                             if (hazeState != null) {
@@ -2105,53 +2267,25 @@ private fun LiquidMorphingBottomDock(
                                 Modifier.liquidGlassContainer(colors = colors, shape = capsuleCornerShape)
                             }
                         )
-                        .tactileClickable(reduceMotion = reduceMotion, onClick = onOpenNowPlaying)
+                        .clickable(enabled = showExpandedBar, onClick = onOpenNowPlaying)
                 ) {
-                    // Balanced compact artwork inside 64dp capsule (12dp inset, 40dp square -> 20dp circle puck)
-                    val artShapes = remember {
-                        arrayOf(
-                            RoundedCornerShape(8.dp),
-                            RoundedCornerShape(11.dp),
-                            RoundedCornerShape(14.dp),
-                            RoundedCornerShape(17.dp),
-                            RoundedCornerShape(20.dp)
-                        )
-                    }
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 12.dp)
-                            .size(40.dp)
-                            .graphicsLayer {
-                                val pNow = expandProgressState.value.coerceIn(0f, 1f)
-                                val widthP = ((pNow - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                                val shapeIdx = ((1f - widthP) * (artShapes.lastIndex)).roundToInt().coerceIn(0, artShapes.lastIndex)
-                                shape = artShapes[shapeIdx]
-                                clip = true
-                                val rotState = artworkRotationState
-                                if (rotState != null) {
-                                    val rawDeg = rotState.floatValue % 360f
-                                    val signedDeg = if (rawDeg > 180f) rawDeg - 360f else rawDeg
-                                    val spinWeight = (1f - widthP * 2.5f).coerceIn(0f, 1f)
-                                    rotationZ = signedDeg * spinWeight
-                                } else {
-                                    rotationZ = 0f
-                                }
-                            }
-                            .background(colors.surfaceMuted),
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .padding(start = 12.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        AnimatedContent(
-                            targetState = activeTrack.artworkUri to activeTrack.id,
-                            transitionSpec = {
-                                if (reduceMotion) fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                else (fadeIn(tween(200)) + scaleIn(initialScale = 0.88f)) togetherWith fadeOut(tween(140))
-                            },
-                            label = "MorphArtwork"
-                        ) { (artUri, _) ->
-                            if (!artUri.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!activeTrack.artworkUri.isNullOrBlank()) {
                                 SpofyArtworkImage(
-                                    uri = artUri,
+                                    uri = activeTrack.artworkUri,
                                     contentDescription = activeTrack.title,
                                     sizeDp = 40.dp,
                                     modifier = Modifier.fillMaxSize()
@@ -2165,147 +2299,172 @@ private fun LiquidMorphingBottomDock(
                                 )
                             }
                         }
-                    }
 
-                    // Title / lyrics / transport fade + slide smoothly inside expanded capsule
-                    if (showExpandedRow) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = 62.dp, end = 6.dp)
-                                .graphicsLayer {
-                                    val pNow = expandProgressState.value.coerceIn(0f, 1f)
-                                    val widthP = ((pNow - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                                    val contentAlpha = ((widthP - 0.22f) / 0.55f).coerceIn(0f, 1f)
-                                    alpha = contentAlpha
-                                    translationX = (1f - contentAlpha) * 14.dp.toPx()
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activeTrack.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = if (marqueeActive && !reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
-                                )
-                                if (tickersActive) {
-                                    MiniPlayerLyricStrip(
-                                        artist = activeTrack.artist,
-                                        isBuffering = isBuffering,
-                                        isError = isError,
-                                        isPlaying = isPlaying,
-                                        positionMsFlow = positionMsFlow,
-                                        lyricsState = lyricsState,
-                                        bluetoothOffsetMs = bluetoothOffsetMs,
-                                        reduceMotion = reduceMotion
-                                    )
-                                } else {
-                                    Text(
-                                        text = activeTrack.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            IconButton(
-                                onClick = onSkipPrev,
-                                enabled = controlsEnabled,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipPrevious,
-                                    contentDescription = "Lagu sebelumnya",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onTogglePlayPause,
-                                enabled = controlsEnabled,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                when {
-                                    isBuffering -> CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        color = colors.accentPrimary,
-                                        strokeWidth = 2.5.dp
-                                    )
-                                    isPlaying -> Icon(
-                                        imageVector = Icons.Rounded.Pause,
-                                        contentDescription = "Jeda",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(25.dp)
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Putar",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(25.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = onSkipNext,
-                                enabled = controlsEnabled,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = "Lagu berikutnya",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-
-                        // Thin bottom progress hairline fades in as capsule finishes expanding
-                        if (showProgressBar) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        alpha = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.50f).coerceIn(0f, 1f)
-                                    }
-                            ) {
-                                MiniPlayerProgressBar(
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeTrack.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (marqueeActive && !reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                            )
+                            if (tickersActive && showExpandedBar) {
+                                MiniPlayerLyricStrip(
+                                    artist = activeTrack.artist,
+                                    isBuffering = isBuffering,
+                                    isError = isError,
+                                    isPlaying = isPlaying,
                                     positionMsFlow = positionMsFlow,
-                                    durationMs = duration,
-                                    isPlaying = isPlaying && tickersActive,
-                                    color = colors.accentPrimary,
-                                    trackColor = colors.surfaceMuted
+                                    lyricsState = lyricsState,
+                                    bluetoothOffsetMs = bluetoothOffsetMs,
+                                    reduceMotion = reduceMotion
+                                )
+                            } else {
+                                Text(
+                                    text = activeTrack.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                    }
 
-                    if (showRing) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val widthP = ((expandProgressState.value.coerceIn(0f, 1f) - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                                    alpha = (1f - widthP * 3.0f).coerceIn(0f, 1f)
-                                }
+                        IconButton(
+                            onClick = onSkipPrev,
+                            enabled = controlsEnabled,
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            MorphingPuckProgressRing(
-                                positionMsFlow = positionMsFlow,
-                                durationMs = duration,
-                                isPlaying = isPlaying && hasTrack && tickersActive,
-                                ringAlpha = 1f,
-                                color = colors.accentPrimary,
-                                isDark = colors.background.luminance() < 0.5f,
-                                modifier = Modifier.fillMaxSize()
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Lagu sebelumnya",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onTogglePlayPause,
+                            enabled = controlsEnabled,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            when {
+                                isBuffering -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = colors.accentPrimary,
+                                    strokeWidth = 2.5.dp
+                                )
+                                isPlaying -> Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Jeda",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Putar",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onSkipNext,
+                            enabled = controlsEnabled,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Lagu berikutnya",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
+
+                    if (tickersActive && showExpandedBar) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        ) {
+                            MiniPlayerProgressBar(
+                                positionMsFlow = positionMsFlow,
+                                durationMs = duration,
+                                isPlaying = isPlaying && tickersActive,
+                                color = colors.accentPrimary,
+                                trackColor = colors.surfaceMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Fixed-size 64dp spinning vinyl puck with progress ring beside compact navbar
+            if (isPuckVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(64.dp)
+                        .graphicsLayer {
+                            val p = expandProgressState.value.coerceIn(0f, 1f)
+                            val a = ((0.55f - p) / 0.45f).coerceIn(0f, 1f)
+                            alpha = a
+                            val s = 0.82f + 0.18f * a
+                            scaleX = s
+                            scaleY = s
+                            translationY = -p * 16.dp.toPx()
+                        }
+                        .clip(CircleShape)
+                        .then(
+                            if (hazeState != null) {
+                                Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                                    inputScale = HazeInputScale.Fixed(0.25f)
+                                }
+                            } else {
+                                Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
+                            }
+                        )
+                        .clickable(enabled = showCollapsedRow, onClick = onOpenNowPlaying),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .graphicsLayer {
+                                val rotState = artworkRotationState
+                                rotationZ = if (rotState != null) rotState.floatValue % 360f else 0f
+                            }
+                            .clip(CircleShape)
+                            .background(colors.surfaceMuted),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!activeTrack.artworkUri.isNullOrBlank()) {
+                            SpofyArtworkImage(
+                                uri = activeTrack.artworkUri,
+                                contentDescription = activeTrack.title,
+                                sizeDp = 42.dp,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    MorphingPuckProgressRing(
+                        positionMsFlow = positionMsFlow,
+                        durationMs = duration,
+                        isPlaying = isPlaying && hasTrack && tickersActive && showCollapsedRow,
+                        ringAlpha = 1f,
+                        color = colors.accentPrimary,
+                        isDark = colors.background.luminance() < 0.5f,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -2325,9 +2484,9 @@ private fun FloatingGlassBottomNavBar(
     val tabs = SpofyTab.entries
     val animatedIdxState = animateFloatAsState(
         targetValue = selectedTab.ordinal.toFloat(),
-        animationSpec = if (reduceMotion) tween(1) else spring(
-            dampingRatio = 0.90f,
-            stiffness = 780f
+        animationSpec = if (reduceMotion) tween(1) else tween(
+            durationMillis = 175,
+            easing = FastOutSlowInEasing
         ),
         label = "NavDropletIndex"
     )
@@ -2365,7 +2524,10 @@ private fun FloatingGlassBottomNavBar(
         ) {
             tabs.forEach { tab ->
                 val isSelected = tab == selectedTab
-                val fgColor = if (isSelected) colors.onAccent else colors.textPrimary.copy(alpha = 0.78f)
+                val inactiveFg = colors.textPrimary.copy(alpha = 0.78f)
+                val activeFg = colors.onAccent
+                val overlapFraction = (1f - abs(animatedIdxState.value - tab.ordinal.toFloat())).coerceIn(0f, 1f)
+                val fgColor = lerp(inactiveFg, activeFg, overlapFraction)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,

@@ -153,6 +153,9 @@ class YouTubeMusicClient(
     private val artistProfileCache = object : LinkedHashMap<String, CacheEntry<ArtistProfile>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<ArtistProfile>>?): Boolean = size > 20
     }
+    private val artistResolveCache = object : LinkedHashMap<String, CacheEntry<ArtistSummary>>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<ArtistSummary>>?): Boolean = size > 40
+    }
     private val relatedTracksCache = object : LinkedHashMap<String, CacheEntry<List<TrackEntity>>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<List<TrackEntity>>>?): Boolean = size > 24
     }
@@ -1076,6 +1079,8 @@ class YouTubeMusicClient(
         ensureInitialized(region)
         val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
         val videoId = trackId?.trim()?.takeIf { YT_VIDEO_ID_REGEX.matches(it) }
+        val resolveCacheKey = "${region.uppercase()}|${videoId.orEmpty()}|${primaryName.lowercase()}"
+        getCached(artistResolveCache, resolveCacheKey)?.let { return@withContext it }
 
         if (videoId != null) {
             val fromNext = runCatching {
@@ -1089,7 +1094,10 @@ class YouTubeMusicClient(
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
             }.getOrNull()
-            if (fromNext != null) return@withContext fromNext
+            if (fromNext != null) {
+                putCached(artistResolveCache, resolveCacheKey, fromNext, 10 * 60_000L)
+                return@withContext fromNext
+            }
         }
 
         val cleanTitle = trackTitle?.trim().orEmpty()
@@ -1107,7 +1115,10 @@ class YouTubeMusicClient(
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
             }.getOrNull()
-            if (fromSongSearch != null) return@withContext fromSongSearch
+            if (fromSongSearch != null) {
+                putCached(artistResolveCache, resolveCacheKey, fromSongSearch, 10 * 60_000L)
+                return@withContext fromSongSearch
+            }
         }
 
         if (isTemporarilyRateLimited()) return@withContext null
@@ -1125,6 +1136,7 @@ class YouTubeMusicClient(
                     .thenByDescending { it.subscriberCount }
             )
             .firstOrNull()
+            ?.also { putCached(artistResolveCache, resolveCacheKey, it, 10 * 60_000L) }
     }
 
     private fun extractArtistFromNextJson(nextJson: JSONObject, targetArtist: String): ArtistSummary? {
@@ -1231,7 +1243,8 @@ class YouTubeMusicClient(
     suspend fun fetchArtistProfile(
         channelUrl: String,
         artistName: String,
-        region: String = "ID"
+        region: String = "ID",
+        onPartialProfile: ((ArtistProfile) -> Unit)? = null
     ): ArtistProfile = withContext(Dispatchers.IO) {
         val profileCacheKey = "${region.uppercase()}|${channelUrl.trim()}|${artistName.trim().lowercase()}"
         getCached(artistProfileCache, profileCacheKey)?.let { return@withContext it }
@@ -1257,7 +1270,7 @@ class YouTubeMusicClient(
         val channelId = Regex("""/channel/(UC[A-Za-z0-9_-]+)""").find(normalizedUrl)?.groupValues?.get(1)
         if (!channelId.isNullOrBlank() && !isTemporarilyRateLimited()) {
             val ytMusicProfile = runCatching {
-                fetchInnerTubeArtistProfile(channelId, artistName, country)
+                fetchInnerTubeArtistProfile(channelId, artistName, country, onPartialProfile)
             }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
@@ -1273,7 +1286,8 @@ class YouTubeMusicClient(
             }
         }
 
-        if ((tracks.size < 6 || description.isBlank()) && normalizedUrl.contains("/channel/") && !isTemporarilyRateLimited()) {
+        // Only pay the slow NewPipe ChannelInfo scrape penalty when InnerTube returned too few tracks
+        if (tracks.size < 4 && normalizedUrl.contains("/channel/") && !isTemporarilyRateLimited()) {
             runCatching {
                 val channel = ChannelInfo.getInfo(ServiceList.YouTube, normalizedUrl)
                 val rawChannelName = channel.name.orEmpty().trim()
@@ -1415,10 +1429,11 @@ class YouTubeMusicClient(
         }
     }
 
-    private fun fetchInnerTubeArtistProfile(
+    private suspend fun fetchInnerTubeArtistProfile(
         channelId: String,
         fallbackName: String,
-        countryCode: String
+        countryCode: String,
+        onPartialProfile: ((ArtistProfile) -> Unit)? = null
     ): ArtistProfile? {
         val payload = buildWebRemixContext(countryCode).apply {
             put("browseId", channelId)
@@ -1468,6 +1483,7 @@ class YouTubeMusicClient(
             ?.optJSONObject("sectionListRenderer")
             ?.optJSONArray("contents")
 
+        val pendingShelfFetches = mutableListOf<Triple<String, String?, String>>()
         if (sections != null) {
             for (i in 0 until sections.length()) {
                 val sec = sections.optJSONObject(i) ?: continue
@@ -1524,8 +1540,14 @@ class YouTubeMusicClient(
                             parseArtistReleaseTwoRow(twoRow, sectionCategory, resolvedName)?.let { previewItems.add(it) }
                         }
                     }
+                    previewItems.forEach { summary ->
+                        if (summary.category == "FEATURED" || summary.id.startsWith("VL")) {
+                            featured.add(summary.copy(category = "FEATURED"))
+                        } else {
+                            releases.add(summary)
+                        }
+                    }
 
-                    // Follow "More" / "Lihat semua" browse endpoint to retrieve ALL releases without truncation!
                     val moreEndpoint = hdrObj?.optJSONObject("moreContentButton")
                         ?.optJSONObject("buttonRenderer")
                         ?.optJSONObject("navigationEndpoint")
@@ -1535,31 +1557,10 @@ class YouTubeMusicClient(
                             ?.optJSONObject(0)
                             ?.optJSONObject("navigationEndpoint")
                             ?.optJSONObject("browseEndpoint")
-
                     val moreBrowseId = moreEndpoint?.optString("browseId").orEmpty()
                     val moreParams = moreEndpoint?.optString("params").orEmpty().takeIf { it.isNotBlank() }
-
-                    val fullItems = if (moreBrowseId.isNotBlank() && !isTemporarilyRateLimited()) {
-                        val fetched = runCatching {
-                            fetchAllArtistShelfReleases(
-                                browseId = moreBrowseId,
-                                params = moreParams,
-                                defaultCategory = sectionCategory,
-                                fallbackArtist = resolvedName,
-                                countryCode = countryCode
-                            )
-                        }.getOrDefault(emptyList())
-                        if (fetched.size >= previewItems.size) fetched else (previewItems + fetched).distinctBy { it.id }
-                    } else {
-                        previewItems
-                    }
-
-                    fullItems.forEach { summary ->
-                        if (summary.category == "FEATURED" || summary.id.startsWith("VL")) {
-                            featured.add(summary.copy(category = "FEATURED"))
-                        } else {
-                            releases.add(summary)
-                        }
+                    if (moreBrowseId.isNotBlank()) {
+                        pendingShelfFetches.add(Triple(moreBrowseId, moreParams, sectionCategory))
                     }
                 }
             }
@@ -1567,6 +1568,53 @@ class YouTubeMusicClient(
 
         if (popularTracks.isEmpty() && releases.isEmpty() && description.isBlank() && artworkUri.isNullOrBlank()) {
             return null
+        }
+
+        // Immediately emit first-paint preview after 1 HTTP round-trip (~300-500ms)
+        if (onPartialProfile != null && (popularTracks.isNotEmpty() || releases.isNotEmpty())) {
+            onPartialProfile(
+                ArtistProfile(
+                    name = resolvedName,
+                    artworkUri = artworkUri,
+                    subscriberCount = subscriberCount,
+                    description = description,
+                    popularTracks = popularTracks.distinctBy { it.externalId }.take(20),
+                    releases = releases
+                        .distinctBy { it.id }
+                        .sortedWith(compareByDescending<AlbumSummary> { it.year }.thenBy { it.title.lowercase() }),
+                    featuredPlaylists = featured.distinctBy { it.id }
+                )
+            )
+        }
+
+        // Fetch full discography shelves in parallel without blocking initial Artist paint
+        if (pendingShelfFetches.isNotEmpty() && !isTemporarilyRateLimited()) {
+            val shelfResults = coroutineScope {
+                pendingShelfFetches.map { (browseId, params, category) ->
+                    async(Dispatchers.IO) {
+                        val maxPages = if (category == "FEATURED") 2 else 6
+                        runCatching {
+                            fetchAllArtistShelfReleases(
+                                browseId = browseId,
+                                params = params,
+                                defaultCategory = category,
+                                fallbackArtist = resolvedName,
+                                countryCode = countryCode,
+                                maxPages = maxPages
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                }.map { it.await() }
+            }
+            shelfResults.forEach { fetched ->
+                fetched.forEach { summary ->
+                    if (summary.category == "FEATURED" || summary.id.startsWith("VL")) {
+                        featured.add(summary.copy(category = "FEATURED"))
+                    } else {
+                        releases.add(summary)
+                    }
+                }
+            }
         }
 
         return ArtistProfile(
@@ -1638,13 +1686,14 @@ class YouTubeMusicClient(
         params: String?,
         defaultCategory: String,
         fallbackArtist: String,
-        countryCode: String
+        countryCode: String,
+        maxPages: Int = 4
     ): List<AlbumSummary> {
         val collected = LinkedHashMap<String, AlbumSummary>()
         val seenTokens = HashSet<String>()
         var continuation: String? = null
         var page = 0
-        while (page < 4 && !isTemporarilyRateLimited() && !Thread.currentThread().isInterrupted) {
+        while (page < maxPages && !isTemporarilyRateLimited() && !Thread.currentThread().isInterrupted) {
             val payload = buildWebRemixContext(countryCode).apply {
                 if (continuation == null) {
                     put("browseId", browseId)
@@ -2643,11 +2692,11 @@ class YouTubeMusicClient(
         val allUrlStreams = streams.filter { it.isUrl && it.content.startsWith("https://", ignoreCase = true) }
         if (allUrlStreams.isEmpty()) return null
         val filtered = if (!excludeUrl.isNullOrBlank()) {
-            allUrlStreams.filter { it.content != excludeUrl }
+            val withoutExcluded = allUrlStreams.filter { it.content != excludeUrl }
+            if (withoutExcluded.isEmpty()) allUrlStreams else withoutExcluded
         } else {
             allUrlStreams
         }
-        if (filtered.isEmpty()) return null
         val opusPreferred = filtered.filter {
             it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.OPUS
         }

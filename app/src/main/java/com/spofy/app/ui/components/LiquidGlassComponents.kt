@@ -797,6 +797,21 @@ fun profileInitials(name: String): String {
     }
 }
 
+private val GOOGLE_IMG_WH_REGEX = Regex("""=w\d+-h\d+""")
+private val GOOGLE_IMG_S_REGEX = Regex("""=s\d+-""")
+
+private fun optimizeArtworkUrlForSize(uri: String, targetPx: Int): String {
+    if (!uri.contains("googleusercontent.com") && !uri.contains("ggpht.com")) return uri
+    val bucket = when {
+        targetPx <= 180 -> 256
+        targetPx <= 360 -> 384
+        else -> return uri
+    }
+    return uri
+        .replace(GOOGLE_IMG_WH_REGEX, "=w$bucket-h$bucket")
+        .replace(GOOGLE_IMG_S_REGEX, "=s$bucket-")
+}
+
 @Composable
 fun SpofyArtworkImage(
     uri: String?,
@@ -811,7 +826,7 @@ fun SpofyArtworkImage(
     val sizePx = remember(sizeDp, density) { with(density) { sizeDp.roundToPx().coerceAtLeast(32) } }
     val request = remember(uri, sizePx, crossfade, context) {
         ImageRequest.Builder(context)
-            .data(uri)
+            .data(optimizeArtworkUrlForSize(uri, sizePx))
             .size(sizePx, sizePx)
             .precision(Precision.INEXACT)
             .crossfade(crossfade)

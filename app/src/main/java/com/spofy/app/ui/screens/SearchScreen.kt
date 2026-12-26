@@ -102,6 +102,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.Lifecycle
@@ -290,6 +291,18 @@ fun SearchScreen(
     }
 
     val activeQuery = fieldValue.text
+
+    LaunchedEffect(activeQuery) {
+        searchListState.scrollToItem(0)
+    }
+    LaunchedEffect(state.suggestions.size, activeQuery) {
+        if (activeQuery.isNotBlank() && state.suggestions.isNotEmpty() &&
+            searchListState.firstVisibleItemIndex <= 1 &&
+            !searchListState.isScrollInProgress
+        ) {
+            searchListState.scrollToItem(0)
+        }
+    }
 
     BackHandler(enabled = isTabActive && categoryHubState != null) {
         dismissImeAndFocus()
@@ -704,8 +717,8 @@ fun SearchScreen(
                 }
             }
 
-            if (state.suggestions.isNotEmpty()) {
-                item(key = "search-suggestions-global") {
+            item(key = "search-suggestions-global") {
+                if (state.suggestions.isNotEmpty()) {
                     val qTrim = activeQuery.trim()
                     Column(modifier = Modifier.fillMaxWidth()) {
                         state.suggestions.take(5).forEach { suggestion ->
@@ -1102,13 +1115,20 @@ fun SearchDetailModalSheet(
             )
     ) {
         if (state.detailIsArtist) {
+            val detailDensity = LocalDensity.current
+            val stickyBarHeightPx = WindowInsets.statusBars.getTop(detailDensity) + with(detailDensity) { 56.dp.roundToPx() }
             val uniqueTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
             val visibleTracks = if (expandAllTracks) uniqueTracks else uniqueTracks.take(5)
             val visibleReleases = state.detailReleases.take(4)
             val artistListState = rememberLazyListState()
-            val showArtistSticky by remember {
+            val showArtistSticky by remember(stickyBarHeightPx) {
                 derivedStateOf {
-                    artistListState.firstVisibleItemIndex > 0 || artistListState.firstVisibleItemScrollOffset > 420
+                    val info = artistListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "artist-actions" }
+                    if (info != null) {
+                        info.offset + info.size <= stickyBarHeightPx
+                    } else {
+                        artistListState.firstVisibleItemIndex > 1
+                    }
                 }
             }
             val isDarkArtist = colors.background.luminance() < 0.5f
@@ -1270,9 +1290,10 @@ fun SearchDetailModalSheet(
                                 Box(
                                     modifier = Modifier
                                         .size(52.dp)
+                                        .graphicsLayer { alpha = if (showArtistSticky) 0f else 1f }
                                         .clip(CircleShape)
                                         .background(colors.accentPrimary)
-                                        .tactileClickable(reduceMotion) {
+                                        .tactileClickable(reduceMotion, enabled = !showArtistSticky) {
                                             onPlayTrack(uniqueTracks.first(), uniqueTracks)
                                         },
                                     contentAlignment = Alignment.Center
@@ -1729,8 +1750,8 @@ fun SearchDetailModalSheet(
             }
             AnimatedVisibility(
                 visible = showArtistSticky,
-                enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-                exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(100)),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 Row(
@@ -1783,13 +1804,20 @@ fun SearchDetailModalSheet(
             }
             }
         } else {
+            val detailDensity = LocalDensity.current
+            val stickyBarHeightPx = WindowInsets.statusBars.getTop(detailDensity) + with(detailDensity) { 56.dp.roundToPx() }
             val uniqueDetailTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
             val totalDurMs = remember(uniqueDetailTracks) { uniqueDetailTracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
             val totalMins = (totalDurMs / 60_000L).toInt()
             val albumListState = rememberLazyListState()
-            val showAlbumSticky by remember {
+            val showAlbumSticky by remember(stickyBarHeightPx) {
                 derivedStateOf {
-                    albumListState.firstVisibleItemIndex > 0 || albumListState.firstVisibleItemScrollOffset > 460
+                    val info = albumListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "alb_hero" }
+                    if (info != null) {
+                        info.offset + info.size <= stickyBarHeightPx
+                    } else {
+                        albumListState.firstVisibleItemIndex > 0
+                    }
                 }
             }
             val isDark = colors.background.luminance() < 0.5f
@@ -2050,9 +2078,10 @@ fun SearchDetailModalSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .size(52.dp)
+                                                    .graphicsLayer { alpha = if (showAlbumSticky) 0f else 1f }
                                                     .clip(CircleShape)
                                                     .background(colors.accentPrimary)
-                                                    .tactileClickable(reduceMotion = reduceMotion) {
+                                                    .tactileClickable(reduceMotion = reduceMotion, enabled = !showAlbumSticky) {
                                                         onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
                                                     },
                                                 contentAlignment = Alignment.Center
@@ -2166,8 +2195,8 @@ fun SearchDetailModalSheet(
                 }
                 AnimatedVisibility(
                     visible = showAlbumSticky,
-                    enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(100)),
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {

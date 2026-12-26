@@ -129,7 +129,9 @@ import android.content.res.Configuration
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
@@ -183,6 +185,7 @@ import com.spofy.app.data.db.PlaylistEntity
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.SyncTier
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.ui.ArtistAboutState
 import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.MiniEqualizerBars
@@ -248,6 +251,7 @@ fun NowPlayingPane(
     onAddToPlaylist: (String, TrackEntity) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, TrackEntity) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
+    artistAbout: ArtistAboutState = ArtistAboutState(),
     positionMsFlow: StateFlow<Long>? = null,
     autoQueueLoading: Boolean = false,
     isVisible: Boolean = true,
@@ -976,6 +980,7 @@ fun NowPlayingPane(
                                 onToggleFavorite = { onOpenSaveToPlaylist(track) },
                                 onOpenPlaylistPicker = { onOpenSaveToPlaylist(track) },
                                 ambientTopColor = ambientTopTarget,
+                                artistAbout = artistAbout,
                                 onOpenArtist = onOpenArtist
                             )
                         }
@@ -1082,14 +1087,26 @@ private fun SpotifyLiquidPlayerContent(
     onToggleFavorite: () -> Unit = {},
     onOpenPlaylistPicker: () -> Unit = {},
     ambientTopColor: Color = Color(0xFF1F222A),
+    artistAbout: ArtistAboutState = ArtistAboutState(),
     onOpenArtist: (String) -> Unit
 ) {
     val colors = LocalSpofyColors.current
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
-    val stickyThresholdPx = remember(density) { with(density) { 350.dp.roundToPx() } }
+    var transportBottomInScrollPx by remember(track.id) { mutableIntStateOf(0) }
+    var stickyHeaderHeightPx by remember { mutableIntStateOf(0) }
+    val fallbackStickyThresholdPx = remember(density) { with(density) { 540.dp.roundToPx() } }
+    val stickyHeaderMarginPx = remember(density) { with(density) { 4.dp.roundToPx() } }
+    // Appear strictly after the inline big Play button scrolls completely beneath the sticky bar.
     val showStickyMiniHeader by remember {
-        derivedStateOf { scrollState.value > stickyThresholdPx }
+        derivedStateOf {
+            val triggerPx = if (transportBottomInScrollPx > 0) {
+                (transportBottomInScrollPx - stickyHeaderHeightPx + stickyHeaderMarginPx).coerceAtLeast(1)
+            } else {
+                fallbackStickyThresholdPx
+            }
+            scrollState.value >= triggerPx
+        }
     }
     val stickyHeaderBg = remember(ambientTopColor) {
         lerp(ambientTopColor, Color(0xFF0A0B0E), 0.30f)
@@ -1301,7 +1318,10 @@ private fun SpotifyLiquidPlayerContent(
                 .padding(vertical = if (hasPlaybackError) 4.dp else 8.dp)
                 .aspectRatio(1f)
                 .graphicsLayer {
-                    val p = (scrollState.value.toFloat() / stickyThresholdPx.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val denom = (if (transportBottomInScrollPx > 0) transportBottomInScrollPx else fallbackStickyThresholdPx)
+                        .toFloat()
+                        .coerceAtLeast(1f)
+                    val p = (scrollState.value.toFloat() / denom).coerceIn(0f, 1f)
                     val scrollScale = 1f - p * 0.14f
                     scaleX = artScale * scrollScale
                     scaleY = artScale * scrollScale
@@ -1441,15 +1461,26 @@ private fun SpotifyLiquidPlayerContent(
         Spacer(modifier = Modifier.height(6.dp))
 
         // Spotify Borderless Open Transport Controls with Apple Liquid Glass Crystal Halo Play Circle
-        PlayerTransportControls(
-            playbackState = playbackState,
-            reduceMotion = reduceMotion,
-            onToggleShuffle = onToggleShuffle,
-            onSkipPrev = onSkipPrev,
-            onTogglePlayPause = onTogglePlayPause,
-            onSkipNext = onSkipNext,
-            onCycleRepeat = onCycleRepeat
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onPlaced { coords ->
+                    val bottomY = (coords.positionInParent().y + coords.size.height).roundToInt()
+                    if (bottomY > 0 && bottomY != transportBottomInScrollPx) {
+                        transportBottomInScrollPx = bottomY
+                    }
+                }
+        ) {
+            PlayerTransportControls(
+                playbackState = playbackState,
+                reduceMotion = reduceMotion,
+                onToggleShuffle = onToggleShuffle,
+                onSkipPrev = onSkipPrev,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onCycleRepeat = onCycleRepeat
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -1607,94 +1638,171 @@ private fun SpotifyLiquidPlayerContent(
             }
         }
 
-        // Spotify-parity Tentang artis card (honest metadata only, no fabricated listener counts)
+        // Spotify-style enlarged Tentang artis card (hero banner + verified name + real subscriber count & bio)
         if (track.artist.isNotBlank()) {
-            Spacer(modifier = Modifier.height(14.dp))
+            val matchesTrackArtist = artistAbout.artistName.equals(track.artist, ignoreCase = true) ||
+                artistAbout.artistName.isNotBlank() && track.artist.contains(artistAbout.artistName, ignoreCase = true)
+            val heroArtUri = (if (matchesTrackArtist) artistAbout.artworkUri else null)
+                ?.takeIf { it.isNotBlank() }
+                ?: track.artworkUri
+            val subscriberLabel = if (matchesTrackArtist && artistAbout.subscriberCount > 0L) {
+                val count = artistAbout.subscriberCount
+                val jt = count / 1_000_000.0
+                if (jt >= 1.0) "%.1f jt pelanggan".format(jt) else "${count / 1_000L} rb pelanggan"
+            } else null
+            val bioText = if (matchesTrackArtist) artistAbout.description.trim() else ""
+
+            Spacer(modifier = Modifier.height(16.dp))
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF282828),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF212124),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .tactileClickable(reduceMotion = reduceMotion) { onOpenArtist(track.artist) }
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(216.dp)
+                            .background(Color(0xFF2C2C30))
                     ) {
-                        Text(
-                            text = "Tentang artis",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White
-                        )
                         Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Buka halaman artis",
-                            tint = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.4f),
                             modifier = Modifier
                                 .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF3A3A3E)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.6f),
-                                modifier = Modifier.size(24.dp)
+                                .align(Alignment.Center)
+                        )
+                        if (!heroArtUri.isNullOrBlank()) {
+                            SpofyArtworkImage(
+                                uri = heroArtUri,
+                                contentDescription = track.artist,
+                                sizeDp = 400.dp,
+                                modifier = Modifier.fillMaxSize()
                             )
-                            if (!track.artworkUri.isNullOrBlank()) {
-                                SpofyArtworkImage(
-                                    uri = track.artworkUri,
-                                    contentDescription = track.artist,
-                                    sizeDp = 56.dp,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
                         }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp)
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xB3000000), Color.Transparent)
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(104.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xE6212124))
+                                    )
+                                )
+                        )
+                        Text(
+                            text = "Tentang artis",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Artis terverifikasi",
-                                    tint = Color(0xFFC5F0C9),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
                             Text(
-                                text = "Ketuk untuk melihat lagu populer & rilis",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.74f),
+                                text = track.artist,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 22.sp
+                                ),
+                                color = Color.White,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Artis terverifikasi",
+                                tint = Color(0xFF4BA3FF),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (subscriberLabel != null) {
+                            Text(
+                                text = subscriberLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                color = Color(0xFFE0E0E5)
+                            )
+                        }
+                        if (bioText.isNotBlank()) {
+                            Text(
+                                text = bioText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 20.sp
+                                ),
+                                color = Color(0xFFB8B8C0),
+                                maxLines = 5,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = if (matchesTrackArtist && artistAbout.isLoading) {
+                                    "Memuat profil artis..."
+                                } else {
+                                    "Jelajahi lagu populer, album, dan rilis terbaru dari ${track.artist}."
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 20.sp
+                                ),
+                                color = Color(0xFFB8B8C0),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            Text(
+                                text = "Lihat profil artis",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                ),
+                                color = Color.White
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Buka halaman artis",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -1708,9 +1816,11 @@ private fun SpotifyLiquidPlayerContent(
         // Spotify-parity sticky compact mini-header + white bottom progress hairline on scroll
         AnimatedVisibility(
             visible = showStickyMiniHeader,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { -it / 2 },
-            exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 2 },
-            modifier = Modifier.align(Alignment.TopCenter)
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onSizeChanged { stickyHeaderHeightPx = it.height }
         ) {
             Column(
                 modifier = Modifier

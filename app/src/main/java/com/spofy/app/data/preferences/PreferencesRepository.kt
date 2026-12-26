@@ -49,7 +49,9 @@ data class UserPreferences(
     val profileAvatarAccent: Int = 0,
     val profileAvatarPath: String? = null,
     val followedArtists: List<FollowedArtist> = emptyList(),
-    val offlineTrackOrder: List<String> = emptyList()
+    val offlineTrackOrder: List<String> = emptyList(),
+    val lastPlayedTrackId: String? = null,
+    val lastPlayedPositionMs: Long = 0L
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -74,6 +76,8 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_AVATAR_PATH = stringPreferencesKey("profile_avatar_path")
         val FOLLOWED_ARTISTS = stringPreferencesKey("followed_artists_json")
         val OFFLINE_TRACK_ORDER = stringPreferencesKey("offline_track_order_json")
+        val LAST_PLAYED_TRACK_ID = stringPreferencesKey("last_played_track_id")
+        val LAST_PLAYED_POSITION_MS = longPreferencesKey("last_played_position_ms")
     }
 
     val preferences: Flow<UserPreferences> = context.spofyDataStore.data
@@ -114,7 +118,9 @@ class PreferencesRepository(private val context: Context) {
             profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5),
             profileAvatarPath = prefs[Keys.PROFILE_AVATAR_PATH]?.trim()?.takeIf { it.isNotBlank() },
             followedArtists = decodeFollowedArtists(prefs[Keys.FOLLOWED_ARTISTS]),
-            offlineTrackOrder = decodeStringList(prefs[Keys.OFFLINE_TRACK_ORDER])
+            offlineTrackOrder = decodeStringList(prefs[Keys.OFFLINE_TRACK_ORDER]),
+            lastPlayedTrackId = prefs[Keys.LAST_PLAYED_TRACK_ID]?.trim()?.takeIf { it.isNotBlank() },
+            lastPlayedPositionMs = (prefs[Keys.LAST_PLAYED_POSITION_MS] ?: 0L).coerceAtLeast(0L)
         )
     }
 
@@ -272,6 +278,16 @@ class PreferencesRepository(private val context: Context) {
         val arr = JSONArray()
         clean.forEach { arr.put(it) }
         context.spofyDataStore.edit { it[Keys.OFFLINE_TRACK_ORDER] = arr.toString() }
+    }
+
+    suspend fun saveLastPlayedState(trackId: String, positionMs: Long) {
+        val cleanId = trackId.trim().take(128)
+        if (cleanId.isBlank()) return
+        val safePos = positionMs.coerceAtLeast(0L)
+        context.spofyDataStore.edit {
+            it[Keys.LAST_PLAYED_TRACK_ID] = cleanId
+            it[Keys.LAST_PLAYED_POSITION_MS] = safePos
+        }
     }
 
     private fun decodeStringList(raw: String?): List<String> {
