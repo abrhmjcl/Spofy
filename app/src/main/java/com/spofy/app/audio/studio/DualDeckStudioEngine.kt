@@ -24,6 +24,7 @@ import com.spofy.app.audio.analysis.CuepointAnalysis
 import com.spofy.app.audio.analysis.CuepointBeatAnalyzer
 import com.spofy.app.audio.dsp.DspMathEngine
 import com.spofy.app.audio.dsp.MixSplicePlan
+import com.spofy.app.audio.dsp.PitchPreservingTimeStretcher
 import com.spofy.app.core.security.SecurityGuard
 import com.spofy.app.data.db.CrossfadeCurve
 import com.spofy.app.data.db.OfflineStatus
@@ -108,6 +109,7 @@ enum class MixPlaybackMode {
 internal enum class AuditionStepAction {
     CONTINUE,
     LOOP_WRAP,
+    CONTINUE_DECK_B,
     STOP_AND_RESET
 }
 
@@ -328,6 +330,8 @@ data class StudioUiState(
     val targetMaxScrollZoneAMs: Long = 0L,
     val targetMaxScrollZoneBMs: Long = 0L,
     val barLockReason: String? = null,
+    val beatmatchAvailable: Boolean = true,
+    val beatmatchAdvisory: String? = null,
     val isDirty: Boolean = false
 )
 
@@ -397,9 +401,14 @@ object TransitionCurveMath {
     val ALL_BAR_OPTIONS: List<Int> = listOf(2, 4, 8, 16)
     val SHORT_BAR_OPTIONS: List<Int> = listOf(2, 4)
 
+    internal fun shouldHandoffPreviewDeckBToExo(posBMs: Long, durBMs: Long): Boolean =
+        durBMs > 0L && posBMs + 500L < durBMs
+
     data class BarAvailability(
         val allowedBars: List<Int>,
-        val lockReason: String?
+        val lockReason: String?,
+        val beatmatchAvailable: Boolean = true,
+        val beatmatchAdvisory: String? = null
     )
 
     fun staticFallbackRatioForBars(bars: Int): Float = when {
@@ -529,28 +538,28 @@ object TransitionCurveMath {
         val bpmBTenths = state.deckBBpmTenths ?: bufB?.analysis?.estimatedBpmTenths
         val validA = bpmATenths != null && bpmATenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
         val validB = bpmBTenths != null && bpmBTenths in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+        val lowConfidence =
+            (bufA != null && bufA.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID) ||
+                (bufB != null && bufB.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID)
+        val beatmatchAvailable: Boolean
+        val beatmatchAdvisory: String?
         if (!validA || !validB) {
-            return BarAvailability(
-                allowedBars = SHORT_BAR_OPTIONS,
-                lockReason = "BPM belum terdeteksi — dibatasi ke 2–4 bar"
-            )
-        }
-        if ((bufA != null && bufA.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID) ||
-            (bufB != null && bufB.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID)
-        ) {
-            return BarAvailability(
-                allowedBars = SHORT_BAR_OPTIONS,
-                lockReason = "Beatgrid belum stabil — dibatasi ke 2–4 bar"
-            )
-        }
-        val ratio = bpmATenths!!.toFloat() / bpmBTenths!!.toFloat()
-        if (ratio !in DspMathEngine.MIN_AUTOMIX_TEMPO_RATIO..DspMathEngine.MAX_AUTOMIX_TEMPO_RATIO) {
-            val fmtA = if (bpmATenths % 10 == 0) "${bpmATenths / 10}" else "${bpmATenths / 10}.${bpmATenths % 10}"
-            val fmtB = if (bpmBTenths % 10 == 0) "${bpmBTenths / 10}" else "${bpmBTenths / 10}.${bpmBTenths % 10}"
-            return BarAvailability(
-                allowedBars = SHORT_BAR_OPTIONS,
-                lockReason = "Selisih BPM terlalu jauh ($fmtA vs $fmtB BPM) — dibatasi ke 2–4 bar"
-            )
+            beatmatchAvailable = false
+            beatmatchAdvisory = "BPM belum terdeteksi — mode blend tanpa beatmatch (gunakan EQ/Filter)"
+        } else if (lowConfidence) {
+            beatmatchAvailable = false
+            beatmatchAdvisory = "Beatgrid belum stabil — mode blend tanpa beatmatch (gunakan EQ/Filter)"
+        } else {
+            val ratio = bpmATenths!!.toFloat() / bpmBTenths!!.toFloat()
+            if (ratio !in DspMathEngine.MIN_AUTOMIX_TEMPO_RATIO..DspMathEngine.MAX_AUTOMIX_TEMPO_RATIO) {
+                val fmtA = if (bpmATenths % 10 == 0) "${bpmATenths / 10}" else "${bpmATenths / 10}.${bpmATenths % 10}"
+                val fmtB = if (bpmBTenths % 10 == 0) "${bpmBTenths / 10}" else "${bpmBTenths / 10}.${bpmBTenths % 10}"
+                beatmatchAvailable = false
+                beatmatchAdvisory = "Selisih BPM terlalu jauh ($fmtA vs $fmtB BPM) — mode blend tanpa beatmatch (gunakan EQ/Filter)"
+            } else {
+                beatmatchAvailable = true
+                beatmatchAdvisory = null
+            }
         }
         val durAMs = DualDeckStudioEngine.resolvePreferredDurationMs(bufA?.sourceDurationMs ?: 0L, bufA?.track?.durationMs ?: 0L, state.deckATrack?.durationMs ?: 0L, bufA?.durationMs ?: 0L)
         val durBMs = DualDeckStudioEngine.resolvePreferredDurationMs(bufB?.sourceDurationMs ?: 0L, bufB?.track?.durationMs ?: 0L, state.deckBTrack?.durationMs ?: 0L, bufB?.durationMs ?: 0L)
@@ -562,7 +571,7 @@ object TransitionCurveMath {
         val maxWinMs = computeMaxTransitionWindowMs(durAMs, durBMs, maxUsableBoth)
 
         if ((durAMs > 0L || durBMs > 0L) && maxWinMs > 0L) {
-            val bpm = bpmATenths / 10f
+            val bpm = (if (validA) bpmATenths!! else if (validB) bpmBTenths!! else 1200) / 10f
             val allowed = ArrayList<Int>(ALL_BAR_OPTIONS.size)
             var prevRawMs = 0L
             for (b in ALL_BAR_OPTIONS) {
@@ -576,11 +585,18 @@ object TransitionCurveMath {
                 val secText = "${roundedTenths / 10L}.${roundedTenths % 10L}"
                 return BarAvailability(
                     allowedBars = allowed,
-                    lockReason = "Durasi lagu/buffer membatasi jendela maks $secText dtk — bar lebih panjang terkunci"
+                    lockReason = "Durasi lagu/buffer membatasi jendela maks $secText dtk — bar lebih panjang terkunci",
+                    beatmatchAvailable = beatmatchAvailable,
+                    beatmatchAdvisory = beatmatchAdvisory
                 )
             }
         }
-        return BarAvailability(allowedBars = ALL_BAR_OPTIONS, lockReason = null)
+        return BarAvailability(
+            allowedBars = ALL_BAR_OPTIONS,
+            lockReason = null,
+            beatmatchAvailable = beatmatchAvailable,
+            beatmatchAdvisory = beatmatchAdvisory
+        )
     }
 
     fun allowedTransitionBars(
@@ -749,6 +765,12 @@ object TransitionCurveMath {
         }
     }
 
+    private fun smoothOut(t: Float): Float =
+        (0.5f * (1f + cos(PI.toFloat() * t.coerceIn(0f, 1f)))).coerceIn(0f, 1f)
+
+    private fun smoothIn(t: Float): Float =
+        (0.5f * (1f - cos(PI.toFloat() * t.coerceIn(0f, 1f)))).coerceIn(0f, 1f)
+
     fun evalVolumeGains(
         style: VolumeTransitionStyle,
         pRaw: Float,
@@ -766,22 +788,22 @@ object TransitionCurveMath {
                 cos(angle).coerceIn(0f, 1f) to sin(angle).coerceIn(0f, 1f)
             }
             VolumeTransitionStyle.OVERLAP -> {
-                val outEndCut = if (p >= 0.96f) 1f - (p - 0.96f) / 0.04f else 1f
-                outEndCut.coerceIn(0f, 1f) to 1f
+                val outEndCut = if (p >= 0.96f) smoothOut((p - 0.96f) / 0.04f) else 1f
+                outEndCut to 1f
             }
             VolumeTransitionStyle.FADE_IN_FADE_OUT -> {
-                val gA = if (p <= mid) 1f else 1f - ((p - mid) / (1f - mid)).coerceIn(0f, 1f)
-                val rawIn = if (p >= mid) 1f else (p / mid).coerceIn(0f, 1f)
+                val gA = if (p <= mid) 1f else smoothOut((p - mid) / (1f - mid))
+                val rawIn = if (p >= mid) 1f else smoothIn(p / mid)
                 val gB = if (p >= mid) 1f else (floorB + (1f - floorB) * rawIn).coerceIn(0f, 1f)
                 gA to gB
             }
             VolumeTransitionStyle.CUT_IN_FADE_OUT -> {
-                val gA = if (p <= mid) 1f else 1f - ((p - mid) / (1f - mid)).coerceIn(0f, 1f)
+                val gA = if (p <= mid) 1f else smoothOut((p - mid) / (1f - mid))
                 gA to 1f
             }
             VolumeTransitionStyle.FADE_IN_CUT_OUT -> {
-                val gA = if (p >= 0.97f) 1f - (p - 0.97f) / 0.03f else 1f
-                val rawIn = if (p >= mid) 1f else (p / mid).coerceIn(0f, 1f)
+                val gA = if (p >= 0.97f) smoothOut((p - 0.97f) / 0.03f) else 1f
+                val rawIn = if (p >= mid) 1f else smoothIn(p / mid)
                 val gB = if (p >= mid) 1f else (floorB + (1f - floorB) * rawIn).coerceIn(0f, 1f)
                 gA to gB
             }
@@ -789,19 +811,20 @@ object TransitionCurveMath {
                 if (p < mid) (1f to 0f) else (0f to 1f)
             }
             VolumeTransitionStyle.CROSSFADE -> {
-                (1f - p) to p
+                val s = smoothIn(p)
+                sqrt((1f - s).coerceAtLeast(0f)) to sqrt(s.coerceAtLeast(0f))
             }
             VolumeTransitionStyle.FADE_IN_FAST_OUT -> {
                 val dropStart = (1f - oneBarFrac * 1.15f).coerceIn(0.65f, 0.92f)
-                val gA = if (p < dropStart) 1f else 1f - ((p - dropStart) / (1f - dropStart)).coerceIn(0f, 1f)
-                val rawIn = if (p >= mid) 1f else (p / mid).coerceIn(0f, 1f)
+                val gA = if (p < dropStart) 1f else smoothOut((p - dropStart) / (1f - dropStart))
+                val rawIn = if (p >= mid) 1f else smoothIn(p / mid)
                 val gB = if (p >= mid) 1f else (floorB + (1f - floorB) * rawIn).coerceIn(0f, 1f)
                 gA to gB
             }
             VolumeTransitionStyle.FADE_IN_1_BAR_CUT_OUT -> {
                 val cutX = (1f - oneBarFrac).coerceIn(0.55f, 0.94f)
                 val gA = if (p < cutX) 1f else 0f
-                val rawIn = if (p >= mid) 1f else (p / mid).coerceIn(0f, 1f)
+                val rawIn = if (p >= mid) 1f else smoothIn(p / mid)
                 val gB = if (p >= mid) 1f else (floorB + (1f - floorB) * rawIn).coerceIn(0f, 1f)
                 gA to gB
             }
@@ -1454,6 +1477,14 @@ class DualDeckStudioEngine(
     private var pendingSavedTransitionEntity: PlaylistTransitionEntity? = null
     private var pendingSavedEdgeKey: MixEdgeKey? = null
     private var pendingAutoReevalEdgeKey: MixEdgeKey? = null
+    @Volatile
+    private var pendingAutoPlayEdgeKey: MixEdgeKey? = null
+    @Volatile
+    private var previewContinuousMode: Boolean = false
+    @Volatile
+    var onPreviewDeckBExhausted: ((TrackEntity, Long) -> Unit)? = null
+    @Volatile
+    var onPreviewRestartRequested: (() -> Unit)? = null
     private var preferredDeckAOffsetMs: Long? = null
     private var preferredDeckBOffsetMs: Long? = null
     private val pairSessionSeq = AtomicLong(0L)
@@ -1678,7 +1709,9 @@ class DualDeckStudioEngine(
             maxScrollZoneBMs = bounds.maxScrollZoneBMs,
             targetMaxScrollZoneAMs = bounds.targetMaxScrollZoneAMs,
             targetMaxScrollZoneBMs = bounds.targetMaxScrollZoneBMs,
-            barLockReason = barAvailability.lockReason
+            barLockReason = barAvailability.lockReason,
+            beatmatchAvailable = barAvailability.beatmatchAvailable,
+            beatmatchAdvisory = barAvailability.beatmatchAdvisory
         )
     }
 
@@ -1873,27 +1906,31 @@ class DualDeckStudioEngine(
         _state.update { it.copy(previewLoopEnabled = enabled) }
     }
 
+    private fun requestPreviewRestartFromLeadInLocked(prevState: StudioUiState) {
+        if (prevState.isPlaying) {
+            // Capture OLD preset BEFORE mutating _state so 22 ms fade-out never bursts the new preset
+            pendingFadeOutState.compareAndSet(null, prevState)
+            restartSeq.incrementAndGet()
+            _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f) }
+            _playheadState.update { it.copy(playheadFraction = 0f) }
+        }
+    }
+
     fun selectPreset(preset: TransitionPreset) {
-        val prevState: StudioUiState
         val wasPlaying: Boolean
         synchronized(playbackLock) {
             clearPendingAutoOrSavedLocked()
-            prevState = _state.value
+            val prevState = _state.value
             wasPlaying = prevState.isPlaying
             val snap = TransitionCurveMath.presetDefaults(preset, prevState).copy(
                 deckAOffsetMs = prevState.deckAOffsetMs,
                 deckBOffsetMs = prevState.deckBOffsetMs
             )
-            if (wasPlaying) {
-                // Capture OLD preset BEFORE mutating _state so 22 ms fade-out never bursts the new preset
-                pendingFadeOutState.compareAndSet(null, prevState)
-                restartSeq.incrementAndGet()
-            }
+            requestPreviewRestartFromLeadInLocked(prevState)
             applySnapshotWithHistory(snap)
-            if (wasPlaying) {
-                _state.update { it.copy(playheadFraction = 0f, crossfaderPos = 0f) }
-                _playheadState.update { it.copy(playheadFraction = 0f) }
-            }
+        }
+        if (!wasPlaying && previewContinuousMode) {
+            onPreviewRestartRequested?.invoke()
         }
     }
 
@@ -1945,6 +1982,7 @@ class DualDeckStudioEngine(
             } else {
                 TransitionCurveMath.snapOffsetToBeatGridMs(prefB, bpmB, 0L, nextBounds.deckBMaxOffsetMs)
             }
+            requestPreviewRestartFromLeadInLocked(cur)
             applySnapshotWithHistory(
                 currentSnapshot(cur).copy(
                     transitionBars = clampedBars,
@@ -1953,12 +1991,13 @@ class DualDeckStudioEngine(
                 )
             )
             frac = _state.value.playheadFraction
-            playing = _state.value.isPlaying
+            playing = cur.isPlaying
         }
-        if (playing) {
-            pendingSeekFraction.set(frac)
-        } else {
+        if (!playing) {
             positionDecksForTransitionFraction(frac)
+            if (previewContinuousMode) {
+                onPreviewRestartRequested?.invoke()
+            }
         }
     }
 
@@ -1969,46 +2008,102 @@ class DualDeckStudioEngine(
     }
 
     fun selectVolumeStyle(style: VolumeTransitionStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, volumeStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, volumeStyle = style))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectBassStyle(style: BassSwapStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, bassStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, bassStyle = style))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectEqStyle(style: EqTransitionStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, eqStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, eqStyle = style))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectFilterStyle(style: FilterTransitionStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, filterStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, filterStyle = style))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectEffectStyle(style: EffectTransitionStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, effectStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, effectStyle = style))
+        }
         if (style == EffectTransitionStyle.NONE) {
             pendingFxFlush.set(true)
         }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectLoopingStyle(style: LoopingTransitionStyle) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, loopingStyle = style))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, loopingStyle = style))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun selectLoopTarget(target: LoopTarget) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(preset = TransitionPreset.CUSTOM, loopTarget = target))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(preset = TransitionPreset.CUSTOM, loopTarget = target))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun setBeatmatchingEnabled(enabled: Boolean) {
-        synchronized(playbackLock) { clearPendingAutoOrSavedLocked() }
-        applySnapshotWithHistory(currentSnapshot().copy(beatmatchingEnabled = enabled))
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            clearPendingAutoOrSavedLocked()
+            val prev = _state.value
+            wasPlaying = prev.isPlaying
+            requestPreviewRestartFromLeadInLocked(prev)
+            applySnapshotWithHistory(currentSnapshot(prev).copy(beatmatchingEnabled = enabled))
+        }
+        if (!wasPlaying && previewContinuousMode) onPreviewRestartRequested?.invoke()
     }
 
     fun setCustomVolumeMidpoint(midpoint: Float) {
@@ -2149,6 +2244,8 @@ class DualDeckStudioEngine(
         positionDecksForTransitionFraction(0f)
         if (resumeIfWasPlaying) {
             startPlayback()
+        } else if (previewContinuousMode) {
+            onPreviewRestartRequested?.invoke()
         }
     }
 
@@ -2195,28 +2292,34 @@ class DualDeckStudioEngine(
             }
             snap.copy(deckBOffsetMs = snapped)
         }
-        applySnapshotWithHistory(updated)
+        val wasPlaying: Boolean
+        synchronized(playbackLock) {
+            wasPlaying = _state.value.isPlaying
+            requestPreviewRestartFromLeadInLocked(_state.value)
+            applySnapshotWithHistory(updated)
+        }
         val frac = _state.value.playheadFraction
-        if (_state.value.isPlaying) {
-            pendingSeekFraction.set(frac)
-        } else {
+        if (!wasPlaying) {
             positionDecksForTransitionFraction(frac)
+            if (previewContinuousMode) onPreviewRestartRequested?.invoke()
         }
     }
 
     fun resetDeckOffsets() {
         val st = _state.value
+        val wasPlaying: Boolean
         synchronized(playbackLock) {
             clearPendingAutoOrSavedLocked()
             preferredDeckAOffsetMs = 0L
             preferredDeckBOffsetMs = 0L
+            wasPlaying = st.isPlaying
+            requestPreviewRestartFromLeadInLocked(st)
+            applySnapshotWithHistory(currentSnapshot(st).copy(deckAOffsetMs = 0L, deckBOffsetMs = 0L))
         }
-        applySnapshotWithHistory(currentSnapshot(st).copy(deckAOffsetMs = 0L, deckBOffsetMs = 0L))
         val frac = _state.value.playheadFraction
-        if (_state.value.isPlaying) {
-            pendingSeekFraction.set(frac)
-        } else {
+        if (!wasPlaying) {
             positionDecksForTransitionFraction(frac)
+            if (previewContinuousMode) onPreviewRestartRequested?.invoke()
         }
     }
 
@@ -2265,7 +2368,8 @@ class DualDeckStudioEngine(
         fromTrack: TrackEntity,
         toTrack: TrackEntity,
         savedEntity: PlaylistTransitionEntity?,
-        region: String = "ID"
+        region: String = "ID",
+        autoPlay: Boolean = false
     ) {
         runCatching {
             Log.d("SpofyMixAudit", "onPairChange pairKey=${edgeKey.pairKey} from=${fromTrack.id} to=${toTrack.id}")
@@ -2336,6 +2440,8 @@ class DualDeckStudioEngine(
                 pendingSavedEdgeKey = null
                 pendingAutoReevalEdgeKey = edgeKey
             }
+            previewContinuousMode = autoPlay
+            pendingAutoPlayEdgeKey = if (autoPlay && (cachedBufA == null || cachedBufB == null)) edgeKey else null
             val cur = _state.value
             _state.value = normalizeStateForBuffers(
                 cur.copy(
@@ -2379,6 +2485,9 @@ class DualDeckStudioEngine(
         )
 
         if (cachedBufA != null && cachedBufB != null) {
+            if (autoPlay) {
+                startPlayback(withLeadIn = true)
+            }
             return
         }
 
@@ -2427,6 +2536,17 @@ class DualDeckStudioEngine(
                                 deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
                                 deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
                             )
+                            val shouldStartAuto = deckBBuffer != null && pendingAutoPlayEdgeKey == edgeKey
+                            if (shouldStartAuto) {
+                                pendingAutoPlayEdgeKey = null
+                            }
+                            shouldStartAuto
+                        } else {
+                            false
+                        }
+                    }.let { shouldStartAuto ->
+                        if (shouldStartAuto) {
+                            startPlayback(withLeadIn = true)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -2492,6 +2612,17 @@ class DualDeckStudioEngine(
                                 deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
                                 deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
                             )
+                            val shouldStartAuto = deckABuffer != null && pendingAutoPlayEdgeKey == edgeKey
+                            if (shouldStartAuto) {
+                                pendingAutoPlayEdgeKey = null
+                            }
+                            shouldStartAuto
+                        } else {
+                            false
+                        }
+                    }.let { shouldStartAuto ->
+                        if (shouldStartAuto) {
+                            startPlayback(withLeadIn = true)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -2692,6 +2823,8 @@ class DualDeckStudioEngine(
             pendingSeekFraction.set(null)
             pendingFxFlush.set(false)
             pendingFadeOutState.set(null)
+            pendingAutoPlayEdgeKey = null
+            previewContinuousMode = false
             clearPendingAutoOrSavedLocked()
             preferredDeckAOffsetMs = null
             preferredDeckBOffsetMs = null
@@ -2892,6 +3025,9 @@ class DualDeckStudioEngine(
             capturedToken = playTokenSeq.get()
             shouldGracefulFade = playThread?.isAlive == true && !stopRequested
             stopRequested = true
+            if (expectedToken == null) {
+                pendingAutoPlayEdgeKey = null
+            }
             playJob?.cancel()
             playJob = null
             threadToJoin = playThread
@@ -3007,6 +3143,11 @@ class DualDeckStudioEngine(
         bufB: DecodedDeckBuffer? = null
     ): Float {
         if (!st.beatmatchingEnabled) return 1.0f
+        if ((bufA != null && bufA.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID) ||
+            (bufB != null && bufB.analysis.beatGridConfidence < CuepointBeatAnalyzer.MIN_CONFIDENT_BEATGRID)
+        ) {
+            return 1.0f
+        }
         val bpmA = (st.deckABpmTenths ?: bufA?.analysis?.estimatedBpmTenths)?.toFloat() ?: return 1.0f
         val bpmB = (st.deckBBpmTenths ?: bufB?.analysis?.estimatedBpmTenths)?.toFloat() ?: return 1.0f
         if (bpmA <= 0f || bpmB <= 0f) return 1.0f
@@ -3128,7 +3269,7 @@ class DualDeckStudioEngine(
         }
     }
 
-    private fun startPlayback() = synchronized(startStopLock) {
+    internal fun startPlayback(withLeadIn: Boolean = previewContinuousMode) = synchronized(startStopLock) {
         if (deckABuffer == null && deckBBuffer == null) {
             _state.value = _state.value.copy(errorMessage = "Pilih minimal 1 track di Deck A atau B terlebih dahulu.")
             return@synchronized
@@ -3154,9 +3295,18 @@ class DualDeckStudioEngine(
         }
 
         val startState = _state.value
-        val (_, initialWinFrames) = computeTransitionWindowFrames(startState, deckABuffer, deckBBuffer)
+        val (initialAWinStart, initialWinFrames) = computeTransitionWindowFrames(startState, deckABuffer, deckBBuffer)
         val initialFraction = if (startState.playheadFraction >= 0.98f) 0f else startState.playheadFraction
+        val hasInitialBoth = deckABuffer != null && deckBBuffer != null
+        val initialLeadFrames = if (withLeadIn && hasInitialBoth && initialFraction <= 0.001f) {
+            min(initialAWinStart, ((PREVIEW_LEAD_IN_MS * TARGET_SAMPLE_RATE) / 1000L).toInt())
+        } else {
+            0
+        }
         positionDecksForTransitionFraction(initialFraction)
+        if (initialLeadFrames > 0) {
+            deckAFrameIdx = (initialAWinStart - initialLeadFrames).coerceAtLeast(0)
+        }
 
         val audioOut = createPlaybackAudioTrack()
         if (audioOut == null) {
@@ -3248,10 +3398,61 @@ class DualDeckStudioEngine(
             val wrapFadeLoopFrames = (TARGET_SAMPLE_RATE * 0.040f).toInt()
             val presetFadeOutFrames = (TARGET_SAMPLE_RATE * 0.022f).toInt()
             val presetFadeInFrames = (TARGET_SAMPLE_RATE * 0.022f).toInt()
-            var cursorFrames = (initialWinFrames * initialFraction).toInt()
+            val seamFadeTotalFrames = (TARGET_SAMPLE_RATE * 0.008f).toInt().coerceAtLeast(1)
+            val mainHandler = Handler(Looper.getMainLooper())
+            var cursorFrames = if (initialLeadFrames > 0) -initialLeadFrames else (initialWinFrames * initialFraction).toInt()
             var deckBPhasePos = deckBFrameIdx.toDouble()
             var lastRestartSeen = restartSeq.get()
             var fadeInRemaining = presetFadeInFrames
+            var inDeckBContinuation = false
+            var contHandoffFrameB = 0
+            var contOffsetB = 0
+            var lastMixSampleL = 0f
+            var lastMixSampleR = 0f
+            var cachedDecBRef: DecodedDeckBuffer? = null
+            var cachedBIntro = -1
+            var cachedTempoB = Float.NaN
+            var cachedLoopSpanB = -1
+            var cachedWrapFrames = -1
+            var cachedStretchedB: PitchPreservingTimeStretcher.StretchedDeckBSlice? = null
+            var stretchedBPos = 0
+
+            fun ensureStretchedB(
+                decB: DecodedDeckBuffer,
+                bufB: ShortArray,
+                bIntroStart: Int,
+                wrapFrames: Int,
+                tempoB: Float,
+                rawLoopSpanB: Int
+            ): PitchPreservingTimeStretcher.StretchedDeckBSlice {
+                val existing = cachedStretchedB
+                if (existing != null &&
+                    cachedDecBRef === decB &&
+                    cachedBIntro == bIntroStart &&
+                    abs(cachedTempoB - tempoB) < 0.0005f &&
+                    cachedLoopSpanB == rawLoopSpanB &&
+                    (rawLoopSpanB > 0 || wrapFrames <= cachedWrapFrames)
+                ) {
+                    return existing
+                }
+                val slice = PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
+                    bufB = bufB,
+                    bIntroStart = bIntroStart,
+                    neededOutputFrames = wrapFrames,
+                    tempoRatioB = tempoB,
+                    rawLoopSpanB = rawLoopSpanB,
+                    loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
+                    sampleRateHz = TARGET_SAMPLE_RATE
+                )
+                cachedDecBRef = decB
+                cachedBIntro = bIntroStart
+                cachedTempoB = tempoB
+                cachedLoopSpanB = rawLoopSpanB
+                cachedWrapFrames = wrapFrames
+                cachedStretchedB = slice
+                return slice
+            }
+
             var lastEmitNs = 0L
             val startWallNs = System.nanoTime()
             var writtenTotalFloats = 0L
@@ -3264,7 +3465,7 @@ class DualDeckStudioEngine(
             var lastWrapFrames = initialWinFrames
             var exitReason = "loop_exit"
             runCatching {
-                Log.d("SpofyMixAudit", "playbackStart bars=${startState.transitionBars} winFrames=$initialWinFrames initFrac=$initialFraction")
+                Log.d("SpofyMixAudit", "playbackStart bars=${startState.transitionBars} winFrames=$initialWinFrames initFrac=$initialFraction leadFrames=$initialLeadFrames")
             }
 
             fun renderAndWriteFadeOut(
@@ -3352,11 +3553,25 @@ class DualDeckStudioEngine(
                         val oldState = pendingFadeOutState.getAndSet(null) ?: st
                         val (_, oldWinFrames) = computeTransitionWindowFrames(oldState, decA, decB)
                         val oldFxTail = if (hasBoth) computeFxTailFrames(oldState, decA, decB) else 0
-                        renderAndWriteFadeOut(oldState, decA, decB, cursorFrames, oldWinFrames, oldFxTail, hasBoth)
+                        if (!inDeckBContinuation && cursorFrames >= 0) {
+                            renderAndWriteFadeOut(oldState, decA, decB, cursorFrames, oldWinFrames, oldFxTail, hasBoth)
+                        }
                         dspState.resetCrossfadeWrap()
-                        cursorFrames = 0
+                        inDeckBContinuation = false
+                        contOffsetB = 0
+                        val leadNow = if (previewContinuousMode && hasBoth) {
+                            min(aWinStart, ((PREVIEW_LEAD_IN_MS * TARGET_SAMPLE_RATE) / 1000L).toInt())
+                        } else {
+                            0
+                        }
+                        cursorFrames = -leadNow
                         positionDecksForTransitionFraction(0f)
+                        if (leadNow > 0) {
+                            deckAFrameIdx = (aWinStart - leadNow).coerceAtLeast(0)
+                        }
                         deckBPhasePos = deckBFrameIdx.toDouble()
+                        stretchedBPos = 0
+                        cachedStretchedB = null
                         fadeInRemaining = presetFadeInFrames
                         lastEmitNs = 0L
                         _playheadState.value = _playheadState.value.copy(
@@ -3369,11 +3584,16 @@ class DualDeckStudioEngine(
 
                     val seekFrac = pendingSeekFraction.getAndSet(null)
                     if (seekFrac != null) {
-                        renderAndWriteFadeOut(st, decA, decB, cursorFrames, winFrames, fxTailFrames, hasBoth)
+                        if (!inDeckBContinuation && cursorFrames >= 0) {
+                            renderAndWriteFadeOut(st, decA, decB, cursorFrames, winFrames, fxTailFrames, hasBoth)
+                        }
+                        inDeckBContinuation = false
+                        contOffsetB = 0
                         val safeF = (if (seekFrac.isFinite()) seekFrac else 0f).coerceIn(0f, 1f)
                         cursorFrames = (winFrames * safeF).roundToInt().coerceIn(0, winFrames)
                         positionDecksForTransitionFraction(safeF)
                         deckBPhasePos = deckBFrameIdx.toDouble()
+                        stretchedBPos = -1
                         dspState.resetCrossfadeWrap()
                         fadeInRemaining = presetFadeInFrames
                         lastEmitNs = 0L
@@ -3382,6 +3602,120 @@ class DualDeckStudioEngine(
 
                     if (pendingFxFlush.getAndSet(false)) {
                         dspState.flushFxTailBuffers()
+                    }
+
+                    // Phase 1: Dry Deck A lead-in (X seconds before transition start)
+                    if (hasBoth && !inDeckBContinuation && cursorFrames < 0) {
+                        val leadCount = min(blockFrames, -cursorFrames)
+                        val rawTrimA = 10.0.pow((st.deckATrimTenthsDb / 10.0) / 20.0).toFloat()
+                        val trimAGain = if (rawTrimA.isFinite()) rawTrimA else 1f
+                        for (i in 0 until leadCount) {
+                            val fa = (aWinStart + cursorFrames + i).coerceIn(0, max(0, framesA - 1))
+                            var aL = (bufA[fa * 2] / 32768f) * trimAGain
+                            var aR = (bufA[fa * 2 + 1] / 32768f) * trimAGain
+                            if (fadeInRemaining > 0) {
+                                val elapsed = presetFadeInFrames - fadeInRemaining + i
+                                if (elapsed in 0 until presetFadeInFrames) {
+                                    val t = elapsed.toFloat() / presetFadeInFrames.toFloat()
+                                    val g = (0.5f * (1f - cos(PI.toFloat() * t))).coerceIn(0f, 1f)
+                                    aL *= g
+                                    aR *= g
+                                }
+                            }
+                            outBlock[i * 2] = aL.coerceIn(-1f, 1f)
+                            outBlock[i * 2 + 1] = aR.coerceIn(-1f, 1f)
+                        }
+                        if (fadeInRemaining > 0) {
+                            fadeInRemaining = (fadeInRemaining - leadCount).coerceAtLeast(0)
+                        }
+                        cursorFrames += leadCount
+                        deckAFrameIdx = (aWinStart + cursorFrames).coerceIn(0, max(0, framesA - 1))
+                        val reqFloats = leadCount * 2
+                        val writtenLead = writeAudioOut(
+                            totalSamples = reqFloats,
+                            shouldAbort = { stopRequested || Thread.currentThread().isInterrupted || playTokenSeq.get() != myToken }
+                        )
+                        if (writtenLead < 0 || Thread.currentThread().isInterrupted) {
+                            exitReason = if (writtenLead < 0) "write_error_$writtenLead" else "interrupted"
+                            break
+                        }
+                        blocksWritten++
+                        writtenTotalFloats += writtenLead.toLong()
+                        val nowNs = System.nanoTime()
+                        if (nowNs - lastEmitNs >= 33_000_000L) {
+                            lastEmitNs = nowNs
+                            _playheadState.value = StudioPlayheadState(
+                                isPlaying = true,
+                                playheadFraction = 0f,
+                                deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                                deckBPositionMs = (bIntroStart * 1000L) / TARGET_SAMPLE_RATE
+                            )
+                        }
+                        continue
+                    }
+
+                    // Phase 3: Seamless dry Deck B continuation after Mix window completes
+                    if (inDeckBContinuation && bufB != null) {
+                        val remainingB = framesB - (contHandoffFrameB + contOffsetB)
+                        if (remainingB <= 0) {
+                            val posBMs = (framesB.toLong() * 1000L) / TARGET_SAMPLE_RATE
+                            val durBMs = resolvePreferredDurationMs(
+                                decB.sourceDurationMs,
+                                decB.track.durationMs,
+                                st.deckBTrack?.durationMs ?: 0L,
+                                decB.durationMs
+                            )
+                            if (TransitionCurveMath.shouldHandoffPreviewDeckBToExo(posBMs, durBMs)) {
+                                exitReason = "preview_handoff_exo"
+                                val targetTrack = st.deckBTrack ?: decB.track
+                                mainHandler.post { onPreviewDeckBExhausted?.invoke(targetTrack, posBMs) }
+                            } else {
+                                exitReason = "preview_deck_b_complete"
+                            }
+                            break
+                        }
+                        val contCount = min(blockFrames, remainingB)
+                        val rawTrimB = 10.0.pow((st.deckBTrimTenthsDb / 10.0) / 20.0).toFloat()
+                        val trimBGain = if (rawTrimB.isFinite()) rawTrimB else 1f
+                        for (i in 0 until contCount) {
+                            val fb = (contHandoffFrameB + contOffsetB + i).coerceIn(0, max(0, framesB - 1))
+                            var bL = (bufB[fb * 2] / 32768f) * trimBGain
+                            var bR = (bufB[fb * 2 + 1] / 32768f) * trimBGain
+                            val seamIdx = contOffsetB + i
+                            if (seamIdx < seamFadeTotalFrames) {
+                                val t = seamIdx.toFloat() / seamFadeTotalFrames.toFloat()
+                                val wOld = cos(t * (PI.toFloat() * 0.5f))
+                                val wNew = sin(t * (PI.toFloat() * 0.5f))
+                                bL = lastMixSampleL * wOld + bL * wNew
+                                bR = lastMixSampleR * wOld + bR * wNew
+                            }
+                            outBlock[i * 2] = bL.coerceIn(-1f, 1f)
+                            outBlock[i * 2 + 1] = bR.coerceIn(-1f, 1f)
+                        }
+                        contOffsetB += contCount
+                        deckBFrameIdx = (contHandoffFrameB + contOffsetB).coerceIn(0, max(0, framesB - 1))
+                        val reqFloats = contCount * 2
+                        val writtenCont = writeAudioOut(
+                            totalSamples = reqFloats,
+                            shouldAbort = { stopRequested || Thread.currentThread().isInterrupted || playTokenSeq.get() != myToken }
+                        )
+                        if (writtenCont < 0 || Thread.currentThread().isInterrupted) {
+                            exitReason = if (writtenCont < 0) "write_error_$writtenCont" else "interrupted"
+                            break
+                        }
+                        blocksWritten++
+                        writtenTotalFloats += writtenCont.toLong()
+                        val nowNs = System.nanoTime()
+                        if (nowNs - lastEmitNs >= 33_000_000L) {
+                            lastEmitNs = nowNs
+                            _playheadState.value = StudioPlayheadState(
+                                isPlaying = true,
+                                playheadFraction = 1f,
+                                deckAPositionMs = (deckAFrameIdx * 1000L) / TARGET_SAMPLE_RATE,
+                                deckBPositionMs = (deckBFrameIdx * 1000L) / TARGET_SAMPLE_RATE
+                            )
+                        }
+                        continue
                     }
 
                     val inFxTail = hasBoth && fxTailFrames > 0 && cursorFrames >= winFrames && cursorFrames < winFrames + fxTailFrames
@@ -3426,6 +3760,22 @@ class DualDeckStudioEngine(
                     val effSpanA = if (loopSpanA > 0) TransitionDspKernel.computeEffectiveLoopSpan(aWinStart, loopSpanA, framesA, isDeckB = false) else 0
                     val effSpanB = if (loopSpanB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, loopSpanB, framesB, isDeckB = true) else 0
                     val tempoB = computeDeckBTempoRatio(st, decA, decB)
+                    val stretchedB = if (hasBoth) {
+                        ensureStretchedB(decB, bufB, bIntroStart, wrapFrames, tempoB, loopSpanB)
+                    } else {
+                        null
+                    }
+                    val activeLoopBStretched = if (!inFxTail && stretchedB != null) stretchedB.loopSpanFrames else 0
+                    val effStretchedSpanB = if (activeLoopBStretched > 0 && stretchedB != null) {
+                        TransitionDspKernel.computeEffectiveLoopSpan(stretchedB.introStartFrame, activeLoopBStretched, stretchedB.frames, isDeckB = true)
+                    } else 0
+                    if (stretchedB != null && (stretchedBPos < 0 || cursorFrames == 0)) {
+                        stretchedBPos = if (effStretchedSpanB > 0) {
+                            stretchedB.introStartFrame + (cursorFrames.coerceAtLeast(0) % effStretchedSpanB)
+                        } else {
+                            (stretchedB.introStartFrame + cursorFrames.coerceAtLeast(0)).coerceIn(0, max(0, stretchedB.frames - 1))
+                        }
+                    }
                     val fxTailGain = if (!inFxTail || fxTailFrames <= 0) {
                         if (fxTailFrames > 0 && hasBoth && cursorFrames >= winFrames + fxTailFrames) 0f else 1f
                     } else {
@@ -3433,16 +3783,16 @@ class DualDeckStudioEngine(
                         if (tailPos < 0.8f) 1f else (0.5f * (1f + cos(PI.toFloat() * ((tailPos - 0.8f) / 0.2f)))).coerceIn(0f, 1f)
                     }
 
-                    val bInt = deckBPhasePos.toInt()
-                    val bFrac = (deckBPhasePos - bInt).toFloat()
+                    val bInt = stretchedB?.let { stretchedBPos } ?: deckBPhasePos.toInt()
+                    val bFrac = if (stretchedB != null) 0f else (deckBPhasePos - bInt).toFloat()
                     TransitionDspKernel.renderMixBlock(
                         bufA = bufA,
-                        bufB = bufB,
-                        framesA = framesA,
-                        framesB = framesB,
+                        bufB = stretchedB?.pcm44kStereo ?: bufB,
+                        framesA = stretchedB?.let { framesA } ?: framesA,
+                        framesB = stretchedB?.frames ?: framesB,
                         startFrameA = deckAFrameIdx,
                         startFrameB = bInt,
-                        tempoRatioB = tempoB,
+                        tempoRatioB = if (stretchedB != null) 1.0f else tempoB,
                         numFrames = renderFrames,
                         progress = progress,
                         st = st,
@@ -3450,16 +3800,20 @@ class DualDeckStudioEngine(
                         outInterleaved = outBlock,
                         loopStartFrameA = if (loopSpanA > 0) aWinStart else -1,
                         loopSpanFramesA = loopSpanA,
-                        loopStartFrameB = if (loopSpanB > 0) bIntroStart else -1,
-                        loopSpanFramesB = loopSpanB,
+                        loopStartFrameB = if (activeLoopBStretched > 0 && stretchedB != null) stretchedB.introStartFrame else if (loopSpanB > 0) bIntroStart else -1,
+                        loopSpanFramesB = if (stretchedB != null) activeLoopBStretched else loopSpanB,
                         inFxTail = inFxTail,
                         fxTailGain = fxTailGain,
                         startFrameBFrac = bFrac
                     )
 
-                    val tailFadeFrames = if (st.previewLoopEnabled) wrapFadeLoopFrames else endFadeOnceFrames
+                    val tailFadeFrames = when {
+                        previewContinuousMode && !st.previewLoopEnabled -> 0
+                        st.previewLoopEnabled -> wrapFadeLoopFrames
+                        else -> endFadeOnceFrames
+                    }
                     val applyFadeIn = fadeInRemaining > 0
-                    val applyFadeOut = hasBoth && (cursorFrames + renderFrames >= wrapFrames - tailFadeFrames)
+                    val applyFadeOut = hasBoth && tailFadeFrames > 0 && (cursorFrames + renderFrames >= wrapFrames - tailFadeFrames)
                     if (applyFadeIn || applyFadeOut) {
                         for (i in 0 until renderFrames) {
                             val g = computeEdgeFadeGain(
@@ -3477,6 +3831,10 @@ class DualDeckStudioEngine(
                     if (fadeInRemaining > 0) {
                         fadeInRemaining = (fadeInRemaining - renderFrames).coerceAtLeast(0)
                     }
+                    if (renderFrames > 0) {
+                        lastMixSampleL = outBlock[(renderFrames - 1) * 2]
+                        lastMixSampleR = outBlock[(renderFrames - 1) * 2 + 1]
+                    }
 
                     if (bufA != null && !inFxTail && (effSpanA > 0 || deckAFrameIdx < framesA)) {
                         deckAFrameIdx = if (effSpanA > 0) {
@@ -3486,6 +3844,7 @@ class DualDeckStudioEngine(
                             min(framesA, deckAFrameIdx + renderFrames)
                         }
                     }
+                    val prevCursor = cursorFrames
                     if (bufB != null && (effSpanB > 0 || deckBPhasePos < framesB.toDouble())) {
                         val advB = renderFrames.toDouble() * tempoB.toDouble()
                         deckBPhasePos = if (effSpanB > 0) {
@@ -3497,6 +3856,15 @@ class DualDeckStudioEngine(
                         deckBFrameIdx = deckBPhasePos.toInt().coerceIn(0, max(0, framesB - 1))
                     }
                     cursorFrames += renderFrames
+                    if (stretchedB != null) {
+                        stretchedBPos = if (prevCursor < winFrames && cursorFrames >= winFrames && stretchedB.loopSpanFrames > 0 && fxTailFrames > 0) {
+                            (stretchedB.introStartFrame + stretchedB.loopSpanFrames).coerceAtMost(stretchedB.frames)
+                        } else if (effStretchedSpanB > 0) {
+                            stretchedB.introStartFrame + (((stretchedBPos - stretchedB.introStartFrame) + renderFrames).coerceAtLeast(0) % effStretchedSpanB)
+                        } else {
+                            (stretchedBPos + renderFrames).coerceAtMost(stretchedB.frames)
+                        }
+                    }
 
                     if (stopRequested) {
                         // Avoid writing stale un-faded block after stop requested; loop top runs 22 ms fade-out
@@ -3564,15 +3932,35 @@ class DualDeckStudioEngine(
                     }
 
                     if (hasBoth) {
-                        when (computeAuditionEndBehavior(st.previewLoopEnabled, cursorFrames, wrapFrames)) {
+                        when (computeAuditionEndBehavior(st.previewLoopEnabled, cursorFrames, wrapFrames, continueSongB = previewContinuousMode)) {
                             AuditionStepAction.CONTINUE -> Unit
                             AuditionStepAction.LOOP_WRAP -> {
                                 cursorFrames = 0
                                 positionDecksForTransitionFraction(0f)
                                 deckBPhasePos = deckBFrameIdx.toDouble()
+                                stretchedBPos = cachedStretchedB?.introStartFrame ?: 0
                                 dspState.resetCrossfadeWrap()
                                 fadeInRemaining = presetFadeInFrames
                                 _playheadState.value = _playheadState.value.copy(playheadFraction = 0f)
+                                continue
+                            }
+                            AuditionStepAction.CONTINUE_DECK_B -> {
+                                val durBMs = decB?.let {
+                                    resolvePreferredDurationMs(it.sourceDurationMs, it.track.durationMs, st.deckBTrack?.durationMs ?: 0L, it.durationMs)
+                                } ?: 0L
+                                val handoffMs = computePlaylistHandoffPosBMs(
+                                    initialBFrame = bIntroStart,
+                                    playedFrames = wrapFrames.toLong(),
+                                    tempoB = tempoB,
+                                    durBMs = durBMs,
+                                    isIntroBLoopCleanComplete = loopSpanB > 0,
+                                    bIntroStart = bIntroStart,
+                                    rawLoopSpanB = loopSpanB,
+                                    fxTailFrames = fxTailFrames
+                                )
+                                contHandoffFrameB = ((handoffMs * TARGET_SAMPLE_RATE) / 1000L).toInt().coerceIn(0, max(0, framesB))
+                                contOffsetB = 0
+                                inDeckBContinuation = true
                                 continue
                             }
                             AuditionStepAction.STOP_AND_RESET -> {
@@ -3843,6 +4231,15 @@ class DualDeckStudioEngine(
         val rawLoopSpanB = if (st.loopTarget == LoopTarget.INTRO_B && loopSpan > 0 && framesB > bIntroStart) {
             min(loopSpan, framesB - bIntroStart)
         } else 0
+        val stretchedB = PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
+            bufB = bufB,
+            bIntroStart = bIntroStart,
+            neededOutputFrames = wrapFrames,
+            tempoRatioB = tempoB,
+            rawLoopSpanB = rawLoopSpanB,
+            loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
+            sampleRateHz = TARGET_SAMPLE_RATE
+        )
 
         val isIntroBLoopCleanComplete = rawLoopSpanB > 0
         val durBMs = decB.sourceDurationMs.takeIf { it > 0L }
@@ -3889,7 +4286,7 @@ class DualDeckStudioEngine(
         val outBlock = FloatArray(blockFrames * 2)
         var cursorFrames = 0
         var deckAIdx = aWinStart.coerceIn(0, max(0, framesA - 1))
-        var deckBPhasePos = bIntroStart.toDouble()
+        var stretchedBPos = stretchedB.introStartFrame
 
         while (cursorFrames < wrapFrames) {
             val inFxTail = fxTailFrames > 0 && cursorFrames >= winFrames && cursorFrames < wrapFrames
@@ -3904,20 +4301,18 @@ class DualDeckStudioEngine(
                 (1f - tailProg * tailProg).coerceIn(0f, 1f)
             } else 1f
             val activeLoopA = if (!inFxTail) rawLoopSpanA else 0
-            val activeLoopB = if (!inFxTail) rawLoopSpanB else 0
+            val activeLoopB = if (!inFxTail) stretchedB.loopSpanFrames else 0
             val effSpanA = if (activeLoopA > 0) TransitionDspKernel.computeEffectiveLoopSpan(aWinStart, activeLoopA, framesA, isDeckB = false) else 0
-            val effSpanB = if (activeLoopB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, activeLoopB, framesB, isDeckB = true) else 0
-            val bIntStart = deckBPhasePos.toInt()
-            val bFracStart = (deckBPhasePos - bIntStart).toFloat()
+            val effSpanB = if (activeLoopB > 0) TransitionDspKernel.computeEffectiveLoopSpan(stretchedB.introStartFrame, activeLoopB, stretchedB.frames, isDeckB = true) else 0
 
             TransitionDspKernel.renderMixBlock(
                 bufA = bufA,
-                bufB = bufB,
+                bufB = stretchedB.pcm44kStereo,
                 framesA = framesA,
-                framesB = framesB,
+                framesB = stretchedB.frames,
                 startFrameA = deckAIdx,
-                startFrameB = bIntStart,
-                tempoRatioB = tempoB,
+                startFrameB = stretchedBPos,
+                tempoRatioB = 1.0f,
                 numFrames = renderFrames,
                 progress = progress,
                 st = st,
@@ -3925,11 +4320,11 @@ class DualDeckStudioEngine(
                 outInterleaved = outBlock,
                 loopStartFrameA = if (activeLoopA > 0) aWinStart else -1,
                 loopSpanFramesA = activeLoopA,
-                loopStartFrameB = if (activeLoopB > 0) bIntroStart else -1,
+                loopStartFrameB = if (activeLoopB > 0) stretchedB.introStartFrame else -1,
                 loopSpanFramesB = activeLoopB,
                 inFxTail = inFxTail,
                 fxTailGain = fxTailGain,
-                startFrameBFrac = bFracStart
+                startFrameBFrac = 0f
             )
 
             // Short 6 ms fade-in avoids a step click if Mix begins mid-waveform inside Song A.
@@ -3951,13 +4346,12 @@ class DualDeckStudioEngine(
             } else {
                 (deckAIdx + renderFrames).coerceAtMost(framesA)
             }
-            val advB = renderFrames.toDouble() * tempoB.toDouble()
-            deckBPhasePos = if (prevCursor < winFrames && cursorFrames >= winFrames && rawLoopSpanB > 0 && fxTailFrames > 0) {
-                (bIntroStart + rawLoopSpanB).toDouble().coerceAtMost(framesB.toDouble())
+            stretchedBPos = if (prevCursor < winFrames && cursorFrames >= winFrames && stretchedB.loopSpanFrames > 0 && fxTailFrames > 0) {
+                (stretchedB.introStartFrame + stretchedB.loopSpanFrames).coerceAtMost(stretchedB.frames)
             } else if (effSpanB > 0) {
-                bIntroStart.toDouble() + (((deckBPhasePos - bIntroStart.toDouble()) + advB).coerceAtLeast(0.0) % effSpanB.toDouble())
+                stretchedB.introStartFrame + (((stretchedBPos - stretchedB.introStartFrame) + renderFrames).coerceAtLeast(0) % effSpanB)
             } else {
-                (deckBPhasePos + advB).coerceAtMost(framesB.toDouble())
+                (stretchedBPos + renderFrames).coerceAtMost(stretchedB.frames)
             }
         }
 
@@ -4202,6 +4596,23 @@ class DualDeckStudioEngine(
             val rawLoopSpanB = if (st.loopTarget == LoopTarget.INTRO_B && loopSpan > 0 && framesB > bIntroStart) {
                 min(loopSpan, framesB - bIntroStart)
             } else 0
+            val stretchedB = PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
+                bufB = bufB,
+                bIntroStart = bIntroStart,
+                neededOutputFrames = wrapFrames,
+                tempoRatioB = tempoB,
+                rawLoopSpanB = rawLoopSpanB,
+                loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
+                sampleRateHz = TARGET_SAMPLE_RATE
+            )
+            val initEffLoopB = if (stretchedB.loopSpanFrames > 0) {
+                TransitionDspKernel.computeEffectiveLoopSpan(stretchedB.introStartFrame, stretchedB.loopSpanFrames, stretchedB.frames, isDeckB = true)
+            } else 0
+            var stretchedBPos = if (initEffLoopB > 0) {
+                stretchedB.introStartFrame + (initialCursorFrames.coerceAtLeast(0) % initEffLoopB)
+            } else {
+                (stretchedB.introStartFrame + initialCursorFrames.coerceAtLeast(0)).coerceIn(0, max(0, stretchedB.frames - 1))
+            }
 
             fun ensureTrackStartedAndNotify() {
                 if (trackPlayStarted) return
@@ -4291,20 +4702,18 @@ class DualDeckStudioEngine(
                         (1f - tailProg * tailProg).coerceIn(0f, 1f)
                     } else 1f
                     val activeLoopA = if (!inFxTail) rawLoopSpanA else 0
-                    val activeLoopB = if (!inFxTail) rawLoopSpanB else 0
+                    val activeLoopB = if (!inFxTail) stretchedB.loopSpanFrames else 0
                     val effSpanA = if (activeLoopA > 0) TransitionDspKernel.computeEffectiveLoopSpan(aWinStart, activeLoopA, framesA, isDeckB = false) else 0
-                    val effSpanB = if (activeLoopB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, activeLoopB, framesB, isDeckB = true) else 0
-                    val bIntStart = deckBPhasePos.toInt()
-                    val bFracStart = (deckBPhasePos - bIntStart).toFloat()
+                    val effSpanB = if (activeLoopB > 0) TransitionDspKernel.computeEffectiveLoopSpan(stretchedB.introStartFrame, activeLoopB, stretchedB.frames, isDeckB = true) else 0
 
                     TransitionDspKernel.renderMixBlock(
                         bufA = bufA,
-                        bufB = bufB,
+                        bufB = stretchedB.pcm44kStereo,
                         framesA = framesA,
-                        framesB = framesB,
+                        framesB = stretchedB.frames,
                         startFrameA = deckAFrameIdx,
-                        startFrameB = bIntStart,
-                        tempoRatioB = tempoB,
+                        startFrameB = stretchedBPos,
+                        tempoRatioB = 1.0f,
                         numFrames = renderFrames,
                         progress = progress,
                         st = st,
@@ -4312,11 +4721,11 @@ class DualDeckStudioEngine(
                         outInterleaved = outBlock,
                         loopStartFrameA = if (activeLoopA > 0) aWinStart else -1,
                         loopSpanFramesA = activeLoopA,
-                        loopStartFrameB = if (activeLoopB > 0) bIntroStart else -1,
+                        loopStartFrameB = if (activeLoopB > 0) stretchedB.introStartFrame else -1,
                         loopSpanFramesB = activeLoopB,
                         inFxTail = inFxTail,
                         fxTailGain = fxTailGain,
-                        startFrameBFrac = bFracStart
+                        startFrameBFrac = 0f
                     )
 
                     if (fadeInRemaining > 0) {
@@ -4367,12 +4776,22 @@ class DualDeckStudioEngine(
                         (deckAFrameIdx + renderFrames).coerceAtMost(framesA)
                     }
                     val advB = renderFrames.toDouble() * tempoB.toDouble()
+                    val rawEffSpanB = if (activeLoopB > 0 && rawLoopSpanB > 0) {
+                        TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, rawLoopSpanB, framesB, isDeckB = true)
+                    } else 0
                     deckBPhasePos = if (prevCursor < winFrames && cursorFrames >= winFrames && rawLoopSpanB > 0 && fxTailFrames > 0) {
                         (bIntroStart + rawLoopSpanB).toDouble().coerceAtMost(framesB.toDouble())
-                    } else if (effSpanB > 0) {
-                        bIntroStart.toDouble() + (((deckBPhasePos - bIntroStart.toDouble()) + advB).coerceAtLeast(0.0) % effSpanB.toDouble())
+                    } else if (rawEffSpanB > 0) {
+                        bIntroStart.toDouble() + (((deckBPhasePos - bIntroStart.toDouble()) + advB).coerceAtLeast(0.0) % rawEffSpanB.toDouble())
                     } else {
                         (deckBPhasePos + advB).coerceAtMost(framesB.toDouble())
+                    }
+                    stretchedBPos = if (prevCursor < winFrames && cursorFrames >= winFrames && stretchedB.loopSpanFrames > 0 && fxTailFrames > 0) {
+                        (stretchedB.introStartFrame + stretchedB.loopSpanFrames).coerceAtMost(stretchedB.frames)
+                    } else if (effSpanB > 0) {
+                        stretchedB.introStartFrame + (((stretchedBPos - stretchedB.introStartFrame) + renderFrames).coerceAtLeast(0) % effSpanB)
+                    } else {
+                        (stretchedBPos + renderFrames).coerceAtMost(stretchedB.frames)
                     }
                     deckBFrameIdx = deckBPhasePos.toInt().coerceIn(0, max(0, framesB - 1))
 
@@ -4615,15 +5034,29 @@ class DualDeckStudioEngine(
         val outBlock = FloatArray(blockFrames * 2)
         val pcm16Bytes = ByteArray(blockFrames * 4)
         val dsp = TransitionDspKernel.TransitionDspState(TARGET_SAMPLE_RATE)
-        val effSpanB = if (loopSpanB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntro, loopSpanB, framesB, isDeckB = true) else 0
+        val exportStretchedB = PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
+            bufB = bufB.interleavedStereo44k,
+            bIntroStart = bIntro,
+            neededOutputFrames = winFrames + fxTailFrames,
+            tempoRatioB = tempoB,
+            rawLoopSpanB = loopSpanB,
+            loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
+            sampleRateHz = TARGET_SAMPLE_RATE
+        )
         val exportEndFadeFrames = (TARGET_SAMPLE_RATE * 0.022f).toInt()
         val exportFadeInFrames = (TARGET_SAMPLE_RATE * 0.015f).toInt()
-        var postLoopBaseB = bIntro.toDouble()
-        if (effSpanB > 0) {
-            // Keep Deck B phase seamless when exiting INTRO_B loop at winFrames (never skip past looped bars)
-            val endLoopRel = (winFrames.toDouble() * tempoB.toDouble()) % effSpanB.toDouble()
-            postLoopBaseB = bIntro.toDouble() + endLoopRel
-        }
+        val exportHandoffMs = computePlaylistHandoffPosBMs(
+            initialBFrame = bIntro,
+            playedFrames = (winFrames + fxTailFrames).toLong(),
+            tempoB = tempoB,
+            durBMs = bufB.sourceDurationMs.takeIf { it > 0L } ?: bufB.durationMs,
+            isIntroBLoopCleanComplete = loopSpanB > 0,
+            bIntroStart = bIntro,
+            rawLoopSpanB = loopSpanB,
+            fxTailFrames = fxTailFrames
+        )
+        val exportTailBaseB = ((exportHandoffMs * TARGET_SAMPLE_RATE) / 1000L).toInt().coerceIn(0, max(0, framesB - 1))
+        val fxEndCursorTotal = leadFramesA + winFrames + fxTailFrames
 
         FileOutputStream(targetWavFile).use { fos ->
             fos.write(ByteArray(44))
@@ -4652,22 +5085,7 @@ class DualDeckStudioEngine(
 
                 val posA = (aStart - leadFramesA + frameCursor).coerceAtLeast(0)
                 val inWindow = frameCursor >= leadFramesA && frameCursor < leadFramesA + winFrames
-                val exactPosB: Double
-                val posB: Int
-                val posBFrac: Float
-                if (frameCursor < leadFramesA) {
-                    exactPosB = Int.MAX_VALUE.toDouble()
-                    posB = Int.MAX_VALUE
-                    posBFrac = 0f
-                } else if (!inWindow && effSpanB > 0) {
-                    exactPosB = postLoopBaseB + (frameCursor - winEndCursor).toDouble() * tempoB.toDouble()
-                    posB = exactPosB.toInt()
-                    posBFrac = (exactPosB - posB).toFloat()
-                } else {
-                    exactPosB = bIntro.toDouble() + (frameCursor - leadFramesA).toDouble() * tempoB.toDouble()
-                    posB = exactPosB.toInt()
-                    posBFrac = (exactPosB - posB).toFloat()
-                }
+                val inDryTailB = frameCursor >= fxEndCursorTotal
                 val inFxTail = fxTailFrames > 0 &&
                     frameCursor >= leadFramesA + winFrames &&
                     frameCursor < leadFramesA + winFrames + fxTailFrames
@@ -4678,27 +5096,59 @@ class DualDeckStudioEngine(
                     if (tailPos < 0.8f) 1f else (0.5f * (1f + cos(PI.toFloat() * ((tailPos - 0.8f) / 0.2f)))).coerceIn(0f, 1f)
                 }
 
-                TransitionDspKernel.renderMixBlock(
-                    bufA = bufA.interleavedStereo44k,
-                    bufB = bufB.interleavedStereo44k,
-                    framesA = framesA,
-                    framesB = framesB,
-                    startFrameA = posA,
-                    startFrameB = posB,
-                    tempoRatioB = tempoB,
-                    numFrames = count,
-                    progress = progress,
-                    st = st,
-                    dsp = dsp,
-                    outInterleaved = outBlock,
-                    loopStartFrameA = if (inWindow && loopSpanA > 0) aStart else -1,
-                    loopSpanFramesA = if (inWindow) loopSpanA else 0,
-                    loopStartFrameB = if (inWindow && loopSpanB > 0) bIntro else -1,
-                    loopSpanFramesB = if (inWindow) loopSpanB else 0,
-                    inFxTail = inFxTail,
-                    fxTailGain = fxTailGain,
-                    startFrameBFrac = posBFrac
-                )
+                if (inDryTailB) {
+                    TransitionDspKernel.renderMixBlock(
+                        bufA = bufA.interleavedStereo44k,
+                        bufB = bufB.interleavedStereo44k,
+                        framesA = framesA,
+                        framesB = framesB,
+                        startFrameA = posA,
+                        startFrameB = exportTailBaseB + (frameCursor - fxEndCursorTotal),
+                        tempoRatioB = 1.0f,
+                        numFrames = count,
+                        progress = 1f,
+                        st = st,
+                        dsp = dsp,
+                        outInterleaved = outBlock,
+                        loopStartFrameA = -1,
+                        loopSpanFramesA = 0,
+                        loopStartFrameB = -1,
+                        loopSpanFramesB = 0,
+                        inFxTail = false,
+                        fxTailGain = 0f,
+                        startFrameBFrac = 0f
+                    )
+                } else {
+                    val useStretched = frameCursor >= leadFramesA
+                    val stretchedPosB = if (!useStretched) {
+                        Int.MAX_VALUE
+                    } else if (!inWindow && exportStretchedB.loopSpanFrames > 0) {
+                        exportStretchedB.introStartFrame + exportStretchedB.loopSpanFrames + (frameCursor - winEndCursor)
+                    } else {
+                        exportStretchedB.introStartFrame + (frameCursor - leadFramesA)
+                    }
+                    TransitionDspKernel.renderMixBlock(
+                        bufA = bufA.interleavedStereo44k,
+                        bufB = if (useStretched) exportStretchedB.pcm44kStereo else bufB.interleavedStereo44k,
+                        framesA = framesA,
+                        framesB = if (useStretched) exportStretchedB.frames else framesB,
+                        startFrameA = posA,
+                        startFrameB = stretchedPosB,
+                        tempoRatioB = 1.0f,
+                        numFrames = count,
+                        progress = progress,
+                        st = st,
+                        dsp = dsp,
+                        outInterleaved = outBlock,
+                        loopStartFrameA = if (inWindow && loopSpanA > 0) aStart else -1,
+                        loopSpanFramesA = if (inWindow) loopSpanA else 0,
+                        loopStartFrameB = if (inWindow && exportStretchedB.loopSpanFrames > 0) exportStretchedB.introStartFrame else -1,
+                        loopSpanFramesB = if (inWindow) exportStretchedB.loopSpanFrames else 0,
+                        inFxTail = inFxTail,
+                        fxTailGain = fxTailGain,
+                        startFrameBFrac = 0f
+                    )
+                }
                 val fadeInRem = (exportFadeInFrames - frameCursor).coerceAtLeast(0)
                 if (fadeInRem > 0 || frameCursor + count >= totalFrames - exportEndFadeFrames) {
                     for (i in 0 until count) {
@@ -5344,7 +5794,8 @@ class DualDeckStudioEngine(
 
     companion object {
         const val TARGET_SAMPLE_RATE = 44_100
-        const val AUDIO_BLOCK_FRAMES = 1024
+        const val AUDIO_BLOCK_FRAMES = 256
+        const val PREVIEW_LEAD_IN_MS = 3_000L
         const val MAX_MIX_RATIO = 0.15f
         const val MAX_TRANSITION_WINDOW_CAP_MS = 35_000L
         const val MAX_SCROLL_ZONE_RATIO = 0.50f
@@ -5619,10 +6070,12 @@ class DualDeckStudioEngine(
         internal fun computeAuditionEndBehavior(
             previewLoopEnabled: Boolean,
             cursorFrames: Int,
-            wrapFrames: Int
+            wrapFrames: Int,
+            continueSongB: Boolean = false
         ): AuditionStepAction = when {
             cursorFrames < wrapFrames -> AuditionStepAction.CONTINUE
             previewLoopEnabled -> AuditionStepAction.LOOP_WRAP
+            continueSongB -> AuditionStepAction.CONTINUE_DECK_B
             else -> AuditionStepAction.STOP_AND_RESET
         }
 

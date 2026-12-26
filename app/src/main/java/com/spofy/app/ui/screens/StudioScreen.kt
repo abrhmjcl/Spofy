@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
@@ -1323,9 +1324,34 @@ fun StudioScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = studioState.barLockReason ?: "Selisih BPM terlalu jauh atau beatgrid belum stabil",
+                            text = studioState.barLockReason ?: "Durasi lagu membatasi panjang transisi",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFFDE68A)
+                        )
+                    }
+                }
+                val beatmatchAdvisory = studioState.beatmatchAdvisory
+                if (beatmatchAdvisory != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1F2A38))
+                            .border(0.6.dp, Color(0xFF49ABD8).copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = Color(0xFF49ABD8),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = beatmatchAdvisory,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFDCEEF8)
                         )
                     }
                 }

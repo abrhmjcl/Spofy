@@ -97,19 +97,29 @@ class StudioMixRulesTest {
     }
 
     @Test
-    fun `allowedTransitionBars restricts to 2 and 4 on wide BPM ratio or unstable beatgrid`() {
+    fun `allowedTransitionBars soft-decouples 8 and 16 bars on wide BPM ratio or missing BPM`() {
         val matched = StudioUiState(deckABpmTenths = 1200, deckBBpmTenths = 1280)
         assertEquals(listOf(2, 4, 8, 16), DualDeckStudioEngine.allowedTransitionBars(matched))
+        assertTrue(TransitionCurveMath.evaluateBarAvailability(matched).beatmatchAvailable)
 
-        // 100 / 145 = 0.69 < 0.85
+        // 100 / 145 = 0.69 < 0.85 -> still allows 8/16 bars without beatmatch
         val wideDiff = StudioUiState(deckABpmTenths = 1000, deckBBpmTenths = 1450)
-        assertEquals(listOf(2, 4), DualDeckStudioEngine.allowedTransitionBars(wideDiff))
+        val wideAvail = TransitionCurveMath.evaluateBarAvailability(wideDiff)
+        assertEquals(listOf(2, 4, 8, 16), wideAvail.allowedBars)
+        assertFalse(wideAvail.beatmatchAvailable)
+        assertNotNull(wideAvail.beatmatchAdvisory)
 
         val missingBpm = StudioUiState(deckABpmTenths = null, deckBBpmTenths = 1200)
-        assertEquals(listOf(2, 4), DualDeckStudioEngine.allowedTransitionBars(missingBpm))
+        val missingAvail = TransitionCurveMath.evaluateBarAvailability(missingBpm)
+        assertEquals(listOf(2, 4, 8, 16), missingAvail.allowedBars)
+        assertFalse(missingAvail.beatmatchAvailable)
+        assertNotNull(missingAvail.beatmatchAdvisory)
 
         val outOfRangeBpm = StudioUiState(deckABpmTenths = 500, deckBBpmTenths = 1200)
-        assertEquals(listOf(2, 4), DualDeckStudioEngine.allowedTransitionBars(outOfRangeBpm))
+        val oorAvail = TransitionCurveMath.evaluateBarAvailability(outOfRangeBpm)
+        assertEquals(listOf(2, 4, 8, 16), oorAvail.allowedBars)
+        assertFalse(oorAvail.beatmatchAvailable)
+        assertNotNull(oorAvail.beatmatchAdvisory)
     }
 
     @Test
@@ -1281,29 +1291,32 @@ class StudioMixRulesTest {
         assertEquals(22_000L, partialState.transitionWindowMs)
         assertEquals(0L, partialState.deckAOffsetMs)
 
-        // Low beatgrid confidence locks 8/16 with clear Indonesian reason
+        // Low beatgrid confidence soft-decouples: 8/16 stay unlocked with advisory & beatmatch disabled
         val lowConfBufA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1190, confidence = 0.20f)
         val lowConfAvail = TransitionCurveMath.evaluateBarAvailability(
             StudioUiState(deckATrack = tA, deckBTrack = tB, deckABpmTenths = 1190, deckBBpmTenths = 1110),
             lowConfBufA,
             bufB
         )
-        assertEquals(listOf(2, 4), lowConfAvail.allowedBars)
-        assertTrue(lowConfAvail.lockReason?.contains("Beatgrid", ignoreCase = true) == true)
+        assertEquals(listOf(2, 4, 8, 16), lowConfAvail.allowedBars)
+        assertFalse(lowConfAvail.beatmatchAvailable)
+        assertTrue(lowConfAvail.beatmatchAdvisory?.contains("Beatgrid", ignoreCase = true) == true)
 
-        // Wide BPM ratio reports both BPMs in lock reason
+        // Wide BPM ratio unlocks 8/16 bars (no duration cap) with advisory naming both BPMs
         val ratioAvail = TransitionCurveMath.evaluateBarAvailability(
             StudioUiState(deckABpmTenths = 1000, deckBBpmTenths = 1450)
         )
-        assertEquals(listOf(2, 4), ratioAvail.allowedBars)
-        assertTrue(ratioAvail.lockReason?.contains("100") == true && ratioAvail.lockReason?.contains("145") == true)
+        assertEquals(listOf(2, 4, 8, 16), ratioAvail.allowedBars)
+        assertFalse(ratioAvail.beatmatchAvailable)
+        assertTrue(ratioAvail.beatmatchAdvisory?.contains("100") == true && ratioAvail.beatmatchAdvisory?.contains("145") == true)
 
-        // Missing BPM reports detection reason
+        // Missing BPM unlocks 8/16 bars with detection advisory
         val missingAvail = TransitionCurveMath.evaluateBarAvailability(
             StudioUiState(deckABpmTenths = null, deckBBpmTenths = 1200)
         )
-        assertEquals(listOf(2, 4), missingAvail.allowedBars)
-        assertTrue(missingAvail.lockReason?.contains("BPM belum terdeteksi", ignoreCase = true) == true)
+        assertEquals(listOf(2, 4, 8, 16), missingAvail.allowedBars)
+        assertFalse(missingAvail.beatmatchAvailable)
+        assertTrue(missingAvail.beatmatchAdvisory?.contains("BPM belum terdeteksi", ignoreCase = true) == true)
     }
 
     @Test
@@ -2005,5 +2018,153 @@ class StudioMixRulesTest {
         assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(180_000L, 175_000L, 8_000L, skipFade = false))
         assertFalse(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(6_000L, 0L, 4_000L, skipFade = false))
         assertTrue(com.spofy.app.ui.SpofyViewModel.shouldResetAutomixOnSeek(0L, 0L, 0L, skipFade = true))
+    }
+
+    @Test
+    fun `PitchPreservingTimeStretcher preserves 440Hz pitch across 0_88x and 1_12x speed scaling`() {
+        val sr = 44_100
+        val frames = sr * 2
+        val f0 = 440.0
+        val input = ShortArray(frames * 2)
+        for (i in 0 until frames) {
+            val s = (22_000.0 * kotlin.math.sin(2.0 * Math.PI * f0 * i / sr)).toInt().toShort()
+            input[i * 2] = s
+            input[i * 2 + 1] = s
+        }
+        fun estFreqHz(stereo: ShortArray): Double {
+            val n = stereo.size / 2
+            val start = n / 6
+            val end = n - n / 6
+            var zc = 0
+            for (i in start + 1 until end) {
+                val prev = stereo[(i - 1) * 2]
+                val cur = stereo[i * 2]
+                if ((prev < 0 && cur >= 0) || (prev > 0 && cur <= 0)) zc++
+            }
+            return (zc / 2.0) / ((end - start).toDouble() / sr.toDouble())
+        }
+
+        // Exact 1.0x passthrough returns identical samples
+        val pass = com.spofy.app.audio.dsp.PitchPreservingTimeStretcher.stretchPcm16Stereo(input, 0, frames, 1.0f, sr)
+        assertEquals(input.size, pass.size)
+        assertEquals(input[100], pass[100])
+
+        // NaN / 0-frame safety
+        assertEquals(0, com.spofy.app.audio.dsp.PitchPreservingTimeStretcher.stretchPcm16Stereo(input, 0, 0, Float.NaN, sr).size)
+
+        for (speed in listOf(0.88f, 1.12f)) {
+            val out = com.spofy.app.audio.dsp.PitchPreservingTimeStretcher.stretchPcm16Stereo(input, 0, frames, speed, sr)
+            val outFrames = out.size / 2
+            val actualRatio = frames.toDouble() / outFrames.toDouble()
+            assertTrue("Expected tempo ratio ~$speed, got $actualRatio", kotlin.math.abs(actualRatio - speed) < 0.04)
+            val hz = estFreqHz(out)
+            val cents = 1200.0 * kotlin.math.log2(hz / f0)
+            assertTrue("Pitch drifted $cents cents at speed=$speed (freq=$hz Hz)", kotlin.math.abs(cents) <= 15.0)
+        }
+    }
+
+    @Test
+    fun `renderPlaylistTransitionSplice preserves Deck B 440Hz pitch across 120 to 124 BPM splice and dry seam`() {
+        DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        try {
+            val sr = DualDeckStudioEngine.TARGET_SAMPLE_RATE
+            val frames30s = sr * 30
+            val pcmA = ShortArray(frames30s * 2) // silent Deck A so Deck B pitch is measured cleanly
+            val pcmB = ShortArray(frames30s * 2)
+            val f0 = 440.0
+            for (i in 0 until frames30s) {
+                val s = (20_000.0 * kotlin.math.sin(2.0 * Math.PI * f0 * i / sr)).toInt().toShort()
+                pcmB[i * 2] = s
+                pcmB[i * 2 + 1] = s
+            }
+            val tA = fakeStudioTrack("pitch-a", durMs = 30_000L, bpm = 1200)
+            val tB = fakeStudioTrack("pitch-b", durMs = 30_000L, bpm = 1240)
+            val bufA = fakeStudioBuf(tA, decodedMs = 30_000L, bpm = 1200, confidence = 0.9f).copy(interleavedStereo44k = pcmA, sourceDurationMs = 30_000L)
+            val bufB = fakeStudioBuf(tB, decodedMs = 30_000L, bpm = 1240, confidence = 0.9f).copy(interleavedStereo44k = pcmB, sourceDurationMs = 30_000L)
+            val engine = newTestEngine()
+            engine.seedDeckCacheForTest(tA.id, bufA)
+            engine.seedDeckCacheForTest(tB.id, bufB)
+            val edge = MixEdgeKey("pl-pitch", "p1", "p2")
+            engine.openEdgePair(TestScope(StandardTestDispatcher()), edge, tA, tB, null)
+            engine.selectPreset(TransitionPreset.FADE)
+            engine.setTransitionBars(2)
+            val plan = engine.renderPlaylistTransitionSplice(
+                edgeKey = edge,
+                toMediaUri = "file:///tmp/b.wav",
+                fullDurAMs = 30_000L
+            )
+            assertNotNull(plan)
+            val mixFrames = plan!!.mixTotalFrames44k
+            val start = (mixFrames * 0.55).toInt()
+            val end = (mixFrames * 0.90).toInt()
+            var zc = 0
+            for (i in start + 1 until end) {
+                val prev = plan.pcm44kStereo[(i - 1) * 2]
+                val cur = plan.pcm44kStereo[i * 2]
+                if ((prev < 0 && cur >= 0) || (prev > 0 && cur <= 0)) zc++
+            }
+            val hz = (zc / 2.0) / ((end - start).toDouble() / sr.toDouble())
+            val cents = 1200.0 * kotlin.math.log2(hz / f0)
+            assertTrue("Expected Deck B pitch within ±15 cents in 120->124 BPM splice, got $cents cents ($hz Hz)", kotlin.math.abs(cents) <= 15.0)
+        } finally {
+            DualDeckStudioEngine.clearSharedDeckCacheForTest()
+        }
+    }
+
+    @Test
+    fun `soft decouple disables beatmatch ratio on wide BPM or low confidence and keeps 8 16 bars open`() {
+        val engine = newTestEngine()
+        val tA = fakeStudioTrack("sd-a", durMs = 240_000L, bpm = 1000)
+        val tB = fakeStudioTrack("sd-b", durMs = 240_000L, bpm = 1450)
+        val bufA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1000, confidence = 0.9f)
+        val bufB = fakeStudioBuf(tB, decodedMs = 55_000L, bpm = 1450, confidence = 0.9f)
+        val wideSt = StudioUiState(deckATrack = tA, deckBTrack = tB, deckABpmTenths = 1000, deckBBpmTenths = 1450, beatmatchingEnabled = true)
+        assertEquals(1.0f, engine.computeDeckBTempoRatio(wideSt, bufA, bufB), 1e-5f)
+
+        val lowConfA = fakeStudioBuf(tA, decodedMs = 55_000L, bpm = 1200, confidence = 0.2f)
+        val okB = fakeStudioBuf(tB, decodedMs = 55_000L, bpm = 1240, confidence = 0.9f)
+        val closeSt = StudioUiState(deckABpmTenths = 1200, deckBBpmTenths = 1240, beatmatchingEnabled = true)
+        assertEquals(1.0f, engine.computeDeckBTempoRatio(closeSt, lowConfA, okB), 1e-5f)
+
+        assertEquals(
+            AuditionStepAction.CONTINUE_DECK_B,
+            DualDeckStudioEngine.computeAuditionEndBehavior(previewLoopEnabled = false, cursorFrames = 1000, wrapFrames = 1000, continueSongB = true)
+        )
+        assertEquals(
+            AuditionStepAction.LOOP_WRAP,
+            DualDeckStudioEngine.computeAuditionEndBehavior(previewLoopEnabled = true, cursorFrames = 1000, wrapFrames = 1000, continueSongB = true)
+        )
+    }
+
+    @Test
+    fun `style and bar changes trigger auto re-seek when playing while custom sliders do not`() {
+        val engine = newTestEngine()
+        val seq0 = engine.currentRestartSeqForTest()
+        engine.selectVolumeStyle(VolumeTransitionStyle.FADE_IN_FADE_OUT)
+        engine.selectEqStyle(EqTransitionStyle.THREE_BAND_FADE)
+        assertEquals("Must not restart while paused", seq0, engine.currentRestartSeqForTest())
+
+        engine.setPlayingStateForTest(true)
+        engine.selectVolumeStyle(VolumeTransitionStyle.CROSSFADE)
+        assertEquals(seq0 + 1L, engine.currentRestartSeqForTest())
+        engine.selectEqStyle(EqTransitionStyle.VOCAL_MID_DUCK)
+        assertEquals(seq0 + 2L, engine.currentRestartSeqForTest())
+        engine.selectFilterStyle(FilterTransitionStyle.LPF_IN_HPF_OUT)
+        assertEquals(seq0 + 3L, engine.currentRestartSeqForTest())
+        engine.selectEffectStyle(EffectTransitionStyle.ECHO_HALF_OUT_END)
+        assertEquals(seq0 + 4L, engine.currentRestartSeqForTest())
+        engine.setTransitionBars(4)
+        assertEquals(seq0 + 5L, engine.currentRestartSeqForTest())
+        engine.setCustomVolumeMidpoint(0.6f)
+        engine.setCustomEffectMix(0.75f)
+        assertEquals("Custom sliders must NOT trigger restart", seq0 + 5L, engine.currentRestartSeqForTest())
+    }
+
+    @Test
+    fun `shouldHandoffPreviewDeckBToExo skips short complete tracks and hands off capped buffers`() {
+        assertEquals(false, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(30_000L, 30_000L))
+        assertEquals(false, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(29_600L, 30_000L))
+        assertEquals(false, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(55_000L, 0L))
+        assertEquals(true, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(55_000L, 180_000L))
     }
 }

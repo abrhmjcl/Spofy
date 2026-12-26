@@ -282,4 +282,30 @@ class TransitionCurveMathTest {
         assertEquals(178_500L, bounds.targetMaxScrollZoneAMs)
         assertEquals(154_000L, bounds.targetMaxScrollZoneBMs)
     }
+
+    @Test
+    fun `crossfade and fade-in-fade-out use smooth cosine curves without -3dB dip or -2_0 slope knee`() {
+        assertEquals(256, DualDeckStudioEngine.AUDIO_BLOCK_FRAMES)
+
+        val (cxA0, cxB0) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.CROSSFADE, 0f, 8)
+        val (cxAM, cxBM) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.CROSSFADE, 0.5f, 8)
+        val (cxA1, cxB1) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.CROSSFADE, 1f, 8)
+        assertEquals(1f, cxA0, 1e-4f)
+        assertEquals(0f, cxB0, 1e-4f)
+        assertTrue("CROSSFADE midpoint energy must be >= 0.99, got ${cxAM * cxAM + cxBM * cxBM}", cxAM * cxAM + cxBM * cxBM >= 0.99f)
+        assertEquals(0f, cxA1, 1e-4f)
+        assertEquals(1f, cxB1, 1e-4f)
+
+        val dp = 0.01f
+        val (fa0, fb0) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.FADE_IN_FADE_OUT, 0.5f - dp, 8, midpointBias = 0.5f)
+        val (fa1, fb1) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.FADE_IN_FADE_OUT, 0.5f, 8, midpointBias = 0.5f)
+        val (fa2, fb2) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.FADE_IN_FADE_OUT, 0.5f + dp, 8, midpointBias = 0.5f)
+        val jumpA = kotlin.math.abs(((fa2 - fa1) / dp) - ((fa1 - fa0) / dp))
+        val jumpB = kotlin.math.abs(((fb2 - fb1) / dp) - ((fb1 - fb0) / dp))
+        assertTrue("FADE_IN_FADE_OUT slope knee A must be < 0.15, got $jumpA", jumpA < 0.15f)
+        assertTrue("FADE_IN_FADE_OUT slope knee B must be < 0.15, got $jumpB", jumpB < 0.15f)
+
+        val (ovA98, _) = TransitionCurveMath.evalVolumeGains(VolumeTransitionStyle.OVERLAP, 0.98f, 8)
+        assertEquals(0.5f, ovA98, 0.02f)
+    }
 }

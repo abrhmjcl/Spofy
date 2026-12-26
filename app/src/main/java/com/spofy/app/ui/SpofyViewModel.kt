@@ -803,6 +803,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val automixEdgeStates = mutableMapOf<String, AutomixTransitionState>()
     private var activeAutomixEdgeKey: String? = null
     private var automixFadeInUntilWallMs: Long = 0L
+    @Volatile private var isStudioPreviewContinuingOnExo: Boolean = false
+    private var previewContinuationHasSnapshot: Boolean = false
+    private var previewContinuationSavedTrack: TrackEntity? = null
+    private var previewContinuationSavedPosMs: Long = 0L
     private var activePlaylistBlendSec: Int = 10
     private var automixStageJob: Job? = null
     private var spliceArmJob: Job? = null
@@ -945,6 +949,31 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     abortPlaylistMixBridge("service_pause")
                     runCatching { mediaController?.pause() }
                     playbackStore.dispatch(PlaybackEvent.Pause)
+                }
+            }
+        }
+        studioEngine.onPreviewDeckBExhausted = { toTrack, posBMs ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (_activePlaylistTransitionContext.value == null) return@launch
+                if (!previewContinuationHasSnapshot) {
+                    previewContinuationHasSnapshot = true
+                    previewContinuationSavedTrack = _activeTrack.value
+                    previewContinuationSavedPosMs = _playbackPositionMs.value.coerceAtLeast(0L)
+                }
+                isStudioPreviewContinuingOnExo = true
+                pendingResumeTrackId = toTrack.id
+                pendingResumePositionMs = posBMs.coerceAtLeast(0L)
+                _activeTrack.value = toTrack
+                _playbackPositionMs.value = posBMs.coerceAtLeast(0L)
+                playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(toTrack.id, toTrack.durationMs))
+            }
+        }
+        studioEngine.onPreviewRestartRequested = {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (_activePlaylistTransitionContext.value == null) return@launch
+                if (isStudioPreviewContinuingOnExo) {
+                    stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = false)
+                    studioEngine.startPlayback(withLeadIn = true)
                 }
             }
         }
@@ -1141,6 +1170,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                 refreshSignalPath()
                             }
                             Player.STATE_ENDED -> {
+                                if (isStudioPreviewContinuingOnExo) {
+                                    isStudioPreviewContinuingOnExo = false
+                                    playbackStore.dispatch(PlaybackEvent.Pause)
+                                    return
+                                }
                                 advanceToNextTrack(fromCompletion = true)
                             }
                             Player.STATE_BUFFERING, Player.STATE_IDLE -> Unit
@@ -2500,7 +2534,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 val ctrlMediaId = mediaController?.currentMediaItem?.mediaId
                 val spliceInFlight = container.mixBridgeCoordinator.isSpliceActiveOrSplicing()
                 val needsColdReload = active != null && !spliceInFlight && (reloadId == active.id || ctrlMediaId != active.id)
-                if (needsColdReload && active != null) {
+                if (needsColdReload) {
                     if (reloadId == active.id) needsReloadTrackIdAfterBridgeAbort = null
                     pendingResumeTrackId = active.id
                     pendingResumePositionMs = _playbackPositionMs.value.coerceAtLeast(0L)
@@ -3392,7 +3426,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     val nowMs = System.currentTimeMillis()
                     if (automixFadeInUntilWallMs > 0L) {
                         if (automixFadeInUntilWallMs > nowMs) {
-                            pollDelayMs = 50L
+                            pollDelayMs = 20L
                             val remainIn = automixFadeInUntilWallMs - nowMs
                             val frac = (1f - remainIn / 1_500f).coerceIn(0.05f, 1f)
                             ctrl.volume = kotlin.math.sin(frac * (kotlin.math.PI / 2.0)).toFloat()
@@ -3845,7 +3879,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             ) {
                                 pollDelayMs = 80L
                             } else if (edgeInfo.fadeWindowMs > 0L && remainingMs in 1L..edgeInfo.fadeWindowMs) {
-                                pollDelayMs = 50L
+                                pollDelayMs = 20L
                                 val x = (remainingMs.toFloat() / edgeInfo.fadeWindowMs.toFloat()).coerceIn(0f, 1f)
                                 ctrl.volume = kotlin.math.sin(x * (kotlin.math.PI / 2.0)).toFloat().coerceAtLeast(0.05f)
                                 if (remainingMs <= 300L) {
@@ -4905,7 +4939,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         )
         val region = userPrefs.value.chartRegion
         if (knownSaved != null) {
-            studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, knownSaved, region)
+            studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, knownSaved, region, autoPlay = true)
         } else {
             transitionOpenJob = viewModelScope.launch {
                 val saved = withContext(Dispatchers.IO) {
@@ -4918,7 +4952,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 if (current?.edgeKey != ctx.edgeKey) {
                     return@launch
                 }
-                studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, saved, region)
+                studioEngine.openEdgePair(viewModelScope, edgeKey, fromTrack, toTrack, saved, region, autoPlay = true)
             }
         }
     }
@@ -4958,12 +4992,48 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         return entity
     }
 
+    private fun stopStudioPreviewExoContinuation(
+        restorePrevious: Boolean,
+        clearSnapshot: Boolean = restorePrevious
+    ) {
+        if (isStudioPreviewContinuingOnExo) {
+            isStudioPreviewContinuingOnExo = false
+            playbackStore.dispatch(PlaybackEvent.Pause)
+            runCatching { mediaController?.pause() }
+        }
+        if (restorePrevious && previewContinuationHasSnapshot) {
+            val savedTrack = previewContinuationSavedTrack
+            val savedPosMs = previewContinuationSavedPosMs
+            previewContinuationHasSnapshot = false
+            previewContinuationSavedTrack = null
+            previewContinuationSavedPosMs = 0L
+            pendingResumeTrackId = null
+            pendingResumePositionMs = 0L
+            _activeTrack.value = savedTrack
+            _playbackPositionMs.value = savedPosMs
+            if (savedTrack != null) {
+                needsReloadTrackIdAfterBridgeAbort = savedTrack.id
+            } else {
+                runCatching { mediaController?.clearMediaItems() }
+            }
+        } else if (clearSnapshot) {
+            previewContinuationHasSnapshot = false
+            previewContinuationSavedTrack = null
+            previewContinuationSavedPosMs = 0L
+        }
+    }
+
     fun disposeStudioPreview(reason: String = "unmount") {
         transitionOpenJob?.cancel()
+        stopStudioPreviewExoContinuation(restorePrevious = true, clearSnapshot = true)
         studioEngine.disposePreview(reason)
     }
 
     fun toggleStudioPreviewPlayback() {
+        if (isStudioPreviewContinuingOnExo) {
+            stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = false)
+            return
+        }
         if (!studioEngine.state.value.isPlaying) {
             val st = playbackStore.model.value.state
             if (st == PlaybackLifecycleState.PLAYING ||
@@ -4991,6 +5061,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         studioEngine.disposePreview("save")
+        stopStudioPreviewExoContinuation(restorePrevious = true, clearSnapshot = true)
         _activePlaylistTransitionContext.value = null
     }
 
@@ -5008,6 +5079,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         studioEngine.disposePreview("save_and_play")
+        stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = true)
         _activePlaylistTransitionContext.value = null
         val playlist = playlists.value.firstOrNull { it.id == ctx.playlistId }
         val blendSec = playlist?.blendDurationSec ?: 10
@@ -5029,6 +5101,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelPlaylistTransitionEdit() {
         transitionOpenJob?.cancel()
+        stopStudioPreviewExoContinuation(restorePrevious = true, clearSnapshot = true)
         studioEngine.disposePreview("cancel")
         _activePlaylistTransitionContext.value = null
     }
@@ -5761,6 +5834,9 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         prepareNextTrackJob?.cancel()
         setPlaylistMixBridging(false)
         container.onBridgePauseRequested = null
+        studioEngine.onPreviewDeckBExhausted = null
+        studioEngine.onPreviewRestartRequested = null
+        stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = true)
         container.mixBridgeCoordinator.onSpliceStartedMain = null
         container.mixBridgeCoordinator.onAutoTransitionToSplice = null
         container.mixBridgeCoordinator.onSpliceFinishedMain = null
