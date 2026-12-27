@@ -13,6 +13,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.spofy.app.data.db.CrossfadeCurve
+import com.spofy.app.data.remote.AlbumSummary
+import com.spofy.app.ui.LibraryCollectionLogic
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -25,6 +27,19 @@ data class FollowedArtist(
     val name: String,
     val browseId: String = "",
     val artworkUri: String? = null
+)
+
+@Immutable
+data class SavedAlbum(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val url: String,
+    val artworkUri: String? = null,
+    val trackCount: Long = 0L,
+    val category: String = "ALBUM",
+    val year: Int = 0,
+    val savedAtMs: Long = 0L
 )
 
 private val Context.spofyDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -49,6 +64,7 @@ data class UserPreferences(
     val profileAvatarAccent: Int = 0,
     val profileAvatarPath: String? = null,
     val followedArtists: List<FollowedArtist> = emptyList(),
+    val savedAlbums: List<SavedAlbum> = emptyList(),
     val offlineTrackOrder: List<String> = emptyList(),
     val lastPlayedTrackId: String? = null,
     val lastPlayedPositionMs: Long = 0L
@@ -75,6 +91,7 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_AVATAR_ACCENT = intPreferencesKey("profile_avatar_accent")
         val PROFILE_AVATAR_PATH = stringPreferencesKey("profile_avatar_path")
         val FOLLOWED_ARTISTS = stringPreferencesKey("followed_artists_json")
+        val SAVED_ALBUMS = stringPreferencesKey("saved_albums_json")
         val OFFLINE_TRACK_ORDER = stringPreferencesKey("offline_track_order_json")
         val LAST_PLAYED_TRACK_ID = stringPreferencesKey("last_played_track_id")
         val LAST_PLAYED_POSITION_MS = longPreferencesKey("last_played_position_ms")
@@ -118,6 +135,7 @@ class PreferencesRepository(private val context: Context) {
             profileAvatarAccent = (prefs[Keys.PROFILE_AVATAR_ACCENT] ?: 0).coerceIn(0, 5),
             profileAvatarPath = prefs[Keys.PROFILE_AVATAR_PATH]?.trim()?.takeIf { it.isNotBlank() },
             followedArtists = decodeFollowedArtists(prefs[Keys.FOLLOWED_ARTISTS]),
+            savedAlbums = decodeSavedAlbums(prefs[Keys.SAVED_ALBUMS]),
             offlineTrackOrder = decodeStringList(prefs[Keys.OFFLINE_TRACK_ORDER]),
             lastPlayedTrackId = prefs[Keys.LAST_PLAYED_TRACK_ID]?.trim()?.takeIf { it.isNotBlank() },
             lastPlayedPositionMs = (prefs[Keys.LAST_PLAYED_POSITION_MS] ?: 0L).coerceAtLeast(0L)
@@ -243,6 +261,74 @@ class PreferencesRepository(private val context: Context) {
             )
         }
         context.spofyDataStore.edit { it[Keys.FOLLOWED_ARTISTS] = arr.toString() }
+    }
+
+    suspend fun toggleSavedAlbum(
+        album: AlbumSummary,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        var added = false
+        context.spofyDataStore.edit { prefs ->
+            val current = decodeSavedAlbums(prefs[Keys.SAVED_ALBUMS])
+            val (updated, wasAdded) = LibraryCollectionLogic.toggleSavedAlbum(current, album, nowMs)
+            added = wasAdded
+            prefs[Keys.SAVED_ALBUMS] = encodeSavedAlbums(updated)
+        }
+        return added
+    }
+
+    suspend fun removeSavedAlbum(album: SavedAlbum) {
+        context.spofyDataStore.edit { prefs ->
+            val current = decodeSavedAlbums(prefs[Keys.SAVED_ALBUMS])
+            val updated = LibraryCollectionLogic.removeSavedAlbum(current, album)
+            prefs[Keys.SAVED_ALBUMS] = encodeSavedAlbums(updated)
+        }
+    }
+
+    private fun encodeSavedAlbums(albums: List<SavedAlbum>): String {
+        val clean = LibraryCollectionLogic.normalizeSavedAlbums(albums, maxCount = 200)
+        val arr = JSONArray()
+        clean.forEach { album ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", album.id)
+                    put("title", album.title)
+                    put("artist", album.artist)
+                    put("url", album.url)
+                    if (!album.artworkUri.isNullOrBlank()) put("artworkUri", album.artworkUri)
+                    put("trackCount", album.trackCount)
+                    put("category", album.category)
+                    put("year", album.year)
+                    put("savedAtMs", album.savedAtMs)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSavedAlbums(raw: String?): List<SavedAlbum> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val parsed = ArrayList<SavedAlbum>(minOf(arr.length(), 200))
+            for (i in 0 until minOf(arr.length(), 200)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parsed.add(
+                    SavedAlbum(
+                        id = obj.optString("id", ""),
+                        title = obj.optString("title", ""),
+                        artist = obj.optString("artist", ""),
+                        url = obj.optString("url", ""),
+                        artworkUri = obj.optString("artworkUri", "").takeIf { it.isNotBlank() },
+                        trackCount = obj.optLong("trackCount", 0L),
+                        category = obj.optString("category", "ALBUM"),
+                        year = obj.optInt("year", 0),
+                        savedAtMs = obj.optLong("savedAtMs", 0L)
+                    )
+                )
+            }
+            LibraryCollectionLogic.normalizeSavedAlbums(parsed, maxCount = 200)
+        }.getOrDefault(emptyList())
     }
 
     private fun decodeFollowedArtists(raw: String?): List<FollowedArtist> {

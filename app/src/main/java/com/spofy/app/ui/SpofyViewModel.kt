@@ -72,6 +72,7 @@ import com.spofy.app.data.db.TopArtistRow
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.db.escapeSqlLike
 import com.spofy.app.data.preferences.FollowedArtist
+import com.spofy.app.data.preferences.SavedAlbum
 import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.data.remote.ArtistSummary
@@ -451,7 +452,8 @@ data class SearchUiState(
     val detailTracks: List<TrackEntity> = emptyList(),
     val detailReleases: List<AlbumSummary> = emptyList(),
     val detailFeaturedPlaylists: List<AlbumSummary> = emptyList(),
-    val detailLoading: Boolean = false
+    val detailLoading: Boolean = false,
+    val detailAlbum: AlbumSummary? = null
 )
 
 @Immutable
@@ -755,6 +757,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     val top50State: StateFlow<CategoryHubUiState?> = _top50State.asStateFlow()
     private var top50Job: Job? = null
     private var homeChartsJob: Job? = null
+    private var albumLookupJob: Job? = null
 
     val studioState: StateFlow<StudioUiState> = studioEngine.state
     val studioPlayheadState: StateFlow<StudioPlayheadState> = studioEngine.playheadState
@@ -1817,6 +1820,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAlbumDetail(album: AlbumSummary) {
+        albumLookupJob?.cancel()
+        val parentArtist = _searchState.value.detailTitle.takeIf { _searchState.value.detailIsArtist }
+        val resolvedAlbum = album.copy(
+            artist = LibraryCollectionLogic.resolveAlbumArtistForSave(album, parentArtistName = parentArtist)
+        )
         if (_searchState.value.detailTitle != null && _searchState.value.detailIsArtist) {
             detailBackStack.addLast(_searchState.value)
         }
@@ -1824,18 +1832,19 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         val gen = ++detailRequestGen
         detailJob = viewModelScope.launch {
             _searchState.value = _searchState.value.copy(
-                detailTitle = album.title,
+                detailTitle = resolvedAlbum.title,
                 detailSubtitle = album.artist,
-                detailArtworkUri = album.artworkUri,
+                detailArtworkUri = resolvedAlbum.artworkUri,
                 detailIsArtist = false,
                 detailDescription = "",
                 detailTracks = emptyList(),
                 detailReleases = emptyList(),
                 detailFeaturedPlaylists = emptyList(),
-                detailLoading = true
+                detailLoading = true,
+                detailAlbum = resolvedAlbum
             )
             val tracksResult = runCatching {
-                ytClient.fetchAlbumOrPlaylistTracks(album.url, userPrefs.value.chartRegion)
+                ytClient.fetchAlbumOrPlaylistTracks(resolvedAlbum.url, userPrefs.value.chartRegion)
             }.onFailure { err ->
                 if (err is CancellationException) throw err
             }
@@ -1846,9 +1855,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         runCatching { dao.upsertTracksPreservingMeta(tracks) }
                     }
                 }
+                val finalAlbum = if (resolvedAlbum.artist.isBlank() && tracks.isNotEmpty()) {
+                    resolvedAlbum.copy(
+                        artist = LibraryCollectionLogic.resolveAlbumArtistForSave(
+                            resolvedAlbum,
+                            parentArtistName = parentArtist,
+                            tracks = tracks
+                        )
+                    )
+                } else {
+                    resolvedAlbum
+                }
                 _searchState.value = _searchState.value.copy(
                     detailTracks = tracks,
-                    detailLoading = false
+                    detailLoading = false,
+                    detailAlbum = finalAlbum
                 )
             }.onFailure {
                 _searchState.value = _searchState.value.copy(detailLoading = false)
@@ -1858,6 +1879,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openArtistDetail(artist: ArtistSummary) {
+        albumLookupJob?.cancel()
         recordRecentArtist(artist)
         detailBackStack.clear()
         detailJob?.cancel()
@@ -1873,7 +1895,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 detailTracks = emptyList(),
                 detailReleases = emptyList(),
                 detailFeaturedPlaylists = emptyList(),
-                detailLoading = true
+                detailLoading = true,
+                detailAlbum = null
             )
             val profileResult = runCatching {
                 ytClient.fetchArtistProfile(
@@ -2052,6 +2075,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        albumLookupJob?.cancel()
         detailJob?.cancel()
         val gen = ++detailRequestGen
         detailJob = viewModelScope.launch {
@@ -2064,7 +2088,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 detailTracks = emptyList(),
                 detailReleases = emptyList(),
                 detailFeaturedPlaylists = emptyList(),
-                detailLoading = true
+                detailLoading = true,
+                detailAlbum = null
             )
             val region = userPrefs.value.chartRegion
             val foundArtist = try {
@@ -2130,6 +2155,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSearchDetail() {
+        albumLookupJob?.cancel()
         detailRequestGen++
         detailJob?.cancel()
         val prev = detailBackStack.removeLastOrNull()
@@ -2146,8 +2172,64 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             detailTracks = emptyList(),
             detailReleases = emptyList(),
             detailFeaturedPlaylists = emptyList(),
-            detailLoading = false
+            detailLoading = false,
+            detailAlbum = null
         )
+    }
+
+    fun toggleSaveAlbum(album: AlbumSummary) {
+        viewModelScope.launch {
+            val added = prefsRepo.toggleSavedAlbum(album, System.currentTimeMillis())
+            showBanner(
+                if (added) "Album \"${album.title}\" disimpan ke Koleksi"
+                else "Album \"${album.title}\" dihapus dari Koleksi"
+            )
+        }
+    }
+
+    fun removeSavedAlbum(album: SavedAlbum) {
+        viewModelScope.launch {
+            prefsRepo.removeSavedAlbum(album)
+            showBanner("Album \"${album.title}\" dihapus dari Koleksi")
+        }
+    }
+
+    fun openAlbumFromTrack(track: TrackEntity, fallbackQueue: List<TrackEntity> = emptyList()) {
+        val queue = fallbackQueue.ifEmpty { listOf(track) }
+        val target = LibraryCollectionLogic.buildLikedAlbumTarget(track)
+        if (target == null) {
+            playTrack(track, queue)
+            return
+        }
+        val (albumTitle, artistName) = target
+        val savedMatch = LibraryCollectionLogic.findMatchingSavedAlbum(
+            userPrefs.value.savedAlbums,
+            albumTitle,
+            artistName
+        )
+        if (savedMatch != null) {
+            openAlbumDetail(LibraryCollectionLogic.toAlbumSummary(savedMatch))
+            return
+        }
+        albumLookupJob?.cancel()
+        albumLookupJob = viewModelScope.launch {
+            val match = runCatching {
+                val res = ytClient.search(
+                    "$albumTitle $artistName",
+                    SearchFilterMode.ALBUMS,
+                    userPrefs.value.chartRegion
+                )
+                LibraryCollectionLogic.pickBestAlbumMatch(res.albums, albumTitle, artistName)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }.getOrNull()
+            if (!isActive) return@launch
+            if (match != null) {
+                openAlbumDetail(match)
+            } else {
+                playTrack(track, queue)
+            }
+        }
     }
 
     fun playTrack(
@@ -5817,6 +5899,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         translateJob?.cancel()
         homeRecsJob?.cancel()
         homeChartsJob?.cancel()
+        albumLookupJob?.cancel()
         top50Job?.cancel()
         suggestionsJob?.cancel()
         progressJob?.cancel()

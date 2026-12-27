@@ -148,6 +148,7 @@ fun HomeScreen(
     onOpenTrackActions: (TrackEntity) -> Unit,
     onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
     onOpenAlbum: (AlbumSummary) -> Unit = {},
+    onOpenLikedAlbum: (TrackEntity, List<TrackEntity>) -> Unit = onPlayTrack,
     onOpenPlaylist: (String) -> Unit = {},
     onOpenRecents: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
@@ -237,11 +238,12 @@ fun HomeScreen(
                 if (cleanAlbum.isBlank()) continue
                 val key = "${cleanAlbum.lowercase()}|${cleanArtist.lowercase()}"
                 if (seen.add(key)) {
-                    add(tr.copy(album = cleanAlbum))
+                    add(tr to cleanAlbum)
                 }
             }
         }
     }
+    val likedAlbumTracks = remember(likedAlbums) { likedAlbums.map { it.first } }
     val resolvedMoreLikeSections = remember(
         homeState.moreLikeSections,
         homeState.moreLikeArtistName,
@@ -749,14 +751,14 @@ fun HomeScreen(
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         items(
                                             items = likedAlbums,
-                                            key = { "hla_${it.id}" },
+                                            key = { "hla_${it.first.id}" },
                                             contentType = { "liked_album_card" }
-                                        ) { tr ->
+                                        ) { (tr, displayAlbum) ->
                                             val isCurrent = tr.id == activeTrackId
                                             Column(
                                                 modifier = Modifier
                                                     .width(158.dp)
-                                                    .clickable { onPlayTrack(tr, likedAlbums) },
+                                                    .clickable { onOpenLikedAlbum(tr, likedAlbumTracks) },
                                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Box(
@@ -769,11 +771,11 @@ fun HomeScreen(
                                                     if (tr.artworkUri.isNullOrBlank()) {
                                                         Icon(Icons.Rounded.Album, null, tint = colors.textSecondary, modifier = Modifier.size(34.dp))
                                                     } else {
-                                                        SpofyArtworkImage(tr.artworkUri, tr.album, Modifier.fillMaxSize(), 158.dp)
+                                                        SpofyArtworkImage(tr.artworkUri, displayAlbum, Modifier.fillMaxSize(), 158.dp)
                                                     }
                                                 }
                                                 Text(
-                                                    text = tr.album,
+                                                    text = displayAlbum,
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                                     color = if (isCurrent) colors.accentPrimary else colors.textPrimary,
                                                     maxLines = 1,

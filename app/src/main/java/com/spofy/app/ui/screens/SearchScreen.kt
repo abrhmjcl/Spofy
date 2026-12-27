@@ -122,9 +122,11 @@ import coil.compose.AsyncImage
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.preferences.SavedAlbum
 import com.spofy.app.data.remote.AlbumSummary
 import com.spofy.app.data.remote.ArtistSummary
 import com.spofy.app.ui.CategoryHubUiState
+import com.spofy.app.ui.LibraryCollectionLogic
 import com.spofy.app.ui.RecentSearchEntry
 import com.spofy.app.ui.SearchUiState
 import com.spofy.app.ui.components.EmptyStateCard
@@ -182,6 +184,8 @@ fun SearchScreen(
     onOpenTrackActions: (TrackEntity) -> Unit,
     onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
     onSetFavoriteTracks: (List<TrackEntity>, Boolean) -> Unit = { _, _ -> },
+    savedAlbums: List<SavedAlbum> = emptyList(),
+    onToggleSaveAlbum: (AlbumSummary) -> Unit = {},
     onToggleFavoriteRecent: (RecentSearchEntry) -> Unit = {},
     savedTrackIds: Set<String> = favoriteTrackIds,
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
@@ -1062,6 +1066,8 @@ fun SearchScreen(
             onOpenTrackActions = onOpenTrackActions,
             onToggleFavoriteTrack = onToggleFavoriteTrack,
             onSetFavoriteTracks = onSetFavoriteTracks,
+            savedAlbums = savedAlbums,
+            onToggleSaveAlbum = onToggleSaveAlbum,
             onOpenSaveToPlaylist = onOpenSaveToPlaylist,
             onOpenAlbum = onOpenAlbum,
             onOpenArtistByName = onOpenArtistByName
@@ -1082,6 +1088,8 @@ fun SearchDetailModalSheet(
     savedTrackIds: Set<String> = favoriteTrackIds,
     onToggleFavoriteTrack: (TrackEntity) -> Unit = {},
     onSetFavoriteTracks: (List<TrackEntity>, Boolean) -> Unit = { _, _ -> },
+    savedAlbums: List<SavedAlbum> = emptyList(),
+    onToggleSaveAlbum: (AlbumSummary) -> Unit = {},
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavoriteTrack,
     onOpenArtistByName: (String) -> Unit = {},
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit = {},
@@ -1851,7 +1859,10 @@ fun SearchDetailModalSheet(
                         .ifBlank { "Album" }
                 }
             }
-            val allLiked = uniqueDetailTracks.isNotEmpty() && uniqueDetailTracks.all { it.id in favoriteTrackIds }
+            val detailAlbum = state.detailAlbum
+            val isAlbumSaved = remember(savedAlbums, detailAlbum) {
+                LibraryCollectionLogic.isAlbumSaved(savedAlbums, detailAlbum)
+            }
             val stickyBg = if (isDark) heroTint.copy(alpha = 0.96f) else colors.surface
             val heroFg = if (heroTint.luminance() < 0.48f) Color.White else colors.textPrimary
             val stickyFg = if (isDark || stickyBg.luminance() < 0.45f) Color.White else colors.textPrimary
@@ -2030,15 +2041,15 @@ fun SearchDetailModalSheet(
                                         }
                                         IconButton(
                                             onClick = {
-                                                onSetFavoriteTracks(uniqueDetailTracks, !allLiked)
+                                                detailAlbum?.let(onToggleSaveAlbum)
                                             },
-                                            enabled = uniqueDetailTracks.isNotEmpty(),
+                                            enabled = detailAlbum != null,
                                             modifier = Modifier.size(44.dp)
                                         ) {
                                             Icon(
-                                                imageVector = if (allLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                                                contentDescription = if (allLiked) "Hapus dari Lagu yang Disukai" else "Simpan semua lagu ke Favorit",
-                                                tint = if (allLiked) colors.accentPrimary else colors.textSecondary,
+                                                imageVector = if (isAlbumSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                                contentDescription = if (isAlbumSaved) "Hapus album dari Koleksi" else "Simpan album ke Koleksi",
+                                                tint = if (isAlbumSaved) colors.accentPrimary else colors.textSecondary,
                                                 modifier = Modifier.size(26.dp)
                                             )
                                         }

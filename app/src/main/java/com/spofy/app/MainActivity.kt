@@ -827,6 +827,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             saveToPlaylistTargetTrack = it
                                         },
                                         onOpenAlbum = viewModel::openAlbumDetail,
+                                        onOpenLikedAlbum = viewModel::openAlbumFromTrack,
                                         onOpenPlaylist = { plId ->
                                             libraryInitialSubTab = 0
                                             selectedTabIndex = SpofyTab.LIBRARY.ordinal
@@ -879,6 +880,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         },
                                         onToggleFavoriteTrack = viewModel::toggleFavorite,
                                         onSetFavoriteTracks = viewModel::setFavoritesBatch,
+                                        savedAlbums = prefs.savedAlbums,
+                                        onToggleSaveAlbum = viewModel::toggleSaveAlbum,
                                         savedTrackIds = savedTrackIds,
                                         browseArtworks = browseArtworks,
                                         onOpenSaveToPlaylist = {
@@ -901,6 +904,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                         selectedPlaylistTracks = selectedPlaylistTracks,
                                         playlistTracksMap = allPlaylistTracksMap,
                                         favoriteTracks = favoriteTracks,
+                                        savedAlbums = prefs.savedAlbums,
                                         followedArtists = prefs.followedArtists,
                                         offlineAssets = offlineAssets,
                                         offlineTrackOrder = prefs.offlineTrackOrder,
@@ -920,6 +924,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                             showCreatePlaylistOverlay = true
                                         },
                                         onOpenAddArtistOverlay = { showAddArtistOverlay = true },
+                                        onOpenAlbum = viewModel::openAlbumDetail,
+                                        onRemoveSavedAlbum = viewModel::removeSavedAlbum,
                                         onUnfollowArtist = { artistName ->
                                             viewModel.saveFollowedArtists(
                                                 prefs.followedArtists.filterNot {
@@ -1912,6 +1918,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             },
             onToggleFavoriteTrack = viewModel::toggleFavorite,
             onSetFavoriteTracks = viewModel::setFavoritesBatch,
+            savedAlbums = prefs.savedAlbums,
+            onToggleSaveAlbum = viewModel::toggleSaveAlbum,
             onOpenSaveToPlaylist = {
                 saveSheetTitle = "Tersimpan di"
                 saveToPlaylistTargetTrack = it

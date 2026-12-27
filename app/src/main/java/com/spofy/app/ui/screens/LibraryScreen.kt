@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -165,6 +166,9 @@ import com.spofy.app.data.db.PlaylistTrackRow
 import com.spofy.app.data.db.PlaylistTransitionEntity
 import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.preferences.FollowedArtist
+import com.spofy.app.data.preferences.SavedAlbum
+import com.spofy.app.data.remote.AlbumSummary
+import com.spofy.app.ui.LibraryCollectionLogic
 import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.components.CamelotKeyBadge
 import com.spofy.app.ui.components.EmptyStateCard
@@ -192,6 +196,7 @@ fun LibraryScreen(
     selectedPlaylistTracks: List<PlaylistTrackRow>,
     playlistTracksMap: Map<String, List<PlaylistTrackRow>> = emptyMap(),
     favoriteTracks: List<TrackEntity> = emptyList(),
+    savedAlbums: List<SavedAlbum> = emptyList(),
     followedArtists: List<FollowedArtist> = emptyList(),
     offlineAssets: List<OfflineAssetRow>,
     offlineTrackOrder: List<String> = emptyList(),
@@ -209,6 +214,8 @@ fun LibraryScreen(
     onOpenCreatePlaylistOverlay: (Boolean) -> Unit = { _ -> },
     onOpenAddArtistOverlay: () -> Unit = {},
     onUnfollowArtist: (String) -> Unit = {},
+    onOpenAlbum: (AlbumSummary) -> Unit = {},
+    onRemoveSavedAlbum: (SavedAlbum) -> Unit = {},
     onCreatePlaylist: (String, Boolean) -> Unit,
     onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
     onSelectPlaylist: (String?) -> Unit,
@@ -237,7 +244,7 @@ fun LibraryScreen(
     val colors = LocalSpofyColors.current
     val context = LocalContext.current
 
-    var subTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) } // 0 = Playlists, 1 = Offline, 2 = Lokal & Mix, 3 = Artis
+    var subTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) } // 0 = Playlists, 1 = Offline, 2 = Lokal & Mix, 3 = Artis, 4 = Album
     var onlyMixedFilter by remember { mutableStateOf(false) }
     var sortAlpha by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(false) }
@@ -440,7 +447,7 @@ fun LibraryScreen(
             SpofyInputField(
                 value = libraryFilterQuery,
                 onValueChange = { libraryFilterQuery = it },
-                placeholder = "Cari playlist atau artis...",
+                placeholder = "Cari di koleksi...",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
@@ -452,13 +459,14 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val chipLabels = remember { listOf("Playlist", "Artis", "Mixed", "Offline", "Lokal") }
+            val chipLabels = remember { listOf("Playlist", "Album", "Artis", "Mixed", "Offline", "Lokal") }
             val selectedChipIdx = when {
                 subTab == 0 && !onlyMixedFilter -> 0
-                subTab == 3 -> 1
-                subTab == 0 && onlyMixedFilter -> 2
-                subTab == 1 -> 3
-                else -> 4
+                subTab == 4 -> 1
+                subTab == 3 -> 2
+                subTab == 0 && onlyMixedFilter -> 3
+                subTab == 1 -> 4
+                else -> 5
             }
             LiquidGlidingPillRow(
                 labels = chipLabels,
@@ -467,10 +475,11 @@ fun LibraryScreen(
                 onSelect = { idx ->
                     when (idx) {
                         0 -> { subTab = 0; onlyMixedFilter = false }
-                        1 -> { subTab = 3; onlyMixedFilter = false }
-                        2 -> { subTab = 0; onlyMixedFilter = true }
-                        3 -> { subTab = 1; onlyMixedFilter = false }
-                        4 -> { subTab = 2; onlyMixedFilter = false }
+                        1 -> { subTab = 4; onlyMixedFilter = false }
+                        2 -> { subTab = 3; onlyMixedFilter = false }
+                        3 -> { subTab = 0; onlyMixedFilter = true }
+                        4 -> { subTab = 1; onlyMixedFilter = false }
+                        5 -> { subTab = 2; onlyMixedFilter = false }
                     }
                 },
                 pillHeight = 36.dp,
@@ -479,6 +488,9 @@ fun LibraryScreen(
         }
 
         val currentSubTab = subTab
+        val displayedAlbums = remember(savedAlbums, sortAlpha, libraryFilterQuery) {
+            LibraryCollectionLogic.filterAndSortSavedAlbums(savedAlbums, libraryFilterQuery, sortAlpha)
+        }
         val displayedPlaylists = remember(playlists, onlyMixedFilter, sortAlpha, libraryFilterQuery) {
             playlists.distinctBy { it.id }
                 .filter { !onlyMixedFilter || it.automixEnabled }
@@ -505,6 +517,21 @@ fun LibraryScreen(
         val gridPairs = remember(displayedPlaylists) { displayedPlaylists.chunked(2) }
         val totalOfflineUsedBytes = remember(offlineAssets) { offlineAssets.sumOf { it.asset.fileSizeBytes } }
         val combinedLocal = remember(mixExports, localTracks) { (mixExports + localTracks).distinctBy { it.id } }
+        val displayedOfflineRows = remember(localOfflineRows, libraryFilterQuery, sortAlpha) {
+            LibraryCollectionLogic.filterAndSortOfflineRows(localOfflineRows, libraryFilterQuery, sortAlpha)
+        }
+        val canReorderOffline = LibraryCollectionLogic.canDragReorderOffline(libraryFilterQuery, sortAlpha)
+        val displayedLocalTracks = remember(combinedLocal, libraryFilterQuery, sortAlpha) {
+            LibraryCollectionLogic.filterAndSortLocalTracks(combinedLocal, libraryFilterQuery, sortAlpha)
+        }
+        LaunchedEffect(canReorderOffline) {
+            if (!canReorderOffline && draggedOfflineId != null) {
+                draggedOfflineId = null
+                offDragStartIdx = -1
+                offDragDeltaY = 0f
+                localOfflineRows = latestOfflineOrdered
+            }
+        }
 
         LazyColumn(
             state = libraryListState,
@@ -708,6 +735,64 @@ fun LibraryScreen(
                             }
                         }
 
+                        if (displayedAlbums.isNotEmpty()) {
+                            items(
+                                items = displayedAlbums,
+                                key = { "lib_alb_${LibraryCollectionLogic.canonicalAlbumKey(it.id, it.url, it.title, it.artist)}" },
+                                contentType = { "saved_album_row" }
+                            ) { album ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onOpenAlbum(LibraryCollectionLogic.toAlbumSummary(album)) }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(colors.surfaceMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Album,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        if (!album.artworkUri.isNullOrBlank()) {
+                                            SpofyArtworkImage(
+                                                uri = album.artworkUri,
+                                                contentDescription = album.title,
+                                                sizeDp = 56.dp,
+                                                crossfade = false,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = album.title,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = LibraryCollectionLogic.formatSavedAlbumSubtitle(album),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (displayedArtists.isNotEmpty()) {
                             items(
                                 items = displayedArtists,
@@ -787,7 +872,140 @@ fun LibraryScreen(
                     }
                 }
 
+                4 -> {
+                    item(key = "alb-sort-bar", contentType = "sort_bar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { sortAlpha = !sortAlpha }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (sortAlpha) "A-Z" else "Terakhir",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+                    if (displayedAlbums.isEmpty()) {
+                        item(key = "albums-empty") {
+                            val filtering = savedAlbums.isNotEmpty() && libraryFilterQuery.isNotBlank()
+                            EmptyStateCard(
+                                title = if (filtering) "Tidak ditemukan" else "Belum ada album tersimpan",
+                                message = if (filtering) {
+                                    "Tidak ada album tersimpan yang cocok dengan \"$libraryFilterQuery\"."
+                                } else {
+                                    "Buka halaman artis atau album, lalu ketuk ikon + untuk menyimpan album ke Koleksi."
+                                },
+                                icon = Icons.Rounded.Album
+                            )
+                        }
+                    } else {
+                        items(
+                            items = displayedAlbums,
+                            key = { "tab_alb_${LibraryCollectionLogic.canonicalAlbumKey(it.id, it.url, it.title, it.artist)}" },
+                            contentType = { "saved_album_row" }
+                        ) { album ->
+                            val subtitle = LibraryCollectionLogic.formatSavedAlbumSubtitle(album)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenAlbum(LibraryCollectionLogic.toAlbumSummary(album)) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(colors.surfaceMuted),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Album,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    if (!album.artworkUri.isNullOrBlank()) {
+                                        SpofyArtworkImage(
+                                            uri = album.artworkUri,
+                                            contentDescription = album.title,
+                                            sizeDp = 56.dp,
+                                            crossfade = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = album.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveSavedAlbum(album) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Hapus album ${album.title} dari Koleksi",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 3 -> {
+                    item(key = "ar-sort-bar", contentType = "sort_bar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { sortAlpha = !sortAlpha }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (sortAlpha) "A-Z" else "Terakhir",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
                     if (displayedArtists.isEmpty()) {
                         item(key = "artists-empty") {
                             EmptyStateCard(
@@ -876,6 +1094,30 @@ fun LibraryScreen(
                 }
 
                     1 -> {
+                        item(key = "off-sort-bar", contentType = "sort_bar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { sortAlpha = !sortAlpha }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (sortAlpha) "A-Z" else "Terakhir",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
                         val totalUsed = totalOfflineUsedBytes
                         val quotaSafe = cacheQuotaBytes.coerceAtLeast(1L)
                         val usageFraction = (totalUsed.toFloat() / quotaSafe.toFloat()).coerceIn(0f, 1f)
@@ -933,7 +1175,11 @@ fun LibraryScreen(
                                 }
                                 if (localOfflineRows.isNotEmpty()) {
                                     Text(
-                                        text = "Pin agar tidak ikut terhapus saat bersihkan · Geser kiri hapus",
+                                        text = if (canReorderOffline) {
+                                            "Pin agar tidak ikut terhapus saat bersihkan · Geser kiri hapus"
+                                        } else {
+                                            "Pin agar tidak ikut terhapus · Urutkan manual aktif saat filter kosong & urutan Terakhir"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary.copy(alpha = 0.78f)
                                     )
@@ -949,13 +1195,21 @@ fun LibraryScreen(
                                     icon = Icons.Rounded.DownloadDone
                                 )
                             }
+                        } else if (displayedOfflineRows.isEmpty()) {
+                            item(key = "offline-filter-empty") {
+                                EmptyStateCard(
+                                    title = "Tidak ditemukan",
+                                    message = "Tidak ada lagu offline yang cocok dengan \"$libraryFilterQuery\".",
+                                    icon = Icons.Rounded.DownloadDone
+                                )
+                            }
                         } else {
                             // Anchor keeps scroll stable when dragging into index 0
                             item(key = "offline-top-anchor", contentType = "anchor") {
                                 Spacer(modifier = Modifier.height(2.dp))
                             }
                             itemsIndexed(
-                                items = localOfflineRows,
+                                items = displayedOfflineRows,
                                 key = { _, r -> "off_${r.asset.trackId}" },
                                 contentType = { _, _ -> "offline_row" }
                             ) { _, row ->
@@ -1042,7 +1296,7 @@ fun LibraryScreen(
                                             .fillMaxWidth()
                                             .background(if (isDragged) colors.surface else colors.background)
                                             .clickable(enabled = draggedOfflineId == null) {
-                                                val ids = latestLocalOffline.map { it.asset.trackId }
+                                                val ids = displayedOfflineRows.map { it.asset.trackId }
                                                 latestOnPlayOfflineTrack(trackId, ids)
                                             }
                                             .padding(start = 0.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
@@ -1139,10 +1393,11 @@ fun LibraryScreen(
                                                 )
                                             }
 
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .pointerInput(trackId) {
+                                            if (canReorderOffline) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(44.dp)
+                                                        .pointerInput(trackId) {
                                                     detectVerticalDragGestures(
                                                         onDragStart = {
                                                             val startInfo = libraryListState.layoutInfo.visibleItemsInfo
@@ -1252,6 +1507,7 @@ fun LibraryScreen(
                                                 modifier = Modifier.size(22.dp)
                                             )
                                         }
+                                            }
                                         }
                                     }
                                 }
@@ -1260,6 +1516,30 @@ fun LibraryScreen(
                     }
 
                     else -> {
+                        item(key = "loc-sort-bar", contentType = "sort_bar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { sortAlpha = !sortAlpha }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SwapVert, null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (sortAlpha) "A-Z" else "Terakhir",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
                         item(key = "local-actions") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1314,8 +1594,16 @@ fun LibraryScreen(
                                     icon = Icons.Rounded.LibraryMusic
                                 )
                             }
+                        } else if (displayedLocalTracks.isEmpty()) {
+                            item(key = "local-filter-empty") {
+                                EmptyStateCard(
+                                    title = "Tidak ditemukan",
+                                    message = "Tidak ada lagu lokal yang cocok dengan \"$libraryFilterQuery\".",
+                                    icon = Icons.Rounded.LibraryMusic
+                                )
+                            }
                         } else {
-                            items(combinedLocal, key = { it.id }, contentType = { "track_row" }) { track ->
+                            items(displayedLocalTracks, key = { it.id }, contentType = { "track_row" }) { track ->
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1326,7 +1614,7 @@ fun LibraryScreen(
                                         track = track,
                                         isActive = track.id == activeTrackId,
                                         reduceMotion = reduceMotion,
-                                        onPlay = { onPlayTrack(track, combinedLocal) },
+                                        onPlay = { onPlayTrack(track, displayedLocalTracks) },
                                         onMore = { onOpenTrackActions(track) },
                                         onArtistClick = onOpenArtist
                                     )
