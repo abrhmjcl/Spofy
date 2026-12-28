@@ -127,9 +127,10 @@ class MixBridgeAudioProcessorTest {
             readShorts(proc.output)
         }
         assertTrue(started)
-        // Frame 799 (global 4799) still passthrough; frame 800 (global 4800) spliced to ~-16384
+        // Frame 799 (global 4799) still passthrough; frame 800 blends smoothly from Song A (4000) into Mix (-16384) over 12 ms (576 frames @ 48 kHz)
         assertEquals(4_000.toShort(), out2[799 * 2])
-        assertTrue("Expected spliced sample near -16384, got ${out2[800 * 2]}", abs(out2[800 * 2] + 16_384) <= 2)
+        assertTrue("Expected smooth entry near 4000, got ${out2[800 * 2]}", abs(out2[800 * 2] - 4_000) <= 5)
+        assertTrue("Expected spliced sample near -16384 after 12 ms, got ${out2[1_376 * 2]}", abs(out2[1_376 * 2] + 16_384) <= 2)
         assertEquals(MixBridgeAudioProcessor.SplicePhase.SPLICING_A, proc.getCurrentPhase())
     }
 
@@ -164,8 +165,8 @@ class MixBridgeAudioProcessorTest {
         proc.flush()
         assertEquals(MixBridgeAudioProcessor.SplicePhase.SPLICING_B_OVERFLOW, proc.getCurrentPhase())
 
-        // Feed 2205 frames (remaining 50 ms overshoot) + 600 frames (10 ms micro-xfade + passthrough)
-        proc.queueInput(pcm16Buffer(2_805, 1_000))
+        // Feed 2205 frames (remaining 50 ms overshoot) + 1200 frames (20 ms micro-xfade + passthrough)
+        proc.queueInput(pcm16Buffer(3_405, 1_000))
         val outB = readShorts(proc.output)
         // First frame of MediaItem[1] still carries Mix tail (~16000)
         assertTrue("Expected tail carry near 16000, got ${outB[0]}", abs(outB[0] - 16_000) <= 5)
@@ -202,13 +203,13 @@ class MixBridgeAudioProcessorTest {
         proc.flush()
         assertEquals(MixBridgeAudioProcessor.SplicePhase.MICRO_XFADE_TO_B, proc.getCurrentPhase())
 
-        proc.queueInput(pcm16Buffer(1_000, 2_000))
+        proc.queueInput(pcm16Buffer(1_200, 2_000))
         val out = readShorts(proc.output)
         // At frame 0, cosine blend preserves previous Mix level (~12000) with zero drop to 0
-        assertTrue("Expected smooth start near 12000, got ${out[0]}", abs(out[0] - 12_000) <= 20)
-        // Mid-xfade (~220 frames @ 441 total): smooth blend between 12000 and 2000
-        assertTrue("Expected blended mid value, got ${out[220 * 2]}", out[220 * 2] in 8_000..11_500)
-        // After 441 frames, live Item B dominates exactly (2000)
+        assertTrue("Expected smooth start near 12000, got ${out[0]}", abs(out[0] - 12_000) <= 30)
+        // Mid-xfade (~441 frames @ 882 total): smooth blend between 12000 and 2000
+        assertTrue("Expected blended mid value, got ${out[441 * 2]}", out[441 * 2] in 8_000..11_500)
+        // After 882 frames, live Item B dominates exactly (2000)
         assertEquals(2_000.toShort(), out[out.lastIndex])
         assertTrue(finished)
         assertEquals(MixBridgeAudioProcessor.SplicePhase.IDLE, proc.getCurrentPhase())
@@ -244,7 +245,8 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(5_000, 500))
         val out = readShorts(proc.output)
         assertEquals(500.toShort(), out[4_409 * 2])
-        assertTrue("Expected spliced sample near -10000, got ${out[4_410 * 2]}", abs(out[4_410 * 2] + 10_000) <= 2)
+        assertTrue("Expected smooth entry near 500, got ${out[4_410 * 2]}", abs(out[4_410 * 2] - 500) <= 5)
+        assertTrue("Expected spliced sample near -10000 after 12 ms, got ${out[4_999 * 2]}", abs(out[4_999 * 2] + 10_000) <= 2)
     }
 
     @Test
@@ -314,12 +316,12 @@ class MixBridgeAudioProcessorTest {
         // Now onAutoTransitionIntoNextItem arrives late while awaitingNextItem is already false:
         // must NOT wipe the 2000 frames already counted in Item B.
         proc.onAutoTransitionIntoNextItem()
-        // Drain remaining 1969 overflow + 441 xfade = 2410 frames => total Item B frames = 4410 (100 ms)
-        proc.queueInput(pcm16Buffer(2_500, 500))
+        // Drain remaining 1969 overflow + 882 xfade (20 ms) = 2851 frames => feed 2941 so total Item B frames = 4941
+        proc.queueInput(pcm16Buffer(2_941, 500))
         proc.getOutput()
         assertEquals(MixBridgeAudioProcessor.SplicePhase.IDLE, proc.getCurrentPhase())
 
-        // Arm next plan triggering at 150 ms (6615 frames); already counted ~4500 => needs ~2115 more frames.
+        // Arm next plan triggering at 150 ms (6615 frames); already counted 4941 => needs 1674 more frames.
         val plan2 = makePlan(
             sampleValue = -11_000,
             mixTotalFrames44k = 2_205,
@@ -332,8 +334,8 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(3_000, 500))
         val out = readShorts(proc.output)
         assertTrue(
-            "Expected plan2 trigger at 2115 frames (no wiped counter), got ${out[2_115 * 2]}",
-            abs(out[2_115 * 2] + 11_000) <= 2
+            "Expected plan2 smooth entry starting near 500 and reaching -11000 after 12 ms, got f1674=${out[1_674 * 2]} f2204=${out[2_204 * 2]}",
+            abs(out[1_674 * 2] - 500) <= 5 && abs(out[2_204 * 2] + 11_000) <= 2
         )
     }
 
@@ -359,7 +361,10 @@ class MixBridgeAudioProcessorTest {
         assertTrue("Expected singleSinkAnchorResync diagnostic", "singleSinkAnchorResync" in diags)
         proc.queueInput(pcm16Buffer(6_615, 500)) // 150 ms => crosses 650 ms at frame 4410
         val out = readShorts(proc.output)
-        assertTrue("Expected splice triggered at +100 ms, got ${out[4_410 * 2]}", abs(out[4_410 * 2] + 14_000) <= 2)
+        assertTrue(
+            "Expected splice smooth entry at +100 ms and full target after 12 ms, got f4410=${out[4_410 * 2]} f4940=${out[4_940 * 2]}",
+            abs(out[4_410 * 2] - 500) <= 5 && abs(out[4_940 * 2] + 14_000) <= 2
+        )
     }
 
     @Test
@@ -407,9 +412,49 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(6_615, 500))
         val out = readShorts(proc.output)
         assertTrue(
-            "Expected splice at +100 ms (frame 4410), got ${out[4_410 * 2]}",
-            abs(out[4_410 * 2] + 12_000) <= 2
+            "Expected splice smooth entry at +100 ms (frame 4410) and full target after 12 ms, got f4410=${out[4_410 * 2]} f4940=${out[4_940 * 2]}",
+            abs(out[4_410 * 2] - 500) <= 5 && abs(out[4_940 * 2] + 12_000) <= 2
         )
+    }
+
+    @Test
+    fun microXfadeContinuesAdvancingMovingSafetyTail() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val total = 4_000
+        val pcm = ShortArray(total * 2)
+        for (f in 0 until total) {
+            val v = (f * 3).coerceIn(-32_000, 32_000).toShort()
+            pcm[f * 2] = v
+            pcm[f * 2 + 1] = v
+        }
+        val plan = makePlan(
+            mixTotalFrames44k = 2_000,
+            totalFrames44k = total,
+            triggerPosAMs = 0L,
+            fullDurAMs = 2_000L * 1000L / 44_100L,
+            overshootMs = 0L
+        ).copy(pcm44kStereo = pcm)
+
+        proc.armPlan(plan)
+        proc.queueInput(pcm16Buffer(2_000, 0))
+        proc.output
+        proc.queueEndOfStream()
+        proc.onAutoTransitionIntoNextItem()
+        proc.flush()
+        assertEquals(MixBridgeAudioProcessor.SplicePhase.MICRO_XFADE_TO_B, proc.getCurrentPhase())
+
+        proc.queueInput(pcm16Buffer(1_000, 0))
+        val out = readShorts(proc.output)
+        assertTrue(
+            "Expected moving tail > start frame (not frozen sample), got f0=${out[0]} f100=${out[100 * 2]}",
+            out[100 * 2] > out[0] + 100
+        )
+        assertEquals(0.toShort(), out[out.lastIndex])
+        assertEquals(MixBridgeAudioProcessor.SplicePhase.IDLE, proc.getCurrentPhase())
     }
 
     @Test

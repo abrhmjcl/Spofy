@@ -6,6 +6,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +39,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -87,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +99,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -169,9 +175,27 @@ fun ProfileOverlayScreen(
     }
 
     val profileListState = rememberLazyListState()
-    val showProfileSticky by remember {
-        derivedStateOf {
-            profileListState.firstVisibleItemIndex > 0 || profileListState.firstVisibleItemScrollOffset > 260
+    val profileDensity = LocalDensity.current
+    val profileStickyHeightPx = WindowInsets.statusBars.getTop(profileDensity) + with(profileDensity) { 56.dp.roundToPx() }
+    val profileBgFadeRangePx = with(profileDensity) { 72.dp.toPx() }
+    val profileRevealRangePx = with(profileDensity) { 48.dp.toPx() }
+    val profileBgProgress: () -> Float = remember(profileListState, profileBgFadeRangePx) {
+        {
+            if (profileListState.firstVisibleItemIndex > 0) 1f
+            else (profileListState.firstVisibleItemScrollOffset / profileBgFadeRangePx).coerceIn(0f, 1f)
+        }
+    }
+    val profileStickyProgress: () -> Float = remember(profileListState, profileStickyHeightPx, profileRevealRangePx) {
+        {
+            val info = profileListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "profile_hero" }
+            if (info != null) {
+                val distToEdge = info.offset + info.size - profileStickyHeightPx
+                ((profileRevealRangePx - distToEdge) / profileRevealRangePx).coerceIn(0f, 1f)
+            } else if (profileListState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                0f
+            }
         }
     }
 
@@ -191,6 +215,7 @@ fun ProfileOverlayScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clipToBounds()
                         .background(
                             Brush.verticalGradient(
                                 listOf(
@@ -204,19 +229,7 @@ fun ProfileOverlayScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Kembali",
-                                    tint = colors.textPrimary
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(48.dp))
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -226,11 +239,10 @@ fun ProfileOverlayScreen(
                                     profileListState.firstVisibleItemScrollOffset.toFloat()
                                 } else 420f
                                 val p = (off / 300f).coerceIn(0f, 1f)
-                                val s = 1f - p * 0.14f
+                                val s = 1f - p * 0.12f
                                 scaleX = s
                                 scaleY = s
-                                alpha = 1f - p * 0.80f
-                                translationY = off * 0.16f
+                                alpha = 1f - p * 0.78f
                             }
                         ) {
                             Box(
@@ -473,18 +485,23 @@ fun ProfileOverlayScreen(
                 }
             }
         }
-        AnimatedVisibility(
-            visible = showProfileSticky,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
-            modifier = Modifier.align(Alignment.TopCenter)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = profileBgProgress() }
+                    .background(colors.surface)
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surface.copy(alpha = 0.96f))
                     .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -501,7 +518,13 @@ fun ProfileOverlayScreen(
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            val p = profileStickyProgress()
+                            alpha = p
+                            translationY = (1f - p) * 6.dp.toPx()
+                        }
                 )
             }
         }
@@ -760,6 +783,11 @@ fun ListeningStatsOverlayScreen(
         }
     }
 
+    val statsBarHeight by animateDpAsState(
+        targetValue = if (statsScrolled) 48.dp else 56.dp,
+        animationSpec = if (reduceMotion) tween(1) else tween(180, easing = FastOutSlowInEasing),
+        label = "StatsHeaderHeight"
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -772,7 +800,7 @@ fun ListeningStatsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(if (statsScrolled) 48.dp else 56.dp)
+                .height(statsBarHeight)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -974,6 +1002,11 @@ fun RecentsOverlayScreen(
         }
     }
 
+    val recentsBarHeight by animateDpAsState(
+        targetValue = if (recentsScrolled) 48.dp else 56.dp,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "RecentsHeaderHeight"
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -986,7 +1019,7 @@ fun RecentsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (isDark) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(if (recentsScrolled) 48.dp else 56.dp)
+                .height(recentsBarHeight)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -1161,6 +1194,11 @@ fun FullSettingsOverlayScreen(
         }
     }
 
+    val settingsBarHeight by animateDpAsState(
+        targetValue = if (settingsScrolled) 48.dp else 56.dp,
+        animationSpec = if (reduceMotion) tween(1) else tween(180, easing = FastOutSlowInEasing),
+        label = "SettingsHeaderHeight"
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1174,7 +1212,7 @@ fun FullSettingsOverlayScreen(
                 .fillMaxWidth()
                 .background(if (prefs.darkTheme) Color(0xFF1F1F1F) else colors.surface)
                 .statusBarsPadding()
-                .height(if (settingsScrolled) 48.dp else 56.dp)
+                .height(settingsBarHeight)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(

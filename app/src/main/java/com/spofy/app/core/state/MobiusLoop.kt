@@ -89,6 +89,12 @@ sealed interface PlaybackEvent {
     ) : PlaybackEvent
     data class SetPlaybackMode(val mode: PlaybackMode) : PlaybackEvent
     data class RestorePaused(val trackId: String, val positionMs: Long, val durationMs: Long) : PlaybackEvent
+    data class RestoreLive(
+        val trackId: String,
+        val positionMs: Long,
+        val durationMs: Long,
+        val isPlaying: Boolean
+    ) : PlaybackEvent
 }
 
 sealed interface PlaybackEffect {
@@ -264,6 +270,29 @@ object PlaybackSessionUpdate : Update<PlaybackSessionModel, PlaybackEvent, Playb
                         activeTrackId = event.trackId,
                         positionMs = event.positionMs.coerceAtLeast(0L),
                         durationMs = event.durationMs.coerceAtLeast(0L),
+                        errorCode = null,
+                        errorMessage = null
+                    )
+                )
+            }
+        }
+
+        is PlaybackEvent.RestoreLive -> {
+            if (event.trackId.isBlank() || event.trackId.length > 128) {
+                Next(model)
+            } else {
+                val safeDur = event.durationMs.coerceAtLeast(0L)
+                val safePos = if (safeDur > 0L) {
+                    event.positionMs.coerceIn(0L, safeDur)
+                } else {
+                    event.positionMs.coerceAtLeast(0L)
+                }
+                Next(
+                    model.copy(
+                        state = if (event.isPlaying) PlaybackLifecycleState.PLAYING else PlaybackLifecycleState.PAUSED,
+                        activeTrackId = event.trackId,
+                        positionMs = safePos,
+                        durationMs = safeDur,
                         errorCode = null,
                         errorMessage = null
                     )

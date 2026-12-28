@@ -344,14 +344,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     var lastOverlayIsPlaylist by remember { mutableStateOf(false) }
     var lastOverlayPlaylistId by remember { mutableStateOf<String?>(null) }
     var isEditingPlaylistOverlay by remember { mutableStateOf(false) }
+    var isEditingFavoritesOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(showFavoritesView, selectedPlaylistId) {
         if (selectedPlaylistId != null) {
             lastOverlayIsPlaylist = true
             lastOverlayPlaylistId = selectedPlaylistId
+            isEditingFavoritesOverlay = false
         } else {
             isEditingPlaylistOverlay = false
             if (showFavoritesView) {
                 lastOverlayIsPlaylist = false
+            } else {
+                isEditingFavoritesOverlay = false
             }
         }
     }
@@ -359,6 +363,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         if (selectedTab != SpofyTab.LIBRARY) {
             showFavoritesView = false
             isEditingPlaylistOverlay = false
+            isEditingFavoritesOverlay = false
             libraryCreateTrigger = 0
             viewModel.selectPlaylist(null)
         }
@@ -432,6 +437,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         showCreatePlaylistOverlay ||
         showAddArtistOverlay ||
         isEditingPlaylistOverlay ||
+        isEditingFavoritesOverlay ||
         activeTransitionCtx != null ||
         searchState.detailTitle != null ||
         categoryHubState != null ||
@@ -1137,12 +1143,37 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onOpenArtist = viewModel::openArtistByName
                             )
                         } else {
+                            val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
+                            val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
+                            val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
+                            val playlistRecommendationsLoading by viewModel.playlistRecommendationsLoading.collectAsStateWithLifecycle()
                             FavoritesDetailOverlay(
                                 favoriteTracks = favoriteTracks,
+                                playlists = playlists,
+                                availableAddTracks = availableStudioTracks,
+                                onlineAddResults = studioSearchResults,
+                                onlineAddLoading = studioSearchLoading,
+                                recommendedTracks = playlistRecommendations,
+                                recommendedLoading = playlistRecommendationsLoading,
                                 activeTrackId = activeTrack?.id,
                                 reduceMotion = reduceMotion,
                                 bottomReserve = bottomReserve,
                                 onClose = { showFavoritesView = false },
+                                onSearchOnlineForAdd = viewModel::searchTracksForStudio,
+                                onClearOnlineSearch = viewModel::clearStudioSearch,
+                                onLoadRecommendations = { forceRefresh ->
+                                    viewModel.loadPlaylistRecommendations(
+                                        playlistId = com.spofy.app.ui.SpofyViewModel.FAVORITES_RECOMMENDATION_KEY,
+                                        currentTracks = favoriteTracks,
+                                        refresh = forceRefresh
+                                    )
+                                },
+                                onAddTrackToFavorites = viewModel::addTrackToFavorites,
+                                onCommitFavoriteEdits = viewModel::commitFavoriteEdits,
+                                onAddTracksToPlaylist = viewModel::addTracksToPlaylistBatch,
+                                onAddToQueueBatch = viewModel::addToQueueBatch,
+                                onRemoveFavoritesBatch = { tracks -> viewModel.setFavoritesBatch(tracks, liked = false) },
+                                onEditingOrSelectingChanged = { isEditingFavoritesOverlay = it },
                                 onDownloadTracksOffline = viewModel::pinTracksOffline,
                                 onPlayTrack = viewModel::playTrack,
                                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -1164,6 +1195,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         showCreatePlaylistOverlay ||
                         showAddArtistOverlay ||
                         isEditingPlaylistOverlay ||
+                        isEditingFavoritesOverlay ||
                         activeTransitionCtx != null ||
                         searchState.detailTitle != null
                     if (!isDesktopTwoPane && !isLandscapePhone && !overlayCoversDockNow) {
@@ -1234,6 +1266,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             .fillMaxHeight()
                             .background(colors.divider)
                     )
+                    val activeMixPlaylistId by viewModel.activePlaylistAutomixId.collectAsStateWithLifecycle()
+                    val isEngineMixing by viewModel.isMixing.collectAsStateWithLifecycle()
+                    val mixArtworkState by viewModel.mixArtworkState.collectAsStateWithLifecycle()
+                    val lastNavDirection by viewModel.lastNavDirection.collectAsStateWithLifecycle()
+                    val activeMixBlendSec = remember(activeMixPlaylistId, playlists) {
+                        if (activeMixPlaylistId == null) 0
+                        else playlists.firstOrNull { it.id == activeMixPlaylistId }?.blendDurationSec?.coerceIn(4, 24) ?: 10
+                    }
+                    val nextUpTrack = remember(queue, activeTrack?.id) {
+                        val idx = queue.indexOfFirst { it.id == activeTrack?.id }
+                        if (idx >= 0 && idx + 1 < queue.size) queue[idx + 1] else null
+                    }
                     NowPlayingPane(
                         track = activeTrack,
                         playbackState = playbackState,
@@ -1241,6 +1285,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         bluetoothOffsetMs = bluetoothOffsetMs,
                         queue = queue,
                         autoQueueLoading = autoQueueLoading,
+                        nextTrack = nextUpTrack,
+                        mixBlendDurationSec = activeMixBlendSec,
+                        isMixing = isEngineMixing,
+                        mixArtworkState = mixArtworkState,
+                        isPlaylistMixMode = activeMixPlaylistId != null,
+                        navDirection = lastNavDirection,
                         reduceMotion = reduceMotion,
                         showDismissHandle = false,
                         onDismiss = {},
@@ -1306,6 +1356,18 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     if (showNowPlayingSheet || keepNowPlayingMounted) {
         val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
         val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
+        val activeMixPlaylistIdSheet by viewModel.activePlaylistAutomixId.collectAsStateWithLifecycle()
+        val isEngineMixingSheet by viewModel.isMixing.collectAsStateWithLifecycle()
+        val mixArtworkStateSheet by viewModel.mixArtworkState.collectAsStateWithLifecycle()
+        val lastNavDirectionSheet by viewModel.lastNavDirection.collectAsStateWithLifecycle()
+        val activeMixBlendSecSheet = remember(activeMixPlaylistIdSheet, playlists) {
+            if (activeMixPlaylistIdSheet == null) 0
+            else playlists.firstOrNull { it.id == activeMixPlaylistIdSheet }?.blendDurationSec?.coerceIn(4, 24) ?: 10
+        }
+        val nextUpTrackSheet = remember(queue, activeTrack?.id) {
+            val idx = queue.indexOfFirst { it.id == activeTrack?.id }
+            if (idx >= 0 && idx + 1 < queue.size) queue[idx + 1] else null
+        }
         NowPlayingPane(
             track = activeTrack,
             playbackState = playbackState,
@@ -1313,6 +1375,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             bluetoothOffsetMs = bluetoothOffsetMs,
             queue = queue,
             autoQueueLoading = autoQueueLoading,
+            nextTrack = nextUpTrackSheet,
+            mixBlendDurationSec = activeMixBlendSecSheet,
+            isMixing = isEngineMixingSheet,
+            mixArtworkState = mixArtworkStateSheet,
+            isPlaylistMixMode = activeMixPlaylistIdSheet != null,
+            navDirection = lastNavDirectionSheet,
             reduceMotion = reduceMotion,
             showDismissHandle = true,
             onDismiss = { showNowPlayingSheet = false },
@@ -1965,6 +2033,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
         showCreatePlaylistOverlay ||
         showAddArtistOverlay ||
         isEditingPlaylistOverlay ||
+        isEditingFavoritesOverlay ||
         activeTransitionCtx != null ||
         searchState.detailTitle != null
     val bannerDensity = LocalDensity.current

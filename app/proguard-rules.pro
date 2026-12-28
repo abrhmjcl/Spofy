@@ -15,3 +15,12 @@
 # Room & Media3
 -keep class * extends androidx.room.RoomDatabase { void <init>(); }
 -dontwarn org.jsoup.**
+-dontwarn org.schabi.newpipe.**
+-dontwarn okio.**
+-dontwarn okhttp3.**
+-dontwarn java.lang.management.**
+-dontwarn com.google.common.util.concurrent.**
+-dontwarn androidx.annotation.**
+
+# Preserve data models used via reflection / serialization
+-keep class com.spofy.app.data.db.** { *; }

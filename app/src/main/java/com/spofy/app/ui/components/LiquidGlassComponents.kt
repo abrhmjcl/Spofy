@@ -680,7 +680,7 @@ fun rememberSmoothPositionMs(
                 val target = (rawPos + adjust).coerceAtLeast(0L)
                 // Avoid tiny backward jitter when collector delivers a slightly older poll sample while playing forward.
                 val cur = smoothPosMs.longValue
-                if (!isPlaying || target >= cur || (cur - target) > 450L) {
+                if (!isPlaying || target >= cur || (cur - target) > 650L) {
                     smoothPosMs.longValue = target
                 }
             }
@@ -698,12 +698,18 @@ fun rememberSmoothPositionMs(
                 delay(safeStepMs)
                 val nowNano = System.nanoTime()
                 val latestRaw = positionMsFlow.value
+                val jumpedFar = kotlin.math.abs(latestRaw - lastAnchorRaw) > 650L
                 if (latestRaw != lastAnchorRaw) {
                     lastAnchorRaw = latestRaw
                     lastAnchorNano = nowNano
                 }
-                val elapsedMs = ((nowNano - lastAnchorNano) / 1_000_000L).coerceIn(0L, 450L)
-                smoothPosMs.longValue = (lastAnchorRaw + elapsedMs + adjust).coerceAtLeast(0L)
+                val elapsedMs = ((nowNano - lastAnchorNano) / 1_000_000L).coerceIn(0L, 260L)
+                val extrapolated = (lastAnchorRaw + elapsedMs + adjust).coerceAtLeast(0L)
+                smoothPosMs.longValue = if (jumpedFar || extrapolated >= smoothPosMs.longValue) {
+                    extrapolated
+                } else {
+                    smoothPosMs.longValue
+                }
             }
         }
     }

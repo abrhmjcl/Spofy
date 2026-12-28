@@ -22,5 +22,6 @@ google-services.json
 
 # Local exported binaries & visual reference captures (avoid committing personal phone captures)
 Spofy.apk
+Spofy-arm64-release.apk
 .antislop-pixel/
 Edit Transition/

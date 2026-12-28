@@ -13,8 +13,8 @@ android {
         applicationId = "com.spofy.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "1.14.5"
+        versionCode = 34
+        versionName = "1.15.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -39,8 +39,12 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

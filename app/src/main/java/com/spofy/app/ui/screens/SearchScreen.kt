@@ -4,11 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -1125,10 +1129,34 @@ fun SearchDetailModalSheet(
         if (state.detailIsArtist) {
             val detailDensity = LocalDensity.current
             val stickyBarHeightPx = WindowInsets.statusBars.getTop(detailDensity) + with(detailDensity) { 56.dp.roundToPx() }
+            val artistBgStartPx = with(detailDensity) { 16.dp.toPx() }
+            val artistBgFadeRangePx = with(detailDensity) { 64.dp.toPx() }
+            val artistRevealRangePx = with(detailDensity) { 48.dp.toPx() }
+            val artistPlayHalfPx = with(detailDensity) { 26.dp.toPx() }
+            val artistPlayBottomOffsetPx = with(detailDensity) { 36.dp.toPx() } // 10.dp bottom pad + 26.dp half
             val uniqueTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
             val visibleTracks = if (expandAllTracks) uniqueTracks else uniqueTracks.take(5)
             val visibleReleases = state.detailReleases.take(4)
             val artistListState = rememberLazyListState()
+            val artistBgProgress: () -> Float = remember(artistListState, artistBgStartPx, artistBgFadeRangePx) {
+                {
+                    if (artistListState.firstVisibleItemIndex > 0) 1f
+                    else ((artistListState.firstVisibleItemScrollOffset - artistBgStartPx) / artistBgFadeRangePx).coerceIn(0f, 1f)
+                }
+            }
+            val artistStickyProgress: () -> Float = remember(artistListState, stickyBarHeightPx, artistRevealRangePx) {
+                {
+                    val info = artistListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "artist-actions" }
+                    if (info != null) {
+                        val distToEdge = info.offset + info.size - stickyBarHeightPx
+                        ((artistRevealRangePx - distToEdge) / artistRevealRangePx).coerceIn(0f, 1f)
+                    } else if (artistListState.firstVisibleItemIndex > 1) {
+                        1f
+                    } else {
+                        0f
+                    }
+                }
+            }
             val showArtistSticky by remember(stickyBarHeightPx) {
                 derivedStateOf {
                     val info = artistListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "artist-actions" }
@@ -1192,21 +1220,7 @@ fun SearchDetailModalSheet(
                                     )
                                 )
                         )
-                        IconButton(
-                            onClick = onCloseDetail,
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(start = 6.dp, top = 6.dp)
-                                .align(Alignment.TopStart)
-                                .size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Kembali",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(1.dp))
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
@@ -1295,24 +1309,7 @@ fun SearchDetailModalSheet(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .graphicsLayer { alpha = if (showArtistSticky) 0f else 1f }
-                                        .clip(CircleShape)
-                                        .background(colors.accentPrimary)
-                                        .tactileClickable(reduceMotion, enabled = !showArtistSticky) {
-                                            onPlayTrack(uniqueTracks.first(), uniqueTracks)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Putar semua",
-                                        tint = colors.onAccent,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
+                                Spacer(modifier = Modifier.size(52.dp))
                             }
                         }
                     }
@@ -1756,18 +1753,32 @@ fun SearchDetailModalSheet(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = showArtistSticky,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(100)),
-                modifier = Modifier.align(Alignment.TopCenter)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
             ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = artistBgProgress() }
+                        .background(artistStickyBg)
+                        .then(
+                            if (showArtistSticky) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {}
+                                )
+                            } else Modifier
+                        )
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(artistStickyBg)
                         .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                        .height(56.dp)
+                        .padding(start = 4.dp, end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1778,7 +1789,8 @@ fun SearchDetailModalSheet(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Kembali",
-                            tint = colors.textPrimary
+                            tint = if (showArtistSticky) colors.textPrimary else Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                     Text(
@@ -1787,37 +1799,86 @@ fun SearchDetailModalSheet(
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 68.dp)
+                            .graphicsLayer {
+                                val p = artistStickyProgress()
+                                alpha = p
+                                translationY = (1f - p) * 6.dp.toPx()
+                            }
                     )
-                    if (uniqueTracks.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(colors.accentPrimary)
-                                .tactileClickable(reduceMotion = reduceMotion) {
-                                    onPlayTrack(uniqueTracks.first(), uniqueTracks)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Putar semua",
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(24.dp)
-                            )
+                }
+            }
+            if (uniqueTracks.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 18.dp)
+                        .offset {
+                            val info = artistListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "artist-actions" }
+                            val centerY = when {
+                                info != null -> info.offset + info.size - artistPlayBottomOffsetPx
+                                artistListState.firstVisibleItemIndex > 1 -> stickyBarHeightPx.toFloat()
+                                else -> stickyBarHeightPx.toFloat()
+                            }
+                            val pinnedTop = maxOf(centerY, stickyBarHeightPx.toFloat()) - artistPlayHalfPx
+                            androidx.compose.ui.unit.IntOffset(0, pinnedTop.toInt())
                         }
-                    }
+                        .graphicsLayer {
+                            val ready = artistListState.layoutInfo.visibleItemsInfo.any { it.key == "artist-actions" } ||
+                                artistListState.firstVisibleItemIndex > 1
+                            alpha = if (ready) 1f else 0f
+                        }
+                        .size(52.dp)
+                        .shadow(6.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(colors.accentPrimary)
+                        .tactileClickable(reduceMotion = reduceMotion) {
+                            onPlayTrack(uniqueTracks.first(), uniqueTracks)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Putar semua",
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
             }
             }
         } else {
             val detailDensity = LocalDensity.current
             val stickyBarHeightPx = WindowInsets.statusBars.getTop(detailDensity) + with(detailDensity) { 56.dp.roundToPx() }
+            val stickyBgFadeRangePx = with(detailDensity) { 64.dp.toPx() }
+            val stickyBgStartPx = with(detailDensity) { 16.dp.toPx() }
+            val stickyRevealRangePx = with(detailDensity) { 48.dp.toPx() }
+            val albumPlayHalfPx = with(detailDensity) { 26.dp.toPx() }
+            val albumPlayBottomOffsetPx = with(detailDensity) { 36.dp.toPx() } // 10.dp bottom pad + 26.dp half
             val uniqueDetailTracks = remember(state.detailTracks) { state.detailTracks.distinctBy { it.id } }
             val totalDurMs = remember(uniqueDetailTracks) { uniqueDetailTracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
             val totalMins = (totalDurMs / 60_000L).toInt()
             val albumListState = rememberLazyListState()
+            val albumBgProgress: () -> Float = remember(albumListState, stickyBgStartPx, stickyBgFadeRangePx) {
+                {
+                    if (albumListState.firstVisibleItemIndex > 0) 1f
+                    else ((albumListState.firstVisibleItemScrollOffset - stickyBgStartPx) / stickyBgFadeRangePx).coerceIn(0f, 1f)
+                }
+            }
+            val albumStickyProgress: () -> Float = remember(albumListState, stickyBarHeightPx, stickyRevealRangePx) {
+                {
+                    val info = albumListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "alb_hero" }
+                    if (info != null) {
+                        val distToEdge = info.offset + info.size - stickyBarHeightPx
+                        ((stickyRevealRangePx - distToEdge) / stickyRevealRangePx).coerceIn(0f, 1f)
+                    } else if (albumListState.firstVisibleItemIndex > 0) {
+                        1f
+                    } else {
+                        0f
+                    }
+                }
+            }
             val showAlbumSticky by remember(stickyBarHeightPx) {
                 derivedStateOf {
                     val info = albumListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "alb_hero" }
@@ -1863,7 +1924,7 @@ fun SearchDetailModalSheet(
             val isAlbumSaved = remember(savedAlbums, detailAlbum) {
                 LibraryCollectionLogic.isAlbumSaved(savedAlbums, detailAlbum)
             }
-            val stickyBg = if (isDark) heroTint.copy(alpha = 0.96f) else colors.surface
+            val stickyBg = if (isDark) heroTint else colors.surface
             val heroFg = if (heroTint.luminance() < 0.48f) Color.White else colors.textPrimary
             val stickyFg = if (isDark || stickyBg.luminance() < 0.45f) Color.White else colors.textPrimary
 
@@ -1897,30 +1958,13 @@ fun SearchDetailModalSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = onCloseDetail,
-                                        modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                            contentDescription = "Kembali",
-                                            tint = heroFg,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                }
+                                Spacer(modifier = Modifier.height(56.dp))
 
                                 // Large centered square artwork (hero shadow per R-12)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clipToBounds()
                                         .padding(bottom = 6.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1932,10 +1976,10 @@ fun SearchDetailModalSheet(
                                                     albumListState.firstVisibleItemScrollOffset.toFloat()
                                                 } else 700f
                                                 val p = (off / 520f).coerceIn(0f, 1f)
-                                                val s = 1f - p * 0.24f
+                                                val s = 1f - p * 0.20f
                                                 scaleX = s
                                                 scaleY = s
-                                                translationY = off * 0.22f
+                                                alpha = 1f - p * 0.65f
                                             }
                                             .shadow(16.dp, RoundedCornerShape(6.dp), clip = false)
                                             .clip(RoundedCornerShape(6.dp))
@@ -2086,24 +2130,7 @@ fun SearchDetailModalSheet(
                                                     modifier = Modifier.size(26.dp)
                                                 )
                                             }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(52.dp)
-                                                    .graphicsLayer { alpha = if (showAlbumSticky) 0f else 1f }
-                                                    .clip(CircleShape)
-                                                    .background(colors.accentPrimary)
-                                                    .tactileClickable(reduceMotion = reduceMotion, enabled = !showAlbumSticky) {
-                                                        onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayArrow,
-                                                    contentDescription = "Putar album",
-                                                    tint = colors.onAccent,
-                                                    modifier = Modifier.size(30.dp)
-                                                )
-                                            }
+                                            Spacer(modifier = Modifier.size(52.dp))
                                         }
                                     }
                                 }
@@ -2204,54 +2231,101 @@ fun SearchDetailModalSheet(
                         }
                     }
                 }
-                AnimatedVisibility(
-                    visible = showAlbumSticky,
-                    enter = fadeIn(tween(140)),
-                    exit = fadeOut(tween(100)),
-                    modifier = Modifier.align(Alignment.TopCenter)
+                // Always-mounted scroll-linked solid sticky header (zero pop, zero clipping, zero text bleed)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(stickyBg)
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(start = 6.dp, end = 80.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .graphicsLayer { alpha = albumBgProgress() }
+                            .background(stickyBg)
+                            .then(
+                                if (showAlbumSticky) {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {}
+                                    )
+                                } else Modifier
+                            )
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .height(56.dp)
+                            .padding(start = 4.dp, end = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = onCloseDetail,
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            IconButton(
-                                onClick = onCloseDetail,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = stickyFg)
-                            }
-                            Text(
-                                text = detailTitle,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = stickyFg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Kembali",
+                                tint = if (showAlbumSticky) stickyFg else heroFg,
+                                modifier = Modifier.size(26.dp)
                             )
                         }
-                        if (uniqueDetailTracks.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 16.dp)
-                                    .offset(y = 24.dp)
-                                    .size(48.dp)
-                                    .shadow(6.dp, CircleShape)
-                                    .clip(CircleShape)
-                                    .background(colors.accentPrimary)
-                                    .tactileClickable(reduceMotion = reduceMotion) {
-                                        onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, "Putar", tint = colors.onAccent, modifier = Modifier.size(28.dp))
+                        Text(
+                            text = detailTitle,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = stickyFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 68.dp)
+                                .graphicsLayer {
+                                    val p = albumStickyProgress()
+                                    alpha = p
+                                    translationY = (1f - p) * 6.dp.toPx()
+                                }
+                        )
+                    }
+                }
+                if (uniqueDetailTracks.isNotEmpty()) {
+                    // Single Spotify-style pinned Play button riding continuously up from hero
+                    // and clamping half-in / half-out of the solid sticky header bottom seam.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 16.dp)
+                            .offset {
+                                val info = albumListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "alb_hero" }
+                                val centerY = when {
+                                    info != null -> info.offset + info.size - albumPlayBottomOffsetPx
+                                    albumListState.firstVisibleItemIndex > 0 -> stickyBarHeightPx.toFloat()
+                                    else -> stickyBarHeightPx.toFloat()
+                                }
+                                val pinnedTop = maxOf(centerY, stickyBarHeightPx.toFloat()) - albumPlayHalfPx
+                                androidx.compose.ui.unit.IntOffset(0, pinnedTop.toInt())
                             }
-                        }
+                            .graphicsLayer {
+                                val ready = albumListState.layoutInfo.visibleItemsInfo.any { it.key == "alb_hero" } ||
+                                    albumListState.firstVisibleItemIndex > 0
+                                alpha = if (ready) 1f else 0f
+                            }
+                            .size(52.dp)
+                            .shadow(6.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(colors.accentPrimary)
+                            .tactileClickable(reduceMotion = reduceMotion) {
+                                onPlayTrack(uniqueDetailTracks.first(), uniqueDetailTracks)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar album",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
                     }
                 }
             }
@@ -2530,9 +2604,37 @@ private fun CategoryHubOverlay(
     val colors = LocalSpofyColors.current
     val accent = remember(hub.accentHex) { Color(hub.accentHex.toInt()) }
     val hubListState = rememberLazyListState()
-    val showHubSticky by remember {
+    val hubDensity = LocalDensity.current
+    val hubStickyBarHeightPx = WindowInsets.statusBars.getTop(hubDensity) + with(hubDensity) { 56.dp.roundToPx() }
+    val hubBgFadeRangePx = with(hubDensity) { 72.dp.toPx() }
+    val hubRevealRangePx = with(hubDensity) { 48.dp.toPx() }
+    val hubBgProgress: () -> Float = remember(hubListState, hubBgFadeRangePx) {
+        {
+            if (hubListState.firstVisibleItemIndex > 0) 1f
+            else (hubListState.firstVisibleItemScrollOffset / hubBgFadeRangePx).coerceIn(0f, 1f)
+        }
+    }
+    val hubStickyProgress: () -> Float = remember(hubListState, hubStickyBarHeightPx, hubRevealRangePx) {
+        {
+            val info = hubListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "hub_hero" }
+            if (info != null) {
+                val distToEdge = info.offset + info.size - hubStickyBarHeightPx
+                ((hubRevealRangePx - distToEdge) / hubRevealRangePx).coerceIn(0f, 1f)
+            } else if (hubListState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                0f
+            }
+        }
+    }
+    val showHubSticky by remember(hubStickyBarHeightPx) {
         derivedStateOf {
-            hubListState.firstVisibleItemIndex > 0 || hubListState.firstVisibleItemScrollOffset > 220
+            val info = hubListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "hub_hero" }
+            if (info != null) {
+                info.offset + info.size <= hubStickyBarHeightPx + 12
+            } else {
+                hubListState.firstVisibleItemIndex > 0
+            }
         }
     }
 
@@ -2551,6 +2653,7 @@ private fun CategoryHubOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(176.dp)
+                    .clipToBounds()
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -2562,16 +2665,7 @@ private fun CategoryHubOverlay(
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.align(Alignment.TopStart)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = Color.White
-                    )
-                }
+                Spacer(modifier = Modifier.height(48.dp))
                 Text(
                     text = hub.title,
                     style = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.ExtraBold),
@@ -2683,18 +2777,32 @@ private fun CategoryHubOverlay(
         }
         }
     }
-    AnimatedVisibility(
-        visible = showHubSticky,
-        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-        exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
-        modifier = Modifier.align(Alignment.TopCenter)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.TopCenter)
     ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer { alpha = hubBgProgress() }
+                .background(accent)
+                .then(
+                    if (showHubSticky) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else Modifier
+                )
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(accent.copy(alpha = 0.96f))
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .height(56.dp)
+                .padding(start = 4.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -2710,21 +2818,33 @@ private fun CategoryHubOverlay(
                 color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        val p = hubStickyProgress()
+                        alpha = p
+                        translationY = (1f - p) * 6.dp.toPx()
+                    }
             )
             if (hub.tracks.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .padding(end = 10.dp)
-                        .size(40.dp)
+                        .size(42.dp)
+                        .graphicsLayer {
+                            val p = hubStickyProgress()
+                            alpha = p
+                            val s = 0.80f + 0.20f * p
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(colors.accentPrimary)
-                        .tactileClickable(reduceMotion = reduceMotion) {
+                        .tactileClickable(reduceMotion = reduceMotion, enabled = showHubSticky) {
                             onPlayTrack(hub.tracks.first(), hub.tracks)
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, "Putar semua", tint = colors.onAccent, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Rounded.PlayArrow, "Putar semua", tint = colors.onAccent, modifier = Modifier.size(25.dp))
                 }
             }
         }

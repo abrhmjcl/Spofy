@@ -107,7 +107,9 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     private var lastOutL: Float = 0f
     private var lastOutR: Float = 0f
     private var xfadeFramesDone: Int = 0
-    private var xfadeTotalFrames: Int = 441
+    private var xfadeTotalFrames: Int = 882
+    private var entryXfadeFramesDone: Int = 0
+    private var entryXfadeTotalFrames: Int = 529
     private var partialFrameBuf = ByteArray(64)
     private var partialFrameLen = 0
     private var cachedSampleRateHz: Int = 44_100
@@ -140,6 +142,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
+            entryXfadeFramesDone = entryXfadeTotalFrames
             lastOutL = 0f
             lastOutR = 0f
             if (currentFallbackPosMs != null && pendingAnchorPosMs == null) {
@@ -175,6 +178,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             awaitingNextItem = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
+            entryXfadeFramesDone = entryXfadeTotalFrames
             lastOutL = 0f
             lastOutR = 0f
             return had
@@ -189,6 +193,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
+            entryXfadeFramesDone = entryXfadeTotalFrames
             lastOutL = 0f
             lastOutR = 0f
             pendingAnchorPosMs = startPositionMs.coerceAtLeast(0L)
@@ -224,6 +229,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
+            entryXfadeFramesDone = entryXfadeTotalFrames
             lastOutL = 0f
             lastOutR = 0f
             return true
@@ -339,7 +345,8 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 anchorFrameOffset = msToFrames(anchorMs, sr)
             }
             cachedSampleRateHz = sr
-            xfadeTotalFrames = max(64, sr / 100) // 10 ms micro-crossfade
+            xfadeTotalFrames = max(64, (sr * 20) / 1000) // 20 ms moving-audio crossfade into live Song B
+            entryXfadeTotalFrames = max(64, (sr * 12) / 1000) // 12 ms Song A -> Mix smoothstep crossfade
             partialFrameLen = 0
         }
         return inputAudioFormat
@@ -437,6 +444,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 if (p != null && phase == SplicePhase.ARMED && curFrame >= triggerFrameInItem) {
                     phase = SplicePhase.SPLICING_A
                     srcPos44k = 0.0
+                    entryXfadeFramesDone = 0
                     startedCallbackPlan = p
                 }
 
@@ -459,8 +467,18 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                                 val r0 = pcm[idx0 * 2 + 1] / 32768f
                                 val l1 = pcm[idx1 * 2] / 32768f
                                 val r1 = pcm[idx1 * 2 + 1] / 32768f
-                                outL = l0 + frac * (l1 - l0)
-                                outR = r0 + frac * (r1 - r0)
+                                val mixL = l0 + frac * (l1 - l0)
+                                val mixR = r0 + frac * (r1 - r0)
+                                if (phase == SplicePhase.SPLICING_A && entryXfadeFramesDone < entryXfadeTotalFrames) {
+                                    val t = (entryXfadeFramesDone.toFloat() / max(1, entryXfadeTotalFrames).toFloat()).coerceIn(0f, 1f)
+                                    val s = t * t * (3f - 2f * t)
+                                    outL = inL * (1f - s) + mixL * s
+                                    outR = inR * (1f - s) + mixR * s
+                                    entryXfadeFramesDone++
+                                } else {
+                                    outL = mixL
+                                    outR = mixR
+                                }
                                 lastOutL = outL
                                 lastOutR = outR
                                 srcPos44k += step44k
@@ -492,8 +510,26 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                         val t = (xfadeFramesDone.toFloat() / max(1, xfadeTotalFrames).toFloat()).coerceIn(0f, 1f)
                         val wOld = cos(t * (PI.toFloat() * 0.5f))
                         val wNew = sin(t * (PI.toFloat() * 0.5f))
-                        outL = lastOutL * wOld + inL * wNew
-                        outR = lastOutR * wOld + inR * wNew
+                        val tailL: Float
+                        val tailR: Float
+                        val maxIdx = if (p != null) max(0, p.totalFrames44k - 1) else -1
+                        if (p != null && srcPos44k <= maxIdx.toDouble()) {
+                            val pcm = p.pcm44kStereo
+                            val idx0 = srcPos44k.toInt().coerceIn(0, maxIdx)
+                            val idx1 = min(maxIdx, idx0 + 1)
+                            val frac = (srcPos44k - idx0).toFloat()
+                            tailL = pcm[idx0 * 2] / 32768f + frac * ((pcm[idx1 * 2] - pcm[idx0 * 2]) / 32768f)
+                            tailR = pcm[idx0 * 2 + 1] / 32768f + frac * ((pcm[idx1 * 2 + 1] - pcm[idx0 * 2 + 1]) / 32768f)
+                            lastOutL = tailL
+                            lastOutR = tailR
+                            srcPos44k += step44k
+                        } else {
+                            // wOld = cos(t * pi/2) already ramps cleanly to 0 across the crossfade.
+                            tailL = lastOutL
+                            tailR = lastOutR
+                        }
+                        outL = tailL * wOld + inL * wNew
+                        outR = tailR * wOld + inR * wNew
                         xfadeFramesDone++
                         if (xfadeFramesDone >= xfadeTotalFrames) {
                             finishedCallbackPlan = activePlan
@@ -584,6 +620,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             phase = SplicePhase.IDLE
             srcPos44k = 0.0
             xfadeFramesDone = 0
+            entryXfadeFramesDone = entryXfadeTotalFrames
             lastOutL = 0f
             lastOutR = 0f
         }

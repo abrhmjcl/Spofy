@@ -106,4 +106,28 @@ class MobiusPlaybackTest {
         assertEquals(PlaybackLifecycleState.ERROR, invalid.model.state)
         assertTrue(invalid.effects.contains(PlaybackEffect.PausePlayback))
     }
+
+    @Test
+    fun `restore live hydrates active background playback without side effects`() {
+        val diskPaused = PlaybackSessionModel(
+            state = PlaybackLifecycleState.PAUSED,
+            activeTrackId = "ytm:old",
+            positionMs = 5_000L,
+            durationMs = 180_000L
+        )
+        val restored = PlaybackSessionUpdate.update(
+            diskPaused,
+            PlaybackEvent.RestoreLive(
+                trackId = "ytm:live",
+                positionMs = 64_200L,
+                durationMs = 210_000L,
+                isPlaying = true
+            )
+        )
+        assertEquals(PlaybackLifecycleState.PLAYING, restored.model.state)
+        assertEquals("ytm:live", restored.model.activeTrackId)
+        assertEquals(64_200L, restored.model.positionMs)
+        assertEquals(210_000L, restored.model.durationMs)
+        assertTrue("RestoreLive must emit zero effects so background playback never restarts", restored.effects.isEmpty())
+    }
 }

@@ -4236,10 +4236,13 @@ class DualDeckStudioEngine(
         val rawLoopSpanB = if (st.loopTarget == LoopTarget.INTRO_B && loopSpan > 0 && framesB > bIntroStart) {
             min(loopSpan, framesB - bIntroStart)
         } else 0
+        val seamOverlapFrames = if (fxTailFrames == 0 && rawLoopSpanB == 0) {
+            (TARGET_SAMPLE_RATE * 0.030f).toInt().coerceAtLeast(1)
+        } else 0
         val stretchedB = PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
             bufB = bufB,
             bIntroStart = bIntroStart,
-            neededOutputFrames = wrapFrames,
+            neededOutputFrames = wrapFrames + seamOverlapFrames,
             tempoRatioB = tempoB,
             rawLoopSpanB = rawLoopSpanB,
             loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
@@ -4335,16 +4338,6 @@ class DualDeckStudioEngine(
                 startFrameBFrac = 0f
             )
 
-            // Short 6 ms fade-in avoids a step click if Mix begins mid-waveform inside Song A.
-            if (cursorFrames == 0) {
-                val fadeInN = min(renderFrames, (TARGET_SAMPLE_RATE * 0.006f).toInt().coerceAtLeast(1))
-                for (i in 0 until fadeInN) {
-                    val g = (0.5f * (1f - cos(PI.toFloat() * (i.toFloat() / fadeInN.toFloat())))).coerceIn(0f, 1f)
-                    outBlock[i * 2] *= g
-                    outBlock[i * 2 + 1] *= g
-                }
-            }
-
             convertFloatsToPcm16Into(outBlock, pcmOut, cursorFrames * 2, renderFrames * 2)
 
             val prevCursor = cursorFrames
@@ -4368,7 +4361,12 @@ class DualDeckStudioEngine(
         if (contFrames > 0) {
             val rawTrimB = 10.0.pow((st.deckBTrimTenthsDb / 10.0) / 20.0).toFloat()
             val trimBGain = if (rawTrimB.isFinite()) rawTrimB else 1f
-            val seamFadeFrames = min(contFrames, (TARGET_SAMPLE_RATE * 0.008f).toInt().coerceAtLeast(1))
+            val useLiveStretchedSeam = seamOverlapFrames > 0 && stretchedBPos < stretchedB.frames
+            val seamFadeFrames = if (useLiveStretchedSeam) {
+                min(contFrames, min(seamOverlapFrames, stretchedB.frames - stretchedBPos))
+            } else {
+                min(contFrames, (TARGET_SAMPLE_RATE * 0.008f).toInt().coerceAtLeast(1))
+            }
             val lastMixL = if (wrapFrames > 0) pcmOut[(wrapFrames - 1) * 2].toFloat() else 0f
             val lastMixR = if (wrapFrames > 0) pcmOut[(wrapFrames - 1) * 2 + 1].toFloat() else 0f
             for (i in 0 until contFrames) {
@@ -4379,8 +4377,18 @@ class DualDeckStudioEngine(
                     val t = (i.toFloat() / seamFadeFrames.toFloat()).coerceIn(0f, 1f)
                     val wOld = cos(t * (PI.toFloat() * 0.5f))
                     val wNew = sin(t * (PI.toFloat() * 0.5f))
-                    sL = lastMixL * wOld + sL * wNew
-                    sR = lastMixR * wOld + sR * wNew
+                    val oldL: Float
+                    val oldR: Float
+                    if (useLiveStretchedSeam) {
+                        val sbIdx = (stretchedBPos + i).coerceIn(0, stretchedB.frames - 1)
+                        oldL = stretchedB.pcm44kStereo[sbIdx * 2].toFloat() * trimBGain
+                        oldR = stretchedB.pcm44kStereo[sbIdx * 2 + 1].toFloat() * trimBGain
+                    } else {
+                        oldL = lastMixL
+                        oldR = lastMixR
+                    }
+                    sL = oldL * wOld + sL * wNew
+                    sR = oldR * wOld + sR * wNew
                 }
                 val dst = (wrapFrames + i) * 2
                 pcmOut[dst] = sL.roundToInt().coerceIn(-32768, 32767).toShort()
@@ -4427,7 +4435,7 @@ class DualDeckStudioEngine(
         for (i in 0 until count) {
             val s = src[i]
             val clamped = if (s.isFinite()) s.coerceIn(-1f, 1f) else 0f
-            dst[dstOffset + i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+            dst[dstOffset + i] = (clamped * 32768f).roundToInt().coerceIn(-32768, 32767).toShort()
         }
     }
 

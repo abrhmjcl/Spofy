@@ -1,10 +1,14 @@
 package com.spofy.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -76,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -84,6 +90,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +125,7 @@ import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatDurationClock
+import com.spofy.app.ui.components.tactileClickable
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1420,9 +1428,54 @@ fun Top50ChartOverlay(
     }
 
     val top50ListState = rememberLazyListState()
-    val showTop50Sticky by remember {
+    val top50Density = LocalDensity.current
+    val top50StickyBarHeightPx = WindowInsets.statusBars.getTop(top50Density) + with(top50Density) { 56.dp.roundToPx() }
+    val top50BgStartPx = with(top50Density) { 16.dp.toPx() }
+    val top50BgFadeRangePx = with(top50Density) { 64.dp.toPx() }
+    val top50RevealRangePx = with(top50Density) { 48.dp.toPx() }
+    val top50PlayHalfPx = with(top50Density) { 27.dp.toPx() }
+    val top50PlayBottomOffsetPx = with(top50Density) { 37.dp.toPx() } // 10.dp bottom pad + 27.dp half
+    val top50MenuFadeOffsetPx = with(top50Density) { 36.dp.toPx() }
+    val top50MenuFadeRangePx = with(top50Density) { 36.dp.toPx() }
+    val top50BgProgress: () -> Float = remember(top50ListState, top50BgStartPx, top50BgFadeRangePx) {
+        {
+            if (top50ListState.firstVisibleItemIndex > 0) 1f
+            else ((top50ListState.firstVisibleItemScrollOffset - top50BgStartPx) / top50BgFadeRangePx).coerceIn(0f, 1f)
+        }
+    }
+    val top50StickyProgress: () -> Float = remember(top50ListState, top50StickyBarHeightPx, top50RevealRangePx) {
+        {
+            val info = top50ListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "top50-header" }
+            if (info != null) {
+                val distToEdge = info.offset + info.size - top50StickyBarHeightPx
+                ((top50RevealRangePx - distToEdge) / top50RevealRangePx).coerceIn(0f, 1f)
+            } else if (top50ListState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                0f
+            }
+        }
+    }
+    val top50MenuFadeProgress: () -> Float = remember(top50ListState, top50StickyBarHeightPx, top50MenuFadeOffsetPx, top50MenuFadeRangePx) {
+        {
+            val info = top50ListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "top50-header" }
+            if (info != null) {
+                ((info.offset + info.size - top50StickyBarHeightPx - top50MenuFadeOffsetPx) / top50MenuFadeRangePx).coerceIn(0f, 1f)
+            } else if (top50ListState.firstVisibleItemIndex > 0) {
+                0f
+            } else {
+                1f
+            }
+        }
+    }
+    val showTop50Sticky by remember(top50StickyBarHeightPx) {
         derivedStateOf {
-            top50ListState.firstVisibleItemIndex > 0 || top50ListState.firstVisibleItemScrollOffset > 380
+            val info = top50ListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "top50-header" }
+            if (info != null) {
+                info.offset + info.size <= top50StickyBarHeightPx
+            } else {
+                top50ListState.firstVisibleItemIndex > 0
+            }
         }
     }
 
@@ -1456,42 +1509,7 @@ fun Top50ChartOverlay(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.28f))
-                                .clickable(onClick = onBack),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Kembali",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.28f))
-                                .clickable { showMenuSheet = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Opsi tangga lagu",
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(48.dp))
 
                     // Inline translucent "Temukan di playlist" search bar matching Spotify chart sheet
                     Row(
@@ -1546,7 +1564,9 @@ fun Top50ChartOverlay(
 
                     // Centered Spotify-style Top 50 cover square
                     Box(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds(),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -1557,10 +1577,10 @@ fun Top50ChartOverlay(
                                         top50ListState.firstVisibleItemScrollOffset.toFloat()
                                     } else 600f
                                     val p = (off / 460f).coerceIn(0f, 1f)
-                                    val s = 1f - p * 0.24f
+                                    val s = 1f - p * 0.20f
                                     scaleX = s
                                     scaleY = s
-                                    translationY = off * 0.20f
+                                    alpha = 1f - p * 0.65f
                                 }
                                 .shadow(18.dp, RoundedCornerShape(6.dp))
                                 .clip(RoundedCornerShape(6.dp))
@@ -1676,23 +1696,7 @@ fun Top50ChartOverlay(
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.accentPrimary)
-                                    .clickable(enabled = displayedTracks.isNotEmpty()) {
-                                        displayedTracks.firstOrNull()?.let { onPlayTrack(it, displayedTracks) }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Putar Top 50",
-                                    tint = colors.onAccent,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
+                            Spacer(modifier = Modifier.size(54.dp))
                         }
                     }
                 }
@@ -1802,26 +1806,45 @@ fun Top50ChartOverlay(
             }
         }
 
-        AnimatedVisibility(
-            visible = showTop50Sticky,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { -it / 2 },
-            modifier = Modifier.align(Alignment.TopCenter)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = top50BgProgress() }
+                    .background(backdropTop)
+                    .then(
+                        if (showTop50Sticky) {
+                            Modifier.pointerInput(Unit) { detectTapGestures { } }
+                        } else Modifier
+                    )
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(backdropTop.copy(alpha = 0.96f))
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .height(56.dp)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(48.dp)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.24f * (1f - 0.9f * (if (showTop50Sticky) 1f else 0f))))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = Color.White)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
                 Text(
                     text = sheetTitle,
@@ -1829,28 +1852,81 @@ fun Top50ChartOverlay(
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            val p = top50StickyProgress()
+                            alpha = p
+                            translationY = (1f - p) * 6.dp.toPx()
+                        }
                 )
-                if (displayedTracks.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .padding(end = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
                         modifier = Modifier
-                            .padding(end = 10.dp)
-                            .size(40.dp)
+                            .size(42.dp)
+                            .graphicsLayer {
+                                val p = top50MenuFadeProgress()
+                                alpha = p
+                                val s = 0.84f + 0.16f * p
+                                scaleX = s
+                                scaleY = s
+                            }
                             .clip(CircleShape)
-                            .background(colors.accentPrimary)
-                            .clickable {
-                                displayedTracks.firstOrNull()?.let { onPlayTrack(it, displayedTracks) }
-                            },
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .clickable(enabled = !showTop50Sticky) { showMenuSheet = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Putar Top 50",
-                            tint = colors.onAccent,
-                            modifier = Modifier.size(24.dp)
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Opsi tangga lagu",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
+            }
+        }
+
+        if (displayedTracks.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp)
+                    .offset {
+                        val info = top50ListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "top50-header" }
+                        val centerY = when {
+                            info != null -> info.offset + info.size - top50PlayBottomOffsetPx
+                            top50ListState.firstVisibleItemIndex > 0 -> top50StickyBarHeightPx.toFloat()
+                            else -> top50StickyBarHeightPx.toFloat()
+                        }
+                        val pinnedTop = maxOf(centerY, top50StickyBarHeightPx.toFloat()) - top50PlayHalfPx
+                        androidx.compose.ui.unit.IntOffset(0, pinnedTop.toInt())
+                    }
+                    .graphicsLayer {
+                        val ready = top50ListState.layoutInfo.visibleItemsInfo.any { it.key == "top50-header" } ||
+                            top50ListState.firstVisibleItemIndex > 0
+                        alpha = if (ready) 1f else 0f
+                    }
+                    .size(54.dp)
+                    .shadow(6.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(colors.accentPrimary)
+                    .tactileClickable(reduceMotion = false) {
+                        displayedTracks.firstOrNull()?.let { onPlayTrack(it, displayedTracks) }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Putar Top 50",
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(32.dp)
+                )
             }
         }
 
