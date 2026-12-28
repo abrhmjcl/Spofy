@@ -1115,26 +1115,46 @@ private fun DualMixArtworkStage(
         playbackState.playbackMode != com.spofy.app.core.state.PlaybackMode.REPEAT_ONE
     val studioFrom = mixArtworkState.fromTrack ?: track
     val studioTo = mixArtworkState.toTrack ?: nextTrack
-    val wantsSideBySide = canDual &&
-        mixArtworkState.isActive &&
-        studioTo != null &&
-        studioTo.id != studioFrom.id
+    val mixPairKey = if (mixArtworkState.isActive && studioTo != null && studioTo.id != studioFrom.id) {
+        "${studioFrom.id}->${studioTo.id}"
+    } else {
+        null
+    }
+    val mixWinMs = (mixArtworkState.windowEndMs - mixArtworkState.windowStartMs).coerceAtLeast(0L)
+    // Promote incoming track 2.0 s before the end of Track 1's Studio mix window (min 25% side-by-side on short mixes).
+    val promoteEarlyNow = if (mixArtworkState.isActive && mixPairKey != null && mixWinMs > 0L) {
+        val promoteThresholdFrac = ((mixWinMs - 2_000L).toFloat() / mixWinMs.toFloat()).coerceIn(0.25f, 0.995f)
+        mixArtworkState.progress >= promoteThresholdFrac
+    } else {
+        false
+    }
 
     // 0 = SINGLE (1 artwork centered at 1.0f), 1 = SIDE_BY_SIDE (L1 left + 12.dp + L2 right at 0.48f),
     // 2 = PROMOTING (L1 exits left fading out, L2 grows to center 1.0f).
-    // Non-playlist and manual skips use a fast 2D horizontal swipe matching Next (+1) or Previous (-1).
+    // Non-playlist and manual skips use a smooth critically-damped 2D horizontal swipe matching Next (+1) or Previous (-1).
     // Animatables swap L2 -> L1 atomically on one frame with zero fly-back.
     var stageMode by remember { mutableIntStateOf(0) }
     var outgoingTrack by remember { mutableStateOf(track) }
     var incomingTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var promotedPairKey by remember { mutableStateOf<String?>(null) }
     var isSwipeActive by remember { mutableStateOf(false) }
     var activeSwipeDir by remember { mutableIntStateOf(1) }
+
+    val wantsSideBySide = canDual &&
+        mixArtworkState.isActive &&
+        mixPairKey != null &&
+        !promoteEarlyNow &&
+        promotedPairKey != mixPairKey
+    val awaitPromotedTrackCatchup = promotedPairKey != null &&
+        mixArtworkState.isActive &&
+        mixPairKey == promotedPairKey
 
     val mixSpring = remember {
         spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
     }
+    // No-bounce, moderate stiffness so non-playlist 2D artwork swipes glide smoothly without harsh snapping.
     val swipeSpring = remember {
-        spring<Float>(dampingRatio = 0.82f, stiffness = 520f)
+        spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 340f)
     }
     val l1Scale = remember { Animatable(1.0f) }
     val l1Alpha = remember { Animatable(1.0f) }
@@ -1147,10 +1167,15 @@ private fun DualMixArtworkStage(
 
     val latestNavDir by rememberUpdatedState(if (navDirection >= 0) 1 else -1)
 
-    LaunchedEffect(canDual, wantsSideBySide, track.id, studioFrom.id, studioTo?.id) {
+    LaunchedEffect(canDual, wantsSideBySide, promoteEarlyNow, mixArtworkState.isActive, mixPairKey, track.id, studioFrom.id, studioTo?.id) {
+        if (!mixArtworkState.isActive && promotedPairKey != null) {
+            promotedPairKey = null
+        }
+
         if (reduceMotion) {
             outgoingTrack = track
             incomingTrack = null
+            promotedPairKey = null
             stageMode = 0
             isSwipeActive = false
             l1SlideFraction.snapTo(0f)
@@ -1166,7 +1191,12 @@ private fun DualMixArtworkStage(
 
         when {
             stageMode == 2 -> {
-                if (incomingTrack != null && track.id == incomingTrack?.id) {
+                val targetIncoming = incomingTrack
+                val keepPromoting = targetIncoming != null && (
+                    track.id == targetIncoming.id ||
+                        (promotedPairKey != null && mixArtworkState.isActive && mixPairKey == promotedPairKey)
+                    )
+                if (keepPromoting && targetIncoming != null) {
                     coroutineScope {
                         launch { l1SlideFraction.animateTo(2f, mixSpring) }
                         launch { l1Scale.animateTo(0.48f, mixSpring) }
@@ -1176,8 +1206,10 @@ private fun DualMixArtworkStage(
                         launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
                         launch { hazeAlpha.animateTo(0.0f, tween(240, easing = FastOutSlowInEasing)) }
                     }
+                    outgoingTrack = targetIncoming
+                } else {
+                    outgoingTrack = track
                 }
-                outgoingTrack = track
                 incomingTrack = null
                 isSwipeActive = false
                 l1SlideFraction.snapTo(0f)
@@ -1219,7 +1251,12 @@ private fun DualMixArtworkStage(
                 }
             }
             stageMode == 1 -> {
-                if (incomingTrack != null && track.id == incomingTrack?.id) {
+                val targetIncoming = incomingTrack
+                val shouldPromote = targetIncoming != null && (track.id == targetIncoming.id || promoteEarlyNow)
+                if (shouldPromote && targetIncoming != null) {
+                    if (promoteEarlyNow && mixPairKey != null) {
+                        promotedPairKey = mixPairKey
+                    }
                     stageMode = 2
                     coroutineScope {
                         launch { l1SlideFraction.animateTo(2f, mixSpring) }
@@ -1230,7 +1267,7 @@ private fun DualMixArtworkStage(
                         launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
                         launch { hazeAlpha.animateTo(0.0f, tween(240, easing = FastOutSlowInEasing)) }
                     }
-                    outgoingTrack = track
+                    outgoingTrack = targetIncoming
                     incomingTrack = null
                     l1SlideFraction.snapTo(0f)
                     l1Scale.snapTo(1.0f)
@@ -1253,7 +1290,7 @@ private fun DualMixArtworkStage(
                     incomingTrack = null
                     stageMode = 0
                 } else {
-                    // User jumped to an unrelated track mid-mix: switch with fast 2D swipe.
+                    // User jumped to an unrelated track mid-mix: switch with smooth 2D swipe.
                     val dir = latestNavDir
                     incomingTrack = track
                     activeSwipeDir = dir
@@ -1274,8 +1311,8 @@ private fun DualMixArtworkStage(
                     swipeProgress.snapTo(0f)
                 }
             }
-            stageMode == 0 && track.id != outgoingTrack.id -> {
-                // Fast 2D horizontal swipe matching Next (+1: slide left) or Previous (-1: slide right).
+            stageMode == 0 && track.id != outgoingTrack.id && !awaitPromotedTrackCatchup -> {
+                // Smooth 2D horizontal swipe matching Next (+1: slide left) or Previous (-1: slide right).
                 val continuingSameSwipe = isSwipeActive && incomingTrack?.id == track.id
                 if (!continuingSameSwipe) {
                     val dir = latestNavDir
@@ -1326,7 +1363,7 @@ private fun DualMixArtworkStage(
         val sideHalfOffsetPx = artCardPx * 0.24f + gapPx * 0.5f
         val offscreenRightPx = fullW * 0.5f + artCardPx * 0.24f + edgeBleedPadPx
         val offscreenLeftPx = -(fullW * 0.5f + artCardPx * 0.24f + edgeBleedPadPx)
-        val swipeDistancePx = fullW + with(density) { 16.dp.toPx() }
+        val swipeDistancePx = artCardPx + horizontalInsetPx + with(density) { 12.dp.toPx() }
         val showMixLayers = stageMode != 0 || wantsSideBySide
         val renderIncoming = incomingTrack ?: (if (wantsSideBySide) studioTo else null)
 
@@ -1371,10 +1408,11 @@ private fun DualMixArtworkStage(
                 .graphicsLayer {
                     if (isSwipeActive) {
                         val p = swipeProgress.value
+                        val easedP = FastOutSlowInEasing.transform(p.coerceIn(0f, 1f))
                         translationX = -activeSwipeDir * swipeDistancePx * p
                         scaleX = 1.0f
                         scaleY = 1.0f
-                        alpha = (1.0f - p * 0.65f).coerceIn(0f, 1f)
+                        alpha = (1.0f - easedP * 0.55f).coerceIn(0f, 1f)
                     } else {
                         val f = l1SlideFraction.value
                         translationX = if (f <= 1f) {
@@ -1417,10 +1455,11 @@ private fun DualMixArtworkStage(
                     .graphicsLayer {
                         if (isSwipeActive) {
                             val p = swipeProgress.value
+                            val easedP = FastOutSlowInEasing.transform(p.coerceIn(0f, 1f))
                             translationX = activeSwipeDir * swipeDistancePx * (1f - p)
                             scaleX = 1.0f
                             scaleY = 1.0f
-                            alpha = (0.35f + p * 0.65f).coerceIn(0f, 1f)
+                            alpha = (0.45f + easedP * 0.55f).coerceIn(0f, 1f)
                         } else {
                             val f = l2SlideFraction.value
                             translationX = if (f <= 1f) {
