@@ -3414,6 +3414,7 @@ class DualDeckStudioEngine(
             var cachedTempoB = Float.NaN
             var cachedLoopSpanB = -1
             var cachedWrapFrames = -1
+            var cachedFxTailFrames = -1
             var cachedStretchedB: PitchPreservingTimeStretcher.StretchedDeckBSlice? = null
             var stretchedBPos = 0
 
@@ -3423,7 +3424,8 @@ class DualDeckStudioEngine(
                 bIntroStart: Int,
                 wrapFrames: Int,
                 tempoB: Float,
-                rawLoopSpanB: Int
+                rawLoopSpanB: Int,
+                fxTailFrames: Int
             ): PitchPreservingTimeStretcher.StretchedDeckBSlice {
                 val existing = cachedStretchedB
                 if (existing != null &&
@@ -3431,6 +3433,7 @@ class DualDeckStudioEngine(
                     cachedBIntro == bIntroStart &&
                     abs(cachedTempoB - tempoB) < 0.0005f &&
                     cachedLoopSpanB == rawLoopSpanB &&
+                    (rawLoopSpanB == 0 || fxTailFrames <= cachedFxTailFrames) &&
                     (rawLoopSpanB > 0 || wrapFrames <= cachedWrapFrames)
                 ) {
                     return existing
@@ -3442,13 +3445,15 @@ class DualDeckStudioEngine(
                     tempoRatioB = tempoB,
                     rawLoopSpanB = rawLoopSpanB,
                     loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
-                    sampleRateHz = TARGET_SAMPLE_RATE
+                    sampleRateHz = TARGET_SAMPLE_RATE,
+                    fxTailFrames = fxTailFrames
                 )
                 cachedDecBRef = decB
                 cachedBIntro = bIntroStart
                 cachedTempoB = tempoB
                 cachedLoopSpanB = rawLoopSpanB
                 cachedWrapFrames = wrapFrames
+                cachedFxTailFrames = fxTailFrames
                 cachedStretchedB = slice
                 return slice
             }
@@ -3761,7 +3766,7 @@ class DualDeckStudioEngine(
                     val effSpanB = if (loopSpanB > 0) TransitionDspKernel.computeEffectiveLoopSpan(bIntroStart, loopSpanB, framesB, isDeckB = true) else 0
                     val tempoB = computeDeckBTempoRatio(st, decA, decB)
                     val stretchedB = if (hasBoth) {
-                        ensureStretchedB(decB, bufB, bIntroStart, wrapFrames, tempoB, loopSpanB)
+                        ensureStretchedB(decB, bufB, bIntroStart, wrapFrames, tempoB, loopSpanB, fxTailFrames)
                     } else {
                         null
                     }
@@ -4238,7 +4243,8 @@ class DualDeckStudioEngine(
             tempoRatioB = tempoB,
             rawLoopSpanB = rawLoopSpanB,
             loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
-            sampleRateHz = TARGET_SAMPLE_RATE
+            sampleRateHz = TARGET_SAMPLE_RATE,
+            fxTailFrames = fxTailFrames
         )
 
         val isIntroBLoopCleanComplete = rawLoopSpanB > 0
@@ -4265,7 +4271,9 @@ class DualDeckStudioEngine(
             if (overshootMs > handoffPosBMs) return null
             clipStartBMs = (handoffPosBMs - overshootMs).coerceAtLeast(0L)
             tailFrames44k = 0
-            extraSafetyFrames44k = 0
+            // Keep up to 1.0 s of dry Deck B safety frames in case Song A overruns past mixEndInAMs while still in SPLICING_A.
+            val maxSafety = (framesB - 1) - handoffFrameB
+            extraSafetyFrames44k = min(TARGET_SAMPLE_RATE, maxSafety.coerceAtLeast(0))
         } else {
             val neededTailFrames = ((bridgeTailInAMs * TARGET_SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(0)
             if (handoffFrameB + neededTailFrames >= framesB - 441) {
@@ -4276,7 +4284,7 @@ class DualDeckStudioEngine(
             if (durBMs > 0L && clipStartBMs >= durBMs - 500L) return null
             tailFrames44k = neededTailFrames
             val maxSafety = (framesB - 1) - (handoffFrameB + neededTailFrames)
-            extraSafetyFrames44k = min(TARGET_SAMPLE_RATE / 2, maxSafety.coerceAtLeast(0))
+            extraSafetyFrames44k = min((TARGET_SAMPLE_RATE * 5) / 2, maxSafety.coerceAtLeast(0))
         }
 
         val totalFrames44k = wrapFrames + tailFrames44k + extraSafetyFrames44k
@@ -4603,7 +4611,8 @@ class DualDeckStudioEngine(
                 tempoRatioB = tempoB,
                 rawLoopSpanB = rawLoopSpanB,
                 loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
-                sampleRateHz = TARGET_SAMPLE_RATE
+                sampleRateHz = TARGET_SAMPLE_RATE,
+                fxTailFrames = fxTailFrames
             )
             val initEffLoopB = if (stretchedB.loopSpanFrames > 0) {
                 TransitionDspKernel.computeEffectiveLoopSpan(stretchedB.introStartFrame, stretchedB.loopSpanFrames, stretchedB.frames, isDeckB = true)
@@ -5041,7 +5050,8 @@ class DualDeckStudioEngine(
             tempoRatioB = tempoB,
             rawLoopSpanB = loopSpanB,
             loopFadeMargin = LOOP_CROSSFADE_SAMPLES,
-            sampleRateHz = TARGET_SAMPLE_RATE
+            sampleRateHz = TARGET_SAMPLE_RATE,
+            fxTailFrames = fxTailFrames
         )
         val exportEndFadeFrames = (TARGET_SAMPLE_RATE * 0.022f).toInt()
         val exportFadeInFrames = (TARGET_SAMPLE_RATE * 0.015f).toInt()

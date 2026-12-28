@@ -2167,4 +2167,53 @@ class StudioMixRulesTest {
         assertEquals(false, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(55_000L, 0L))
         assertEquals(true, TransitionCurveMath.shouldHandoffPreviewDeckBToExo(55_000L, 180_000L))
     }
+
+    @Test
+    fun `prepareStretchedDeckBSlice preserves full fxTailFrames after INTRO_B loop when tempoRatioB differs`() {
+        val sr = 44_100
+        val bufB = ShortArray(sr * 30 * 2) { 10_000 }
+        val rawLoopSpanB = sr * 2
+        val fxTailFrames = sr * 2
+        val slice = com.spofy.app.audio.dsp.PitchPreservingTimeStretcher.prepareStretchedDeckBSlice(
+            bufB = bufB,
+            bIntroStart = sr,
+            neededOutputFrames = sr * 6,
+            tempoRatioB = 1.05f,
+            rawLoopSpanB = rawLoopSpanB,
+            loopFadeMargin = 308,
+            sampleRateHz = sr,
+            fxTailFrames = fxTailFrames
+        )
+        val remainingAfterLoop = slice.frames - (slice.introStartFrame + slice.loopSpanFrames)
+        assertTrue(
+            "Expected >= $fxTailFrames frames after INTRO_B loop for FX tail, got $remainingAfterLoop",
+            remainingAfterLoop >= fxTailFrames
+        )
+    }
+
+    @Test
+    fun `renderPlaylistTransitionSplice appends safety frames even when overshootMs is positive`() {
+        val engine = newTestEngine()
+        val tA = fakeStudioTrack("os-a", durMs = 60_000L, bpm = 1200)
+        val tB = fakeStudioTrack("os-b", durMs = 60_000L, bpm = 1200)
+        val bufA = fakeStudioBuf(tA, decodedMs = 60_000L, bpm = 1200, confidence = 0.9f, pcm = ShortArray(44_100 * 20 * 2))
+        val bufB = fakeStudioBuf(tB, decodedMs = 60_000L, bpm = 1200, confidence = 0.9f, pcm = ShortArray(44_100 * 20 * 2))
+        val edge = MixEdgeKey("pl", tA.id, tB.id)
+        engine.resolvePendingPostDecodeForTest(edge, bufA, bufB)
+        engine.selectEffectStyle(EffectTransitionStyle.REVERB_OUT_END)
+        engine.setTransitionBars(4)
+        // winMs = 8000, fxTailMs = 4000, fullDurAMs = 10000 => trigger = 2000, mixEnd = 14000, overshoot = 4000 <= handoffPosBMs (8000).
+        val plan = engine.renderPlaylistTransitionSplice(
+            edgeKey = edge,
+            toMediaUri = "file:///tmp/b.m4a",
+            fullDurAMs = 10_000L,
+            activeClipOffsetMsA = 0L
+        )
+        assertNotNull(plan)
+        assertTrue("Expected positive overshootMs=${plan!!.overshootMs}", plan.overshootMs > 0L)
+        assertTrue(
+            "Expected safety frames beyond mixTotalFrames44k (${plan.mixTotalFrames44k}), got totalFrames44k=${plan.totalFrames44k}",
+            plan.totalFrames44k > plan.mixTotalFrames44k
+        )
+    }
 }

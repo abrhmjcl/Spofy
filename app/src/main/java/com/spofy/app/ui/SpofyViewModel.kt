@@ -551,14 +551,19 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as SpofyApplication).container
     private val dao = container.dao
     private val prefsRepo = container.preferences
-    private val ytClient = container.ytMusicClient
-    private val lrclibClient = container.lrclibClient
-    private val localScanner = container.localScanner
-    private val offlineDownloads = container.offlineDownloads
+    private val ytClient get() = container.ytMusicClient
+    private val lrclibClient get() = container.lrclibClient
+    private val localScanner get() = container.localScanner
+    private val offlineDownloads get() = container.offlineDownloads
     val audioProcessor = container.audioProcessor
     private val routeMonitor = container.routeMonitor
-    val studioEngine = container.studioEngine
-    private val playlistMixEngine = DualDeckStudioEngine(application.applicationContext, dao, container.okHttpClient, ytClient)
+    val studioEngine get() = container.studioEngine
+    private val playlistMixEngineDelegate = lazy {
+        DualDeckStudioEngine(application.applicationContext, dao, container.okHttpClient, ytClient)
+    }
+    private val playlistMixEngine get() = playlistMixEngineDelegate.value
+    @Volatile private var studioCallbacksWired: Boolean = false
+    @Volatile private var favoritesMutatedBeforeHydration: Boolean = false
 
     private val _homeState = MutableStateFlow(HomeUiState(isLoading = true))
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
@@ -573,17 +578,16 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val recentSearchWriteMutex = Mutex()
     private val recentSearchWriteSeq = AtomicLong(0L)
     private var lastCommittedRecentSearchSeq = 0L
-    private val _recentSearches = MutableStateFlow<List<RecentSearchEntry>>(loadRecentSearches())
+    private val _recentSearches = MutableStateFlow<List<RecentSearchEntry>>(emptyList())
     val recentSearches: StateFlow<List<RecentSearchEntry>> = _recentSearches.asStateFlow()
 
     private val favoritePrefs by lazy {
         application.getSharedPreferences("spofy_favorites", android.content.Context.MODE_PRIVATE)
     }
-    private val initialFavoriteIds = loadFavoriteIds()
-    private val _favoriteOrderIds = MutableStateFlow<List<String>>(initialFavoriteIds)
+    private val _favoriteOrderIds = MutableStateFlow<List<String>>(emptyList())
     val favoriteTrackIds: StateFlow<Set<String>> = _favoriteOrderIds
         .map { it.toSet() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, initialFavoriteIds.toSet())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val favoriteTracks: StateFlow<List<TrackEntity>> = _favoriteOrderIds
         .mapLatest { orderIds ->
@@ -759,8 +763,8 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private var homeChartsJob: Job? = null
     private var albumLookupJob: Job? = null
 
-    val studioState: StateFlow<StudioUiState> = studioEngine.state
-    val studioPlayheadState: StateFlow<StudioPlayheadState> = studioEngine.playheadState
+    val studioState: StateFlow<StudioUiState> get() = studioEngine.state
+    val studioPlayheadState: StateFlow<StudioPlayheadState> get() = studioEngine.playheadState
 
     private val _playbackPositionMs = MutableStateFlow(0L)
     val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
@@ -955,28 +959,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        studioEngine.onPreviewDeckBExhausted = { toTrack, posBMs ->
-            viewModelScope.launch(Dispatchers.Main.immediate) {
-                if (_activePlaylistTransitionContext.value == null) return@launch
-                if (!previewContinuationHasSnapshot) {
-                    previewContinuationHasSnapshot = true
-                    previewContinuationSavedTrack = _activeTrack.value
-                    previewContinuationSavedPosMs = _playbackPositionMs.value.coerceAtLeast(0L)
+        viewModelScope.launch(Dispatchers.IO) {
+            val loadedRecents = loadRecentSearches()
+            val loadedFavs = loadFavoriteIds()
+            withContext(Dispatchers.Main.immediate) {
+                if (recentSearchWriteSeq.get() == 0L && loadedRecents.isNotEmpty()) {
+                    _recentSearches.value = loadedRecents
                 }
-                isStudioPreviewContinuingOnExo = true
-                pendingResumeTrackId = toTrack.id
-                pendingResumePositionMs = posBMs.coerceAtLeast(0L)
-                _activeTrack.value = toTrack
-                _playbackPositionMs.value = posBMs.coerceAtLeast(0L)
-                playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(toTrack.id, toTrack.durationMs))
-            }
-        }
-        studioEngine.onPreviewRestartRequested = {
-            viewModelScope.launch(Dispatchers.Main.immediate) {
-                if (_activePlaylistTransitionContext.value == null) return@launch
-                if (isStudioPreviewContinuingOnExo) {
-                    stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = false)
-                    studioEngine.startPlayback(withLeadIn = true)
+                if (loadedFavs.isNotEmpty()) {
+                    if (!favoritesMutatedBeforeHydration) {
+                        _favoriteOrderIds.value = loadedFavs
+                    } else {
+                        val merged = (_favoriteOrderIds.value + loadedFavs).distinct()
+                        _favoriteOrderIds.value = merged
+                        saveFavoriteIds(merged)
+                    }
                 }
             }
         }
@@ -3281,8 +3278,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        playlistMixEngine.stopPlaylistTransition()
-        playlistMixEngine.releasePlaylistTransitionBuffers()
+        if (playlistMixEngineDelegate.isInitialized()) {
+            playlistMixEngine.stopPlaylistTransition()
+            playlistMixEngine.releasePlaylistTransitionBuffers()
+        }
         runCatching { ctrl?.volume = 1f }
     }
 
@@ -3632,6 +3631,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                         try {
                                             val resolved = resolvePlayableTrack(armNextTrack.id, isPreload = true).getOrNull()
                                             if (resolved == null) {
+                                                Log.w("SpofyMixAudit", "singleSinkFallback pairKey=${expectedEdgeKey.pairKey} reason=resolve_null")
                                                 if (spliceArmEdgeKey == expectedEdgeKey) {
                                                     spliceFallbackEdgeKey = expectedEdgeKey
                                                     spliceArmEdgeKey = null
@@ -3649,6 +3649,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                                 )
                                             }
                                             if (plan == null) {
+                                                Log.w("SpofyMixAudit", "singleSinkFallback pairKey=${expectedEdgeKey.pairKey} reason=plan_null")
                                                 DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
                                                 if (spliceArmEdgeKey == expectedEdgeKey) {
                                                     spliceFallbackEdgeKey = expectedEdgeKey
@@ -3665,6 +3666,10 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                                     _activePlaylistAutomixId.value == armMixPlId &&
                                                     livePos < plan.triggerPosAMs - 150L
                                                 if (!stillValid || !container.mixBridgeCoordinator.arm(plan)) {
+                                                    Log.w(
+                                                        "SpofyMixAudit",
+                                                        "singleSinkFallback pairKey=${expectedEdgeKey.pairKey} reason=${if (!stillValid) "arm_late_or_stale" else "arm_rejected"}"
+                                                    )
                                                     DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
                                                     if (spliceArmEdgeKey == expectedEdgeKey) {
                                                         spliceFallbackEdgeKey = expectedEdgeKey
@@ -3691,6 +3696,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                     val bridgeFromTrack = curTrack.copy(durationMs = dur)
                                     val bridgeNextTrack = nextTr
                                     val startOffset = lateStartOffset.coerceAtLeast(0L)
+                                    Log.d("SpofyMixAudit", "playlistBridgeFallbackStart pairKey=$bridgeEdgeKey lateOffsetMs=$startOffset")
                                     automixEdgeStates[bridgeEdgeKey] = AutomixTransitionState.ACTIVE
                                     activeAutomixEdgeKey = bridgeEdgeKey
                                     hasSwitchedUiToNextDuringBridge = false
@@ -5009,6 +5015,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
             toTrack = toTrack
         )
         _activePlaylistTransitionContext.value = ctx
+        ensureStudioPreviewCallbacksWired()
         val edgeKey = ctx.edgeKey
         val edgeId = edgeKey.edgeId
         val knownSaved = MixTransitionKeys.lookupTransition(
@@ -5567,7 +5574,38 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun ensureStudioPreviewCallbacksWired() {
+        if (studioCallbacksWired) return
+        studioCallbacksWired = true
+        studioEngine.onPreviewDeckBExhausted = { toTrack, posBMs ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (_activePlaylistTransitionContext.value == null) return@launch
+                if (!previewContinuationHasSnapshot) {
+                    previewContinuationHasSnapshot = true
+                    previewContinuationSavedTrack = _activeTrack.value
+                    previewContinuationSavedPosMs = _playbackPositionMs.value.coerceAtLeast(0L)
+                }
+                isStudioPreviewContinuingOnExo = true
+                pendingResumeTrackId = toTrack.id
+                pendingResumePositionMs = posBMs.coerceAtLeast(0L)
+                _activeTrack.value = toTrack
+                _playbackPositionMs.value = posBMs.coerceAtLeast(0L)
+                playbackStore.dispatch(PlaybackEvent.SelectTrackAndPlay(toTrack.id, toTrack.durationMs))
+            }
+        }
+        studioEngine.onPreviewRestartRequested = {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (_activePlaylistTransitionContext.value == null) return@launch
+                if (isStudioPreviewContinuingOnExo) {
+                    stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = false)
+                    studioEngine.startPlayback(withLeadIn = true)
+                }
+            }
+        }
+    }
+
     fun toggleFavorite(track: TrackEntity) {
+        favoritesMutatedBeforeHydration = true
         val current = _favoriteOrderIds.value
         val adding = track.id !in current
         if (adding) {
@@ -5594,6 +5632,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     fun setFavoritesBatch(tracks: List<TrackEntity>, liked: Boolean) {
         val distinct = tracks.distinctBy { it.id }
         if (distinct.isEmpty()) return
+        favoritesMutatedBeforeHydration = true
         val current = _favoriteOrderIds.value
         val currentSet = current.toSet()
         if (liked) {
@@ -5917,8 +5956,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         prepareNextTrackJob?.cancel()
         setPlaylistMixBridging(false)
         container.onBridgePauseRequested = null
-        studioEngine.onPreviewDeckBExhausted = null
-        studioEngine.onPreviewRestartRequested = null
+        if (container.isStudioEngineInitialized) {
+            studioEngine.onPreviewDeckBExhausted = null
+            studioEngine.onPreviewRestartRequested = null
+        }
+        studioCallbacksWired = false
         stopStudioPreviewExoContinuation(restorePrevious = false, clearSnapshot = true)
         container.mixBridgeCoordinator.onSpliceStartedMain = null
         container.mixBridgeCoordinator.onAutoTransitionToSplice = null
@@ -5926,10 +5968,14 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         container.mixBridgeCoordinator.cancel(removeQueuedItem = true)
         DualDeckStudioEngine.setPinnedPlaybackMediaPath(null)
         DualDeckStudioEngine.setPreloadedPinnedPlaybackMediaPath(null)
-        playlistMixEngine.stopPlaylistTransition()
-        playlistMixEngine.releasePlaylistTransitionBuffers()
+        if (playlistMixEngineDelegate.isInitialized()) {
+            playlistMixEngine.stopPlaylistTransition()
+            playlistMixEngine.releasePlaylistTransitionBuffers()
+        }
         artistPickerJob?.cancel()
-        studioEngine.disposePreview("viewmodel_cleared")
+        if (container.isStudioEngineInitialized) {
+            studioEngine.disposePreview("viewmodel_cleared")
+        }
         val ctrl = mediaController
         val listener = playerListener
         if (ctrl != null && listener != null) {

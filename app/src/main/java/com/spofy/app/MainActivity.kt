@@ -123,6 +123,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -492,44 +493,66 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             // Video-matched Liquid Glass dock morph state:
             // Expanded (1f) = full mini-player stacked above full-width nav bar.
             // Collapsed (0f) = compact circular artwork puck with progress ring beside narrower nav bar.
-            var isDockExpanded by remember { mutableStateOf(true) }
+            // Keep scroll-frame mutable fields in a plain holder (not Compose State) so scrolling triggers
+            // zero root SpofyAppShell recompositions; only dockScrollProgress drives GPU graphicsLayer/layout.
             var settledDockExpanded by remember { mutableStateOf(true) }
             val dockScrollProgress = remember { mutableFloatStateOf(1f) }
-            var dockCollapseDelayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-            var dockExpandDelayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-            var dockIdleTick by remember { mutableIntStateOf(0) }
+            val dockCtrl = remember {
+                object {
+                    var isExpanded: Boolean = true
+                    var collapseDelayJob: kotlinx.coroutines.Job? = null
+                    var expandDelayJob: kotlinx.coroutines.Job? = null
+                    var idleExpandJob: kotlinx.coroutines.Job? = null
+
+                    fun cancelPending() {
+                        collapseDelayJob?.cancel()
+                        expandDelayJob?.cancel()
+                        idleExpandJob?.cancel()
+                    }
+
+                    fun expandImmediately() {
+                        cancelPending()
+                        dockScrollProgress.floatValue = 1f
+                        isExpanded = true
+                    }
+
+                    fun scheduleIdleExpand(active: Boolean) {
+                        idleExpandJob?.cancel()
+                        if (!active) return
+                        idleExpandJob = scope.launch {
+                            delay(2_000L)
+                            while (homeListState.isScrollInProgress) {
+                                delay(250L)
+                            }
+                            if (dockScrollProgress.floatValue < 0.99f || !isExpanded) {
+                                collapseDelayJob?.cancel()
+                                expandDelayJob?.cancel()
+                                dockScrollProgress.floatValue = 1f
+                                isExpanded = true
+                            }
+                        }
+                    }
+                }
+            }
+            val latestHasMiniPlayer by rememberUpdatedState(hasMiniPlayer)
             LaunchedEffect(selectedTabIndex, activeTrack?.id) {
-                dockCollapseDelayJob?.cancel()
-                dockExpandDelayJob?.cancel()
-                dockScrollProgress.floatValue = 1f
-                isDockExpanded = true
+                dockCtrl.expandImmediately()
+                dockCtrl.scheduleIdleExpand(hasMiniPlayer)
             }
-            // Auto-expand collapsed circular dock back into full mini-player after 2s idle.
-            LaunchedEffect(hasMiniPlayer, dockIdleTick) {
-                if (!hasMiniPlayer) return@LaunchedEffect
-                delay(2_000L)
-                while (homeListState.isScrollInProgress) {
-                    delay(250L)
-                }
-                if (dockScrollProgress.floatValue < 0.99f || !isDockExpanded) {
-                    dockCollapseDelayJob?.cancel()
-                    dockExpandDelayJob?.cancel()
-                    dockScrollProgress.floatValue = 1f
-                    isDockExpanded = true
-                }
-            }
-            LaunchedEffect(isDockExpanded, hasMiniPlayer) {
+            LaunchedEffect(hasMiniPlayer) {
                 if (!hasMiniPlayer) {
+                    dockCtrl.cancelPending()
                     settledDockExpanded = true
                 } else {
+                    dockCtrl.scheduleIdleExpand(true)
                     // Wait until active Home scroll settles so contentPadding never re-measures mid-fling.
                     while (true) {
                         snapshotFlow { homeListState.isScrollInProgress }.first { !it }
                         delay(280L)
                         if (!homeListState.isScrollInProgress) {
-                            settledDockExpanded = isDockExpanded
-                            break
+                            settledDockExpanded = dockCtrl.isExpanded
                         }
+                        snapshotFlow { homeListState.isScrollInProgress }.first { it }
                     }
                 }
             }
@@ -542,8 +565,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             }
             LaunchedEffect(hasMiniPlayer, reduceMotion) {
                 if (!hasMiniPlayer) {
-                    dockScrollProgress.floatValue = 1f
-                    isDockExpanded = true
+                    dockCtrl.expandImmediately()
                     dockExpandAnim.snapTo(1f)
                     return@LaunchedEffect
                 }
@@ -586,38 +608,38 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             collapseArmed = dockScrollProgress.floatValue < 0.99f
                         }
                         lastScrollEventMs = nowMs
-                        // Reset idle timer so dock stays collapsed while scrolling, then auto-expands when idle.
-                        dockIdleTick++
+                        // Reset idle timer without mutating Compose State so scrolling triggers zero shell recompositions.
+                        dockCtrl.scheduleIdleExpand(latestHasMiniPlayer)
 
                         if (consumed.y < -1f) {
                             val dy = -consumed.y
                             downAccum += dy
                             upAccum = 0f
-                            dockExpandDelayJob?.cancel()
+                            dockCtrl.expandDelayJob?.cancel()
 
                             if (downAccum >= collapseDeadzonePx) {
                                 if (!collapseArmed) {
-                                    if (dockCollapseDelayJob?.isActive != true) {
+                                    if (dockCtrl.collapseDelayJob?.isActive != true) {
                                         // Scroll-adaptive grace pause: fast flicks wait ~95ms, calm scrolls ~185ms
                                         val graceMs = when {
                                             dy > 42f -> 95L
                                             dy > 20f -> 135L
                                             else -> 185L
                                         }
-                                        dockCollapseDelayJob = scope.launch {
+                                        dockCtrl.collapseDelayJob = scope.launch {
                                             delay(graceMs)
                                             collapseArmed = true
                                             val cur = dockScrollProgress.floatValue
                                             if (cur > 0.01f) {
                                                 dockScrollProgress.floatValue = (cur - 0.14f).coerceAtLeast(0f)
-                                                isDockExpanded = dockScrollProgress.floatValue > 0.45f
+                                                dockCtrl.isExpanded = dockScrollProgress.floatValue > 0.45f
                                             }
                                         }
                                     }
                                 } else {
                                     val next = (dockScrollProgress.floatValue - dy / collapseSpanPx).coerceIn(0f, 1f)
                                     dockScrollProgress.floatValue = next
-                                    if (next < 0.45f) isDockExpanded = false
+                                    if (next < 0.45f) dockCtrl.isExpanded = false
                                 }
                             }
                         } else if (consumed.y > 1f) {
@@ -625,20 +647,20 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                             upAccum += dy
                             downAccum = 0f
                             collapseArmed = false
-                            dockCollapseDelayJob?.cancel()
+                            dockCtrl.collapseDelayJob?.cancel()
 
                             if (upAccum >= expandDeadzonePx) {
-                                if (dockExpandDelayJob?.isActive != true && dockScrollProgress.floatValue < 0.99f) {
-                                    dockExpandDelayJob = scope.launch {
+                                if (dockCtrl.expandDelayJob?.isActive != true && dockScrollProgress.floatValue < 0.99f) {
+                                    dockCtrl.expandDelayJob = scope.launch {
                                         delay(45L)
                                         val next = (dockScrollProgress.floatValue + (dy / expandSpanPx).coerceAtLeast(0.22f)).coerceIn(0f, 1f)
                                         dockScrollProgress.floatValue = next
-                                        if (next > 0.5f) isDockExpanded = true
+                                        if (next > 0.5f) dockCtrl.isExpanded = true
                                     }
                                 } else if (dockScrollProgress.floatValue < 1f) {
                                     val next = (dockScrollProgress.floatValue + dy / expandSpanPx).coerceIn(0f, 1f)
                                     dockScrollProgress.floatValue = next
-                                    if (next > 0.5f) isDockExpanded = true
+                                    if (next > 0.5f) dockCtrl.isExpanded = true
                                 }
                             }
                         }
@@ -648,8 +670,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                         val cur = dockScrollProgress.floatValue
                         if (cur in 0.02f..0.98f) {
-                            dockCollapseDelayJob?.cancel()
-                            dockExpandDelayJob?.cancel()
+                            dockCtrl.collapseDelayJob?.cancel()
+                            dockCtrl.expandDelayJob?.cancel()
                             val target = when {
                                 consumed.y < -900f -> 0f
                                 consumed.y > 600f -> 1f
@@ -657,34 +679,34 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 else -> 1f
                             }
                             dockScrollProgress.floatValue = target
-                            isDockExpanded = target >= 0.5f
+                            dockCtrl.isExpanded = target >= 0.5f
                             collapseArmed = target < 0.5f
                         } else if (cur > 0.98f && downAccum >= collapseDeadzonePx && consumed.y < -450f) {
                             // Keep a quick intentional flick graceful: short delay before smoothly gliding into puck.
-                            dockExpandDelayJob?.cancel()
-                            if (dockCollapseDelayJob?.isActive != true) {
-                                dockCollapseDelayJob = scope.launch {
+                            dockCtrl.expandDelayJob?.cancel()
+                            if (dockCtrl.collapseDelayJob?.isActive != true) {
+                                dockCtrl.collapseDelayJob = scope.launch {
                                     delay(115L)
                                     collapseArmed = true
                                     dockScrollProgress.floatValue = 0f
-                                    isDockExpanded = false
+                                    dockCtrl.isExpanded = false
                                 }
                             }
                         } else if (cur < 0.02f && upAccum >= expandDeadzonePx && consumed.y > 300f) {
-                            dockCollapseDelayJob?.cancel()
-                            dockExpandDelayJob?.cancel()
+                            dockCtrl.collapseDelayJob?.cancel()
+                            dockCtrl.expandDelayJob?.cancel()
                             dockScrollProgress.floatValue = 1f
-                            isDockExpanded = true
+                            dockCtrl.isExpanded = true
                             collapseArmed = false
                         } else {
-                            dockCollapseDelayJob?.cancel()
-                            dockExpandDelayJob?.cancel()
-                            isDockExpanded = cur >= 0.5f
+                            dockCtrl.collapseDelayJob?.cancel()
+                            dockCtrl.expandDelayJob?.cancel()
+                            dockCtrl.isExpanded = cur >= 0.5f
                             collapseArmed = cur < 0.5f
                         }
                         downAccum = 0f
                         upAccum = 0f
-                        dockIdleTick++
+                        dockCtrl.scheduleIdleExpand(latestHasMiniPlayer)
                         return Velocity.Zero
                     }
                 }
@@ -1186,10 +1208,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     artworkRotationState = dockArtworkRotationState,
                                     hazeState = dockHazeState,
                                     onSelectTab = {
-                                        dockCollapseDelayJob?.cancel()
-                                        dockExpandDelayJob?.cancel()
-                                        dockScrollProgress.floatValue = 1f
-                                        isDockExpanded = true
+                                        dockCtrl.expandImmediately()
+                                        dockCtrl.scheduleIdleExpand(hasMiniPlayer)
                                         selectedTabIndex = it.ordinal
                                     },
                                     onOpenNowPlaying = { showNowPlayingSheet = true },

@@ -131,6 +131,11 @@ class SpofyMediaSessionService : MediaSessionService() {
                 }
             }
         )
+        mixProcessor.setDiagnosticCallback { event, detail ->
+            mainHandler.post {
+                Log.w("SpofyMixAudit", "$event $detail")
+            }
+        }
 
         coordinator.onArmRequested = { plan ->
             if (exoPlayer.currentMediaItem?.mediaId != plan.fromTrackId) {
@@ -398,6 +403,7 @@ class SpofyMediaSessionService : MediaSessionService() {
             c.mixBridgeCoordinator.onArmRequested = null
             c.mixBridgeCoordinator.onCancelRequested = null
             c.mixBridgeProcessor.setCallbacks(null, null)
+            c.mixBridgeProcessor.setDiagnosticCallback(null)
             c.mixBridgeCoordinator.cancel(removeQueuedItem = false)
         }
         mediaSession?.run {

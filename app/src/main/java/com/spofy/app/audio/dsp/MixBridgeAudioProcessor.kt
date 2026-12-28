@@ -95,6 +95,9 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var onSpliceFinished: ((MixSplicePlan) -> Unit)? = null
 
+    @Volatile
+    private var onDiagnostic: ((event: String, detail: String) -> Unit)? = null
+
     // Guarded by lock when transitioning; read/updated on audio thread in steady state.
     private var anchorFrameOffset: Long = 0L
     private var framesProcessedSinceAnchor: Long = 0L
@@ -108,6 +111,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     private var partialFrameBuf = ByteArray(64)
     private var partialFrameLen = 0
     private var cachedSampleRateHz: Int = 44_100
+    private var safetyExhaustedLogged: Boolean = false
 
     fun setCallbacks(
         started: ((MixSplicePlan) -> Unit)?,
@@ -117,7 +121,12 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
         onSpliceFinished = finished
     }
 
+    fun setDiagnosticCallback(callback: ((event: String, detail: String) -> Unit)?) {
+        onDiagnostic = callback
+    }
+
     fun armPlan(plan: MixSplicePlan, currentFallbackPosMs: Long? = null) {
+        var resyncDiag: String? = null
         synchronized(lock) {
             if (phase == SplicePhase.SPLICING_A ||
                 phase == SplicePhase.SPLICING_B_OVERFLOW ||
@@ -128,18 +137,31 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             activePlan = plan
             phase = SplicePhase.ARMED
             awaitingNextItem = false
+            safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
             lastOutL = 0f
             lastOutR = 0f
-            if (currentFallbackPosMs != null &&
-                anchorFrameOffset == 0L &&
-                framesProcessedSinceAnchor == 0L &&
-                pendingAnchorPosMs == null
-            ) {
-                anchorFrameOffset = msToFrames(currentFallbackPosMs, cachedSampleRateHz)
+            if (currentFallbackPosMs != null && pendingAnchorPosMs == null) {
+                val safeFallback = currentFallbackPosMs.coerceAtLeast(0L)
+                val trackedMs = ((anchorFrameOffset + framesProcessedSinceAnchor) * 1000L) / max(1, cachedSampleRateHz)
+                val isUnanchored = anchorFrameOffset == 0L && framesProcessedSinceAnchor == 0L
+                // ExoPlayer's currentPosition lags AudioProcessor.queueInput() by ~450-600 ms of AudioTrack
+                // hardware buffering. Never pull trackedMs backward for normal decode-ahead latency, and
+                // allow up to 350 ms forward jitter from AudioTrack.getTimestamp() interpolation.
+                val isDriftedBehind = trackedMs + 350L < safeFallback
+                val isWildlyAhead = trackedMs - safeFallback > 2_500L
+                val isDrifted = isDriftedBehind || isWildlyAhead
+                if (isUnanchored || isDrifted) {
+                    anchorFrameOffset = msToFrames(safeFallback, cachedSampleRateHz)
+                    framesProcessedSinceAnchor = 0L
+                    if (isDrifted && !isUnanchored) {
+                        resyncDiag = "pairKey=${plan.edgeKey.pairKey} trackedMs=$trackedMs fallbackMs=$safeFallback"
+                    }
+                }
             }
         }
+        resyncDiag?.let { onDiagnostic?.invoke("singleSinkAnchorResync", it) }
     }
 
     /**
@@ -164,6 +186,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             activePlan = null
             phase = SplicePhase.IDLE
             awaitingNextItem = false
+            safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
             lastOutL = 0f
@@ -198,6 +221,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             activePlan = null
             phase = SplicePhase.IDLE
             awaitingNextItem = false
+            safetyExhaustedLogged = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
             lastOutL = 0f
@@ -211,13 +235,18 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
      * Keeps any tail overshoot or 10 ms micro-crossfade running seamlessly.
      */
     fun onAutoTransitionIntoNextItem() {
+        var earlyEofDiag: String? = null
         synchronized(lock) {
             val p = activePlan ?: return
             when (phase) {
                 SplicePhase.SPLICING_A -> {
                     awaitingNextItem = false
-                    if (p.overshootMs > 0L && srcPos44k < p.mixTotalFrames44k.toDouble() - 4.0) {
+                    val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
+                    if (remainingMix > 4.0) {
                         phase = SplicePhase.SPLICING_B_OVERFLOW
+                        if (p.overshootMs == 0L) {
+                            earlyEofDiag = "pairKey=${p.edgeKey.pairKey} remainingMixFrames=${remainingMix.toInt()}"
+                        }
                     } else {
                         phase = SplicePhase.MICRO_XFADE_TO_B
                         xfadeFramesDone = 0
@@ -227,21 +256,25 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 }
                 SplicePhase.SPLICING_B_OVERFLOW,
                 SplicePhase.MICRO_XFADE_TO_B -> {
-                    awaitingNextItem = false
-                    anchorFrameOffset = 0L
-                    framesProcessedSinceAnchor = 0L
+                    if (awaitingNextItem) {
+                        awaitingNextItem = false
+                        anchorFrameOffset = 0L
+                        framesProcessedSinceAnchor = 0L
+                    }
                 }
                 SplicePhase.ARMED -> {
                     // Song A ended before our frame counter hit trigger (e.g. shortened stream).
                     activePlan = null
                     phase = SplicePhase.IDLE
                     awaitingNextItem = false
+                    safetyExhaustedLogged = false
                     anchorFrameOffset = 0L
                     framesProcessedSinceAnchor = 0L
                 }
                 SplicePhase.IDLE -> Unit
             }
         }
+        earlyEofDiag?.let { onDiagnostic?.invoke("singleSinkEarlyEof", it) }
     }
 
     fun getCurrentPhase(): SplicePhase = phase
@@ -371,6 +404,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
 
         var startedCallbackPlan: MixSplicePlan? = null
         var finishedCallbackPlan: MixSplicePlan? = null
+        var safetyDiagDetail: String? = null
 
         synchronized(lock) {
             if (awaitingNextItem &&
@@ -442,6 +476,10 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                                     outR = lastOutR
                                 } else {
                                     // Safety tail exhausted before boundary: decay gently instead of holding DC.
+                                    if (!safetyExhaustedLogged) {
+                                        safetyExhaustedLogged = true
+                                        safetyDiagDetail = "pairKey=${p.edgeKey.pairKey} srcFrames=${srcPos44k.toInt()} totalFrames=${p.totalFrames44k}"
+                                    }
                                     lastOutL *= 0.995f
                                     lastOutR *= 0.995f
                                     outL = lastOutL
@@ -494,21 +532,28 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
 
         startedCallbackPlan?.let { onSpliceStarted?.invoke(it) }
         finishedCallbackPlan?.let { onSpliceFinished?.invoke(it) }
+        safetyDiagDetail?.let { onDiagnostic?.invoke("singleSinkSafetyExhausted", it) }
     }
 
     override fun onQueueEndOfStream() {
+        var earlyEofDiag: String? = null
         synchronized(lock) {
             val p = activePlan
             if (p != null && phase == SplicePhase.SPLICING_A) {
                 awaitingNextItem = true
-                if (p.overshootMs > 0L && srcPos44k < p.mixTotalFrames44k.toDouble() - 4.0) {
+                val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
+                if (remainingMix > 4.0) {
                     phase = SplicePhase.SPLICING_B_OVERFLOW
+                    if (p.overshootMs == 0L) {
+                        earlyEofDiag = "pairKey=${p.edgeKey.pairKey} remainingMixFrames=${remainingMix.toInt()}"
+                    }
                 } else {
                     phase = SplicePhase.MICRO_XFADE_TO_B
                     xfadeFramesDone = 0
                 }
             }
         }
+        earlyEofDiag?.let { onDiagnostic?.invoke("singleSinkEarlyEof", it) }
     }
 
     override fun onFlush() {
@@ -534,6 +579,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             anchorFrameOffset = 0L
             pendingAnchorPosMs = null
             awaitingNextItem = false
+            safetyExhaustedLogged = false
             activePlan = null
             phase = SplicePhase.IDLE
             srcPos44k = 0.0

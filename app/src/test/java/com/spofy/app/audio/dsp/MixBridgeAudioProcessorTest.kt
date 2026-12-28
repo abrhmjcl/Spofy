@@ -246,4 +246,188 @@ class MixBridgeAudioProcessorTest {
         assertEquals(500.toShort(), out[4_409 * 2])
         assertTrue("Expected spliced sample near -10000, got ${out[4_410 * 2]}", abs(out[4_410 * 2] + 10_000) <= 2)
     }
+
+    @Test
+    fun earlyEofWithZeroOvershootFinishesMixInOverflowInsteadOfCutting() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val diags = mutableListOf<String>()
+        proc.setDiagnosticCallback { event, _ -> diags.add(event) }
+
+        val plan = makePlan(
+            sampleValue = 12_000,
+            mixTotalFrames44k = 4_410, // 100 ms Mix
+            totalFrames44k = 4_410,
+            triggerPosAMs = 100L,
+            fullDurAMs = 200L,
+            overshootMs = 0L
+        )
+        proc.armPlan(plan, currentFallbackPosMs = 0L)
+
+        // Feed 150 ms (100 ms Song A + only 50 ms of 100 ms Mix) before early EOF.
+        proc.queueInput(pcm16Buffer(6_615, 3_000))
+        proc.getOutput()
+        proc.queueEndOfStream()
+
+        assertEquals(
+            "Early EOF with remaining Mix frames must enter SPLICING_B_OVERFLOW",
+            MixBridgeAudioProcessor.SplicePhase.SPLICING_B_OVERFLOW,
+            proc.getCurrentPhase()
+        )
+        assertTrue("Expected singleSinkEarlyEof diagnostic", "singleSinkEarlyEof" in diags)
+
+        // Feed next item: first ~2205 frames must still be remaining Mix (12000), not live Item B (1000).
+        proc.flush()
+        proc.queueInput(pcm16Buffer(4_000, 1_000))
+        val out = readShorts(proc.output)
+        assertTrue("Expected remaining Mix sample near 12000, got ${out[100 * 2]}", abs(out[100 * 2] - 12_000) <= 2)
+    }
+
+    @Test
+    fun onAutoTransitionIntoNextItemDoesNotWipeAlreadyCountedNextItemFrames() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        // Already played 2000 frames (~45 ms) of Item B while SPLICING_B_OVERFLOW is still running
+        // (queueEndOfStream left 4410 - 441 = 3969 frames in overflow).
+        val plan1Overflow = makePlan(
+            sampleValue = 9_000,
+            mixTotalFrames44k = 4_410,
+            totalFrames44k = 4_410,
+            triggerPosAMs = 0L,
+            fullDurAMs = 100L,
+            overshootMs = 90L
+        )
+        proc.armPlan(plan1Overflow, currentFallbackPosMs = 0L)
+        proc.queueInput(pcm16Buffer(441, 1_000))
+        proc.getOutput()
+        proc.queueEndOfStream()
+        proc.flush()
+
+        proc.queueInput(pcm16Buffer(2_000, 500))
+        proc.getOutput()
+        // Now onAutoTransitionIntoNextItem arrives late while awaitingNextItem is already false:
+        // must NOT wipe the 2000 frames already counted in Item B.
+        proc.onAutoTransitionIntoNextItem()
+        // Drain remaining 1969 overflow + 441 xfade = 2410 frames => total Item B frames = 4410 (100 ms)
+        proc.queueInput(pcm16Buffer(2_500, 500))
+        proc.getOutput()
+        assertEquals(MixBridgeAudioProcessor.SplicePhase.IDLE, proc.getCurrentPhase())
+
+        // Arm next plan triggering at 150 ms (6615 frames); already counted ~4500 => needs ~2115 more frames.
+        val plan2 = makePlan(
+            sampleValue = -11_000,
+            mixTotalFrames44k = 2_205,
+            totalFrames44k = 2_205,
+            triggerPosAMs = 150L,
+            fullDurAMs = 500L,
+            activeClipOffsetMsA = 0L
+        )
+        proc.armPlan(plan2, currentFallbackPosMs = null)
+        proc.queueInput(pcm16Buffer(3_000, 500))
+        val out = readShorts(proc.output)
+        assertTrue(
+            "Expected plan2 trigger at 2115 frames (no wiped counter), got ${out[2_115 * 2]}",
+            abs(out[2_115 * 2] + 11_000) <= 2
+        )
+    }
+
+    @Test
+    fun armPlanResyncsAnchorWhenTrackedFrameDriftsAfterUnanchoredFlush() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val diags = mutableListOf<String>()
+        proc.setDiagnosticCallback { event, _ -> diags.add(event) }
+
+        // Advance 500 ms then flush without onUserSeek, then feed 50 ms so trackedMs=50 (non-zero drift > 400 ms).
+        proc.queueInput(pcm16Buffer(22_050, 500))
+        proc.getOutput()
+        proc.flush()
+        proc.queueInput(pcm16Buffer(2_205, 500))
+        proc.getOutput()
+
+        val plan = makePlan(sampleValue = -14_000, triggerPosAMs = 650L, fullDurAMs = 1_000L)
+        proc.armPlan(plan, currentFallbackPosMs = 550L)
+        assertTrue("Expected singleSinkAnchorResync diagnostic", "singleSinkAnchorResync" in diags)
+        proc.queueInput(pcm16Buffer(6_615, 500)) // 150 ms => crosses 650 ms at frame 4410
+        val out = readShorts(proc.output)
+        assertTrue("Expected splice triggered at +100 ms, got ${out[4_410 * 2]}", abs(out[4_410 * 2] + 14_000) <= 2)
+    }
+
+    @Test
+    fun safetyTailExhaustionEmitsDiagnosticOnce() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val diags = mutableListOf<String>()
+        proc.setDiagnosticCallback { event, _ -> diags.add(event) }
+
+        val plan = makePlan(
+            sampleValue = 16_000,
+            mixTotalFrames44k = 441,
+            totalFrames44k = 441,
+            triggerPosAMs = 100L,
+            fullDurAMs = 110L
+        )
+        proc.armPlan(plan, currentFallbackPosMs = 0L)
+        proc.queueInput(pcm16Buffer(10_000, 1_000)) // well past 4410 + 441
+        proc.getOutput()
+        assertEquals(1, diags.count { it == "singleSinkSafetyExhausted" })
+    }
+
+    @Test
+    fun armPlanDoesNotPullTrackedFrameBackwardForNormalAudioTrackBufferLag() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val diags = mutableListOf<String>()
+        proc.setDiagnosticCallback { event, _ -> diags.add(event) }
+
+        // Simulate MediaCodecAudioRenderer queued 3900 ms while speaker position lags ~489 ms at 3411 ms.
+        proc.queueInput(pcm16Buffer((44_100 * 3.9).toInt(), 500))
+        proc.getOutput()
+
+        val plan = makePlan(sampleValue = -12_000, triggerPosAMs = 4_000L, fullDurAMs = 5_000L)
+        proc.armPlan(plan, currentFallbackPosMs = 3_411L)
+        assertFalse("Must NOT resync backward on normal AudioTrack buffer lag", "singleSinkAnchorResync" in diags)
+
+        // Feeding 150 ms must trigger at +100 ms (4410 frames), NOT at +589 ms.
+        proc.queueInput(pcm16Buffer(6_615, 500))
+        val out = readShorts(proc.output)
+        assertTrue(
+            "Expected splice at +100 ms (frame 4410), got ${out[4_410 * 2]}",
+            abs(out[4_410 * 2] + 12_000) <= 2
+        )
+    }
+
+    @Test
+    fun armPlanIgnoresSmallTimestampJitterBehindFallback() {
+        val proc = MixBridgeAudioProcessor()
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val diags = mutableListOf<String>()
+        proc.setDiagnosticCallback { event, _ -> diags.add(event) }
+
+        proc.queueInput(pcm16Buffer(44_100, 500)) // trackedMs = 1000
+        proc.getOutput()
+
+        val plan = makePlan(sampleValue = -9_000, triggerPosAMs = 1_100L, fullDurAMs = 2_000L)
+        // Simulate 120 ms forward interpolation jitter on ExoPlayer timestamp (1120 vs tracked 1000).
+        proc.armPlan(plan, currentFallbackPosMs = 1_120L)
+        assertFalse("Must NOT resync on small 120 ms timestamp jitter", "singleSinkAnchorResync" in diags)
+    }
 }

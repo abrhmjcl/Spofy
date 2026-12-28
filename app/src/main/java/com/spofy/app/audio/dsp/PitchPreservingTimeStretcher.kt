@@ -117,7 +117,8 @@ internal object PitchPreservingTimeStretcher {
         tempoRatioB: Float,
         rawLoopSpanB: Int,
         loopFadeMargin: Int,
-        sampleRateHz: Int = 44_100
+        sampleRateHz: Int = 44_100,
+        fxTailFrames: Int = 0
     ): StretchedDeckBSlice {
         val framesB = bufB.size / 2
         if (framesB <= 0 || !tempoRatioB.isFinite() || abs(tempoRatioB - 1f) < 0.0005f) {
@@ -131,8 +132,9 @@ internal object PitchPreservingTimeStretcher {
         val safeMargin = loopFadeMargin.coerceAtLeast(0)
         val safeIntro = bIntroStart.coerceIn(0, max(0, framesB - 1))
         val sliceStart = (safeIntro - safeMargin).coerceAtLeast(0)
+        val tailSrcNeeded = ceil(fxTailFrames.coerceAtLeast(0).toDouble() * tempoRatioB.toDouble()).toInt()
         val srcNeeded = if (rawLoopSpanB > 0) {
-            rawLoopSpanB + safeMargin * 2
+            rawLoopSpanB + tailSrcNeeded + safeMargin * 2 + if (fxTailFrames > 0) 2048 else 0
         } else {
             ceil(neededOutputFrames.coerceAtLeast(0).toDouble() * tempoRatioB.toDouble()).toInt() +
                 safeMargin * 2 + 2048

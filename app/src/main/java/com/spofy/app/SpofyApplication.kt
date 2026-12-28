@@ -129,17 +129,19 @@ class SpofyContainer(context: Context) {
         response
     }
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-        .retryOnConnectionFailure(true)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .dns(safeDns)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .addInterceptor(safeRedirectInterceptor)
-        .build()
+    val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .dns(safeDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(safeRedirectInterceptor)
+            .build()
+    }
 
     // Dedicated OkHttp pool for Coil artwork capped so image bursts never starve audio/UI decoding
     val imageOkHttpClient: OkHttpClient by lazy {
@@ -180,7 +182,7 @@ class SpofyContainer(context: Context) {
     val mixBridgeCoordinator = MixBridgeCoordinator(mixBridgeProcessor)
     val audioProcessor = SpofyAudioProcessor()
     val routeMonitor = AudioDeviceRouteMonitor(appContext)
-    val studioEngine by lazy {
+    private val studioEngineDelegate = lazy {
         DualDeckStudioEngine(
             appContext,
             dao,
@@ -188,6 +190,10 @@ class SpofyContainer(context: Context) {
             ytMusicClient
         )
     }
+    val studioEngine: DualDeckStudioEngine
+        get() = studioEngineDelegate.value
+    val isStudioEngineInitialized: Boolean
+        get() = studioEngineDelegate.isInitialized()
 
     companion object {
         private const val MAX_REDIRECT_HOPS = 5
