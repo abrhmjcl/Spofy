@@ -19,7 +19,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -29,12 +31,20 @@ import kotlin.math.sqrt
 
 internal data class LagMatch(
     val lagFrames48k: Int,
-    val correlation: Float
+    val correlation: Float,
+    val measured: Boolean = true
 )
 
 internal object BridgeCatchupMath {
     const val MAX_LAG_SEARCH_FRAMES_48K = 2_880 // +/- 60 ms @ 48 kHz
     const val MIN_LAG_PROBE_FRAMES_48K = 512
+
+    /**
+     * Earliest source frame in [MixSplicePlan.pcm44kStereo] where live Song B may join.
+     * Never start XFADE_TO_LIVE before [mixTotalFrames44k] so overshoot FX tails ring out fully.
+     */
+    fun joinReadyFrame44k(clipStartFrame44k: Int, mixTotalFrames44k: Int): Int =
+        max(clipStartFrame44k, mixTotalFrames44k)
 
     fun dryBFramesWritten48k(bridgeSrcPos44k: Double, clipStartFrame44k: Int): Long {
         val delta44k = bridgeSrcPos44k - clipStartFrame44k.toDouble()
@@ -80,12 +90,13 @@ internal object BridgeCatchupMath {
         maxLagFrames48k: Int = MAX_LAG_SEARCH_FRAMES_48K,
         minCorrelation: Float = 0.40f
     ): LagMatch {
-        val n = min(liveLen, min(liveMono48k.size, 2_048))
+        val n = min(liveLen, min(liveMono48k.size, 1_024))
         val safeTotal44k = min(totalFrames44k, pcm44kStereo.size / 2)
         if (n < MIN_LAG_PROBE_FRAMES_48K || safeTotal44k < 64) {
-            return LagMatch(0, 0f)
+            return LagMatch(0, 0f, measured = false)
         }
         val maxIdx = safeTotal44k - 1
+        val coarseStride = 8
         var coarseLiveE = 0.0
         var coarseCount = 0
         var k = 0
@@ -93,10 +104,10 @@ internal object BridgeCatchupMath {
             val s = liveMono48k[k].toDouble()
             coarseLiveE += s * s
             coarseCount++
-            k += 4
+            k += coarseStride
         }
         if (coarseCount == 0 || sqrt(coarseLiveE / coarseCount) < 0.004) {
-            return LagMatch(0, 0f)
+            return LagMatch(0, 0f, measured = false)
         }
         val step44k = 44_100.0 / 48_000.0
         val minLag = -maxLagFrames48k.coerceAtLeast(0)
@@ -104,6 +115,7 @@ internal object BridgeCatchupMath {
 
         var bestCoarseLag = 0
         var bestCoarseCorr = -1f
+        var bestCoarseScore = -2f
         var lag = minLag
         while (lag <= maxLag) {
             val start44k = refPos44k + lag * step44k
@@ -117,20 +129,22 @@ internal object BridgeCatchupMath {
                     val rv = sampleLinearMono(pcm44kStereo, maxIdx, start44k + idx * step44k).toDouble()
                     dot += lv * rv
                     refE += rv * rv
-                    idx += 4
+                    idx += coarseStride
                 }
                 if (refE > 1e-6) {
                     val corr = (dot / sqrt(coarseLiveE * refE)).toFloat()
-                    if (corr > bestCoarseCorr) {
+                    val score = corr - abs(lag) * 1e-6f
+                    if (score > bestCoarseScore || (abs(corr - bestCoarseCorr) < 1e-4f && abs(lag) < abs(bestCoarseLag))) {
                         bestCoarseCorr = corr
+                        bestCoarseScore = score
                         bestCoarseLag = lag
                     }
                 }
             }
-            lag += 4
+            lag += coarseStride
         }
         if (bestCoarseCorr < minCorrelation * 0.65f) {
-            return LagMatch(0, bestCoarseCorr.coerceAtLeast(0f))
+            return LagMatch(0, bestCoarseCorr.coerceAtLeast(0f), measured = true)
         }
 
         var fullLiveE = 0.0
@@ -138,10 +152,11 @@ internal object BridgeCatchupMath {
             val s = liveMono48k[idx].toDouble()
             fullLiveE += s * s
         }
-        val fineMin = max(minLag, bestCoarseLag - 6)
-        val fineMax = min(maxLag, bestCoarseLag + 6)
+        val fineMin = max(minLag, bestCoarseLag - coarseStride)
+        val fineMax = min(maxLag, bestCoarseLag + coarseStride)
         var bestLag = bestCoarseLag
         var bestCorr = -1f
+        var bestScore = -2f
         for (fineLag in fineMin..fineMax) {
             val start44k = refPos44k + fineLag * step44k
             val end44k = refPos44k + (fineLag + n - 1) * step44k
@@ -156,16 +171,40 @@ internal object BridgeCatchupMath {
             }
             if (refE > 1e-6) {
                 val corr = (dot / sqrt(fullLiveE * refE)).toFloat()
-                if (corr > bestCorr) {
+                val score = corr - abs(fineLag) * 1e-6f
+                if (score > bestScore || (abs(corr - bestCorr) < 1e-4f && abs(fineLag) < abs(bestLag))) {
                     bestCorr = corr
+                    bestScore = score
                     bestLag = fineLag
                 }
             }
         }
+        // On periodic low-frequency audio where lag=0 correlates identically, prefer zero shift.
+        if (minLag <= 0 && maxLag >= 0 && bestLag != 0 && bestCorr >= minCorrelation) {
+            val start0 = refPos44k
+            val end0 = refPos44k + (n - 1) * step44k
+            if (start0 >= 0.0 && end0 <= maxIdx.toDouble()) {
+                var dot0 = 0.0
+                var refE0 = 0.0
+                for (idx in 0 until n) {
+                    val lv = liveMono48k[idx].toDouble()
+                    val rv = sampleLinearMono(pcm44kStereo, maxIdx, start0 + idx * step44k).toDouble()
+                    dot0 += lv * rv
+                    refE0 += rv * rv
+                }
+                if (refE0 > 1e-6) {
+                    val corr0 = (dot0 / sqrt(fullLiveE * refE0)).toFloat()
+                    if (corr0 >= bestCorr - 1e-3f) {
+                        bestLag = 0
+                        bestCorr = corr0
+                    }
+                }
+            }
+        }
         return if (bestCorr >= minCorrelation) {
-            LagMatch(bestLag, bestCorr)
+            LagMatch(bestLag, bestCorr, measured = true)
         } else {
-            LagMatch(0, bestCorr.coerceAtLeast(0f))
+            LagMatch(0, bestCorr.coerceAtLeast(0f), measured = true)
         }
     }
 
@@ -222,6 +261,8 @@ class ContinuousBridgeAudioSink(
     private var configuredInChannels: Int = 2
     private var configuredInSampleRate: Int = OUTPUT_SAMPLE_RATE_HZ
     private var dspConfigured: Boolean = false
+    @Volatile
+    private var mixProcessorNeedsReconfig: Boolean = false
 
     // 48 kHz stereo PCM16 write tracking & monotonic 64-bit playback head
     private var totalFramesWritten48k: Long = 0L
@@ -249,12 +290,13 @@ class ContinuousBridgeAudioSink(
     private var bridgeLagOffsetFrames48k: Int = 0
     private var bridgeHoldStartMs: Long = 0L
     private val lagProbeMonoBuf = FloatArray(2_048)
-    private var bridgeStopRequested: Boolean = false
+    private var bridgeStopToken: AtomicBoolean? = null
     private var bridgeThread: Thread? = null
     private var bridgePcmOutBuf: ByteArray = ByteArray(BRIDGE_CHUNK_FRAMES * 4)
     private var bridgeDspInBuf: ByteBuffer = ByteBuffer.allocateDirect(BRIDGE_CHUNK_FRAMES * 4).order(ByteOrder.LITTLE_ENDIAN)
 
     private var normStereoBuf: ByteBuffer = ByteBuffer.allocateDirect(8_192).order(ByteOrder.LITTLE_ENDIAN)
+    private var workBlendBuf: ByteBuffer = ByteBuffer.allocateDirect(8_192).order(ByteOrder.LITTLE_ENDIAN)
     private var workWriteBytes: ByteArray = ByteArray(8_192)
     private var released: Boolean = false
 
@@ -301,12 +343,15 @@ class ContinuousBridgeAudioSink(
         val bridgingNow = synchronized(stateLock) { bridgeState != BridgeState.IDLE }
         val inAudioFmt = AudioProcessor.AudioFormat(sr, ch, enc)
         if (!bridgingNow) {
+            mixProcessorNeedsReconfig = false
             try {
                 mixBridgeProcessor.configure(inAudioFmt)
                 mixBridgeProcessor.flush()
             } catch (t: AudioProcessor.UnhandledAudioFormatException) {
                 throw AudioSink.ConfigurationException(t, inputFormat)
             }
+        } else {
+            mixProcessorNeedsReconfig = true
         }
         try {
             outputResampler.configure(inAudioFmt)
@@ -460,11 +505,11 @@ class ContinuousBridgeAudioSink(
             synchronized(stateLock) { bridgeState = BridgeState.IDLE }
             return handleBuffer(buffer, presentationTimeUs, 1)
         }
-        val clipStart44k = plan.clipStartFrame44k.toDouble()
+        val joinReady44k = BridgeCatchupMath.joinReadyFrame44k(plan.clipStartFrame44k, plan.mixTotalFrames44k).toDouble()
 
-        // If MediaItem[2] arrives before the bridge reaches clipStartBMs, hold it cleanly.
+        // Hold MediaItem[2] until both clipStart and the full overshoot FX tail finish playing.
         val curBridgePos = synchronized(stateLock) { bridgeSrcPos44k }
-        if (curBridgePos < clipStart44k) {
+        if (curBridgePos < joinReady44k) {
             return false
         }
 
@@ -497,9 +542,12 @@ class ContinuousBridgeAudioSink(
             holdStartNow = bridgeHoldStartMs
         }
 
+        val refPosForProbe44k = plan.clipStartFrame44k.toDouble() +
+            ((consumedPreLong.toDouble() * 44_100.0) / OUTPUT_SAMPLE_RATE_HZ.toDouble())
         if (statePreEnum == BridgeState.ACTIVE &&
             !lagMeasuredNow &&
             !exhaustedNow &&
+            refPosForProbe44k >= joinReady44k &&
             rawBufferFrames >= 256 &&
             consumedPreLong + estIncoming48k >= estWrittenDryB48k - 3_360L &&
             consumedPreLong <= estWrittenDryB48k + 3_360L
@@ -507,27 +555,27 @@ class ContinuousBridgeAudioSink(
             val probeLen = extractLiveMono48kReadOnly(buffer, configuredInSampleRate, inCh, isFloatIn, lagProbeMonoBuf)
             if (probeLen >= BridgeCatchupMath.MIN_LAG_PROBE_FRAMES_48K) {
                 val total44k = min(plan.totalFrames44k, plan.pcm44kStereo.size / 2)
-                val refPos44k = plan.clipStartFrame44k.toDouble() +
-                    ((consumedPreLong.toDouble() * 44_100.0) / OUTPUT_SAMPLE_RATE_HZ.toDouble())
                 val match = BridgeCatchupMath.findBestLagFrames48k(
                     liveMono48k = lagProbeMonoBuf,
                     liveLen = probeLen,
                     pcm44kStereo = plan.pcm44kStereo,
                     totalFrames44k = total44k,
-                    refPos44k = refPos44k
+                    refPos44k = refPosForProbe44k
                 )
-                lagMeasuredNow = true
-                lagOffsetNow = match.lagFrames48k
-                synchronized(stateLock) {
-                    bridgeLagMeasured = true
-                    bridgeLagOffsetFrames48k = match.lagFrames48k
+                if (match.measured) {
+                    lagMeasuredNow = true
+                    lagOffsetNow = match.lagFrames48k
+                    synchronized(stateLock) {
+                        bridgeLagMeasured = true
+                        bridgeLagOffsetFrames48k = match.lagFrames48k
+                    }
+                    val lagMs = (match.lagFrames48k * 1000f) / OUTPUT_SAMPLE_RATE_HZ.toFloat()
+                    Log.d(
+                        "SpofyMixAudit",
+                        "continuousBridgeLagAlign pairKey=${plan.edgeKey.pairKey} " +
+                            "lagFrames=${match.lagFrames48k} lagMs=${"%.1f".format(lagMs)} corr=${"%.2f".format(match.correlation)}"
+                    )
                 }
-                val lagMs = (match.lagFrames48k * 1000f) / OUTPUT_SAMPLE_RATE_HZ.toFloat()
-                Log.d(
-                    "SpofyMixAudit",
-                    "continuousBridgeLagAlign pairKey=${plan.edgeKey.pairKey} " +
-                        "lagFrames=${match.lagFrames48k} lagMs=${"%.1f".format(lagMs)} corr=${"%.2f".format(match.correlation)}"
-                )
             }
         }
 
@@ -536,6 +584,10 @@ class ContinuousBridgeAudioSink(
             !exhaustedNow &&
             (estWrittenDryB48k - lagOffsetNow) < consumedPreLong
         ) {
+            if (!synchronized(stateLock) { isPlaying }) {
+                synchronized(stateLock) { bridgeHoldStartMs = 0L }
+                return false
+            }
             val nowMs = SystemClock.elapsedRealtime()
             val startMs = if (holdStartNow > 0L) holdStartNow else nowMs.also {
                 synchronized(stateLock) { bridgeHoldStartMs = it }
@@ -583,12 +635,12 @@ class ContinuousBridgeAudioSink(
             synchronized(stateLock) {
                 stopPlan = bridgePlan
                 if (bridgeState == BridgeState.ACTIVE && stopPlan != null) {
-                    bridgeStopRequested = true
+                    bridgeStopToken?.set(true)
                     val exactDryB48k = (BridgeCatchupMath.dryBFramesWritten48k(bridgeSrcPos44k, stopPlan.clipStartFrame44k) -
                         bridgeLagOffsetFrames48k).coerceAtLeast(0L)
                     val remainingToDrop = (exactDryB48k - liveBFramesConsumed48k).coerceAtLeast(0L)
                     if (remainingToDrop >= incomingFrames48k) {
-                        bridgeStopRequested = false
+                        bridgeStopToken?.set(false)
                         liveBFramesConsumed48k += incomingFrames48k.toLong()
                         resampOut.position(resampOut.position() + incomingFrames48k * inFrameBytes)
                         return !buffer.hasRemaining()
@@ -614,50 +666,57 @@ class ContinuousBridgeAudioSink(
                 return !buffer.hasRemaining()
             }
 
-            // Normalize to 48 kHz stereo PCM16 and run through dspProcessor so timbre matches bridge frames 1:1.
+            // Blend bridge & live PRE-DSP so both signals share identical EQ/norm/limiter state at frame 0.
             val stereoLive = normalizeToStereoPcm16(resampOut, liveFrames, isFloatIn, inCh)
-            dspProcessor.queueInput(stereoLive)
-            val dspOut = dspProcessor.output
-            dspOut.order(ByteOrder.LITTLE_ENDIAN)
-            val outFrames = dspOut.remaining() / 4
-            if (workWriteBytes.size < outFrames * 4) {
-                workWriteBytes = ByteArray(outFrames * 4)
+            stereoLive.order(ByteOrder.LITTLE_ENDIAN)
+            val neededBlendBytes = liveFrames * 4
+            if (workBlendBuf.capacity() < neededBlendBytes) {
+                workBlendBuf = ByteBuffer.allocateDirect(neededBlendBytes).order(ByteOrder.LITTLE_ENDIAN)
             }
-            var outByteIdx = 0
+            workBlendBuf.clear()
 
             val step44k = 44_100.0 / OUTPUT_SAMPLE_RATE_HZ.toDouble()
             synchronized(stateLock) {
                 val p = bridgePlan ?: stopPlan
                 val total44k = min(p.totalFrames44k, p.pcm44kStereo.size / 2)
-                for (f in 0 until outFrames) {
-                    val liveL = dspOut.short / 32768f
-                    val liveR = dspOut.short / 32768f
+                for (f in 0 until liveFrames) {
+                    val liveL = stereoLive.short / 32768f
+                    val liveR = stereoLive.short / 32768f
                     val finalL: Float
                     val finalR: Float
                     if (xfadeFramesDone < XFADE_TOTAL_FRAMES_48K) {
-                        val (brL, brR) = BridgeCatchupMath.sampleLinearStereo(p.pcm44kStereo, total44k, bridgeSrcPos44k)
+                        val brL: Float
+                        val brR: Float
+                        if (bridgeExhausted || bridgeSrcPos44k > max(0, total44k - 1).toDouble()) {
+                            bridgeExhausted = true
+                            bridgeLastL *= 0.995f
+                            bridgeLastR *= 0.995f
+                            brL = bridgeLastL
+                            brR = bridgeLastR
+                        } else {
+                            val pair = BridgeCatchupMath.sampleLinearStereo(p.pcm44kStereo, total44k, bridgeSrcPos44k)
+                            brL = pair.first
+                            brR = pair.second
+                            bridgeLastL = brL
+                            bridgeLastR = brR
+                            bridgeSrcPos44k += step44k
+                        }
                         finalL = BridgeCatchupMath.equalPowerBlend(brL, liveL, xfadeFramesDone, XFADE_TOTAL_FRAMES_48K)
                         finalR = BridgeCatchupMath.equalPowerBlend(brR, liveR, xfadeFramesDone, XFADE_TOTAL_FRAMES_48K)
-                        bridgeSrcPos44k += step44k
                         xfadeFramesDone++
                     } else {
                         finalL = liveL
                         finalR = liveR
                     }
-                    val sL = (finalL * 32768f).toInt().coerceIn(-32768, 32767).toShort()
-                    val sR = (finalR * 32768f).toInt().coerceIn(-32768, 32767).toShort()
-                    workWriteBytes[outByteIdx++] = (sL.toInt() and 0xFF).toByte()
-                    workWriteBytes[outByteIdx++] = ((sL.toInt() shr 8) and 0xFF).toByte()
-                    workWriteBytes[outByteIdx++] = (sR.toInt() and 0xFF).toByte()
-                    workWriteBytes[outByteIdx++] = ((sR.toInt() shr 8) and 0xFF).toByte()
+                    workBlendBuf.putShort((finalL * 32768f).toInt().coerceIn(-32768, 32767).toShort())
+                    workBlendBuf.putShort((finalR * 32768f).toInt().coerceIn(-32768, 32767).toShort())
                 }
-                liveBFramesConsumed48k += outFrames.toLong()
+                liveBFramesConsumed48k += liveFrames.toLong()
                 if (xfadeFramesDone >= XFADE_TOTAL_FRAMES_48K) {
                     finishedPlan = bridgePlan
                     liveFramesAfterFinish = liveBFramesConsumed48k
                     bridgeState = BridgeState.IDLE
                     bridgePlan = null
-                    bridgeStopRequested = false
                     bridgeSrcPos44k = 0.0
                     bridgeExhausted = false
                     bridgeLagMeasured = false
@@ -666,13 +725,27 @@ class ContinuousBridgeAudioSink(
                 }
             }
 
-            if (finishedPlan != null) {
+            workBlendBuf.flip()
+            dspProcessor.queueInput(workBlendBuf)
+            val dspOut = dspProcessor.output
+            dspOut.order(ByteOrder.LITTLE_ENDIAN)
+            val outByteLen = dspOut.remaining()
+            if (outByteLen > 0) {
+                if (workWriteBytes.size < outByteLen) {
+                    workWriteBytes = ByteArray(outByteLen)
+                }
+                dspOut.get(workWriteBytes, 0, outByteLen)
+                if (finishedPlan != null) {
+                    val skipUs = (skipFrames.toLong() * 1_000_000L) / OUTPUT_SAMPLE_RATE_HZ
+                    anchorPtsUs = presentationTimeUs + skipUs
+                    anchorPlaybackHead48k = totalFramesWritten48k
+                }
+                writeBytesToTrackOrQueueLocked(workWriteBytes, 0, outByteLen)
+            } else if (finishedPlan != null) {
                 val skipUs = (skipFrames.toLong() * 1_000_000L) / OUTPUT_SAMPLE_RATE_HZ
                 anchorPtsUs = presentationTimeUs + skipUs
                 anchorPlaybackHead48k = totalFramesWritten48k
             }
-
-            writeBytesToTrackOrQueueLocked(workWriteBytes, 0, outByteIdx)
         }
 
         if (finishedPlan != null) {
@@ -680,16 +753,7 @@ class ContinuousBridgeAudioSink(
             val posAfterBridgeMs = (liveFramesAfterFinish * 1000L) / OUTPUT_SAMPLE_RATE_HZ
             // Re-configure mixBridgeProcessor with MediaItem[2]'s real decoded sample rate and preserve
             // the live frame anchor so Song 2 -> Song 3 triggers stay exact even on 44.1 kHz AAC.
-            runCatching {
-                val newFmt = AudioProcessor.AudioFormat(
-                    configuredInSampleRate,
-                    configuredInChannels,
-                    configuredInEncoding
-                )
-                mixBridgeProcessor.configure(newFmt)
-                mixBridgeProcessor.onNewMediaItem(posAfterBridgeMs)
-                mixBridgeProcessor.flush()
-            }
+            reconfigureMixProcessorForInputFormat(posAfterBridgeMs = posAfterBridgeMs)
             Log.d(
                 "SpofyMixAudit",
                 "continuousBridgeFinished pairKey=${finishedPlan!!.edgeKey.pairKey} " +
@@ -814,11 +878,34 @@ class ContinuousBridgeAudioSink(
         }
     }
 
+    private fun reconfigureMixProcessorForInputFormat(posAfterBridgeMs: Long? = null) {
+        mixProcessorNeedsReconfig = false
+        runCatching {
+            val newFmt = AudioProcessor.AudioFormat(
+                configuredInSampleRate,
+                configuredInChannels,
+                configuredInEncoding
+            )
+            mixBridgeProcessor.configure(newFmt)
+            if (posAfterBridgeMs != null) {
+                mixBridgeProcessor.onNewMediaItem(posAfterBridgeMs)
+            }
+            mixBridgeProcessor.flush()
+        }
+    }
+
     private fun writeBytesToTrackOrQueueLocked(bytes: ByteArray, offset: Int, length: Int) {
         val track = audioTrack ?: return
-        val written = runCatching {
+        val rawWritten = runCatching {
             track.write(bytes, offset, length, AudioTrack.WRITE_NON_BLOCKING)
-        }.getOrDefault(0).coerceAtLeast(0)
+        }.getOrDefault(-1)
+        if (rawWritten < 0) {
+            pendingPcm16Offset = 0
+            pendingPcm16Length = 0
+            Log.w("SpofyMixAudit", "audioTrackWriteError code=$rawWritten mode=nonblock")
+            return
+        }
+        val written = rawWritten
         if (written > 0) {
             totalFramesWritten48k += (written / 4).toLong()
         }
@@ -841,12 +928,18 @@ class ContinuousBridgeAudioSink(
             val track = audioTrack ?: return true
             val rem = pendingPcm16Length - pendingPcm16Offset
             if (rem <= 0) return true
-            val written = runCatching {
+            val rawWritten = runCatching {
                 track.write(pendingPcm16Bytes, pendingPcm16Offset, rem, AudioTrack.WRITE_NON_BLOCKING)
-            }.getOrDefault(0).coerceAtLeast(0)
-            if (written > 0) {
-                pendingPcm16Offset += written
-                totalFramesWritten48k += (written / 4).toLong()
+            }.getOrDefault(-1)
+            if (rawWritten < 0) {
+                pendingPcm16Offset = 0
+                pendingPcm16Length = 0
+                Log.w("SpofyMixAudit", "audioTrackWriteError code=$rawWritten mode=drain")
+                return true
+            }
+            if (rawWritten > 0) {
+                pendingPcm16Offset += rawWritten
+                totalFramesWritten48k += (rawWritten / 4).toLong()
             }
             if (pendingPcm16Offset >= pendingPcm16Length) {
                 pendingPcm16Offset = 0
@@ -869,22 +962,22 @@ class ContinuousBridgeAudioSink(
             eosSubmitted = true
             return
         }
-        outputResampler.queueEndOfStream()
-        val rOut = outputResampler.output
-        if (rOut.hasRemaining()) {
-            val isFloat = configuredInEncoding == C.ENCODING_PCM_FLOAT
-            val ch = max(1, configuredInChannels)
-            val bps = if (isFloat) 4 else 2
-            val frames = rOut.remaining() / (bps * ch)
-            if (frames > 0) {
-                val stereoBuf = normalizeToStereoPcm16(rOut, frames, isFloat, ch)
-                dspProcessor.queueInput(stereoBuf)
+        synchronized(audioTrackWriteLock) {
+            outputResampler.queueEndOfStream()
+            val rOut = outputResampler.output
+            if (rOut.hasRemaining()) {
+                val isFloat = configuredInEncoding == C.ENCODING_PCM_FLOAT
+                val ch = max(1, configuredInChannels)
+                val bps = if (isFloat) 4 else 2
+                val frames = rOut.remaining() / (bps * ch)
+                if (frames > 0) {
+                    val stereoBuf = normalizeToStereoPcm16(rOut, frames, isFloat, ch)
+                    dspProcessor.queueInput(stereoBuf)
+                }
             }
-        }
-        dspProcessor.queueEndOfStream()
-        val dOut = dspProcessor.output
-        if (dOut.hasRemaining()) {
-            synchronized(audioTrackWriteLock) {
+            dspProcessor.queueEndOfStream()
+            val dOut = dspProcessor.output
+            if (dOut.hasRemaining()) {
                 ensureAudioTrackLocked()
                 val byteCount = dOut.remaining()
                 if (workWriteBytes.size < byteCount) {
@@ -909,7 +1002,6 @@ class ContinuousBridgeAudioSink(
             bridgeLagMeasured = false
             bridgeLagOffsetFrames48k = 0
             bridgeHoldStartMs = 0L
-            bridgeStopRequested = false
             bridgeState = BridgeState.ACTIVE
         }
         Log.d(
@@ -923,12 +1015,13 @@ class ContinuousBridgeAudioSink(
 
     private fun startBridgeThread() {
         stopBridgeThreadRef()
+        val token = AtomicBoolean(false)
         val t = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-            bridgeWriterLoop()
+            bridgeWriterLoop(token)
         }, "SpofyBridgeAudio").apply { isDaemon = true }
         synchronized(stateLock) {
-            bridgeStopRequested = false
+            bridgeStopToken = token
             bridgeThread = t
         }
         t.start()
@@ -936,7 +1029,8 @@ class ContinuousBridgeAudioSink(
 
     private fun stopBridgeThreadRef() {
         val t = synchronized(stateLock) {
-            bridgeStopRequested = true
+            bridgeStopToken?.set(true)
+            bridgeStopToken = null
             val cur = bridgeThread
             bridgeThread = null
             cur
@@ -946,8 +1040,9 @@ class ContinuousBridgeAudioSink(
         }
     }
 
-    private fun bridgeWriterLoop() {
+    private fun bridgeWriterLoop(stopToken: AtomicBoolean) {
         val step44k = 44_100.0 / OUTPUT_SAMPLE_RATE_HZ.toDouble()
+        var consecutiveWriteErrors = 0
         while (true) {
             var sleepMs = 0L
             var shouldExit = false
@@ -956,7 +1051,7 @@ class ContinuousBridgeAudioSink(
                 val activePlan: MixSplicePlan?
                 val playingNow: Boolean
                 synchronized(stateLock) {
-                    shouldExit = released || bridgeStopRequested || bridgeState != BridgeState.ACTIVE || bridgePlan == null
+                    shouldExit = released || stopToken.get() || bridgeState != BridgeState.ACTIVE || bridgePlan == null
                     activePlan = bridgePlan
                     playingNow = isPlaying
                 }
@@ -970,12 +1065,27 @@ class ContinuousBridgeAudioSink(
                 }
                 val remPending = pendingPcm16Length - pendingPcm16Offset
                 if (remPending > 0) {
-                    val flushed = runCatching {
+                    val rawFlushed = runCatching {
                         track.write(pendingPcm16Bytes, pendingPcm16Offset, remPending, AudioTrack.WRITE_BLOCKING)
-                    }.getOrDefault(0).coerceAtLeast(0)
-                    if (flushed > 0) {
-                        pendingPcm16Offset += flushed
-                        totalFramesWritten48k += (flushed / 4).toLong()
+                    }.getOrDefault(-1)
+                    if (rawFlushed < 0) {
+                        pendingPcm16Offset = 0
+                        pendingPcm16Length = 0
+                        consecutiveWriteErrors++
+                        Log.w("SpofyMixAudit", "audioTrackWriteError code=$rawFlushed mode=bridgePending err=$consecutiveWriteErrors")
+                        if (consecutiveWriteErrors >= 5) {
+                            shouldExit = true
+                        } else {
+                            sleepMs = 20L
+                        }
+                        return@synchronized
+                    }
+                    consecutiveWriteErrors = 0
+                    if (rawFlushed > 0) {
+                        pendingPcm16Offset += rawFlushed
+                        totalFramesWritten48k += (rawFlushed / 4).toLong()
+                    } else {
+                        sleepMs = 10L
                     }
                     if (pendingPcm16Offset >= pendingPcm16Length) {
                         pendingPcm16Offset = 0
@@ -994,7 +1104,7 @@ class ContinuousBridgeAudioSink(
                 val total44k = min(activePlan.totalFrames44k, activePlan.pcm44kStereo.size / 2)
                 bridgeDspInBuf.clear()
                 synchronized(stateLock) {
-                    if (bridgeState != BridgeState.ACTIVE || bridgeStopRequested) {
+                    if (bridgeState != BridgeState.ACTIVE || stopToken.get()) {
                         shouldExit = true
                         return@synchronized
                     }
@@ -1029,9 +1139,23 @@ class ContinuousBridgeAudioSink(
                 val outLen = min(dspOut.remaining(), bridgePcmOutBuf.size)
                 if (outLen > 0) {
                     dspOut.get(bridgePcmOutBuf, 0, outLen)
-                    val written = runCatching {
+                    val rawWritten = runCatching {
                         track.write(bridgePcmOutBuf, 0, outLen, AudioTrack.WRITE_BLOCKING)
-                    }.getOrDefault(0).coerceAtLeast(0)
+                    }.getOrDefault(-1)
+                    if (rawWritten < 0) {
+                        pendingPcm16Offset = 0
+                        pendingPcm16Length = 0
+                        consecutiveWriteErrors++
+                        Log.w("SpofyMixAudit", "audioTrackWriteError code=$rawWritten mode=bridge err=$consecutiveWriteErrors")
+                        if (consecutiveWriteErrors >= 5) {
+                            shouldExit = true
+                        } else {
+                            sleepMs = 20L
+                        }
+                        return@synchronized
+                    }
+                    consecutiveWriteErrors = 0
+                    val written = rawWritten
                     if (written > 0) {
                         totalFramesWritten48k += (written / 4).toLong()
                     }
@@ -1068,7 +1192,12 @@ class ContinuousBridgeAudioSink(
             val progress = (posF / winF).toFloat().coerceIn(0f, 1f)
             val mixPosAMs = p.triggerPosAMs + ((posF * 1000.0) / 44_100.0).roundToLong()
             val deltaDry44k = (posF - p.clipStartFrame44k.toDouble()).coerceAtLeast(0.0)
-            val deckBPosMs = p.clipStartBMs + ((deltaDry44k * 1000.0) / 44_100.0).roundToLong()
+            val deckBPosMs = if (posF < p.mixTotalFrames44k.toDouble()) {
+                p.clipStartBMs + ((deltaDry44k * 1000.0) / 44_100.0).roundToLong()
+            } else {
+                val pastMix44k = (posF - p.mixTotalFrames44k.toDouble()).coerceAtLeast(0.0)
+                p.handoffPosBMs + ((pastMix44k * 1000.0) / 44_100.0).roundToLong()
+            }
             return SpliceProgressSnapshot(
                 plan = p,
                 phase = MixBridgeAudioProcessor.SplicePhase.MICRO_XFADE_TO_B,
@@ -1082,7 +1211,7 @@ class ContinuousBridgeAudioSink(
     fun cancelBridge() {
         val had = synchronized(stateLock) {
             val wasActive = bridgeState != BridgeState.IDLE || bridgePlan != null
-            bridgeStopRequested = true
+            bridgeStopToken?.set(true)
             bridgeState = BridgeState.IDLE
             bridgePlan = null
             bridgeSrcPos44k = 0.0
@@ -1096,6 +1225,11 @@ class ContinuousBridgeAudioSink(
         }
         if (had) {
             stopBridgeThreadRef()
+            if (mixProcessorNeedsReconfig) {
+                synchronized(audioTrackWriteLock) {
+                    reconfigureMixProcessorForInputFormat()
+                }
+            }
         }
     }
 
@@ -1179,6 +1313,7 @@ class ContinuousBridgeAudioSink(
     fun pauseForExplicitUserStop() {
         synchronized(stateLock) {
             isPlaying = false
+            bridgeHoldStartMs = 0L
         }
         synchronized(audioTrackWriteLock) {
             audioTrack?.let { tr ->
@@ -1198,15 +1333,25 @@ class ContinuousBridgeAudioSink(
             eosSubmitted = false
             return
         }
-        cancelBridge()
-        mixBridgeProcessor.clearPendingBridgeHandoff()
-        mixBridgeProcessor.flush()
-        outputResampler.flush()
-        dspProcessor.flush()
-        pendingPcm16Offset = 0
-        pendingPcm16Length = 0
-        eosSubmitted = false
         synchronized(audioTrackWriteLock) {
+            audioTrack?.let { tr ->
+                runCatching { tr.pause() }
+                runCatching { tr.flush() }
+            }
+        }
+        cancelBridge()
+        synchronized(audioTrackWriteLock) {
+            mixBridgeProcessor.clearPendingBridgeHandoff()
+            if (mixProcessorNeedsReconfig) {
+                reconfigureMixProcessorForInputFormat()
+            } else {
+                mixBridgeProcessor.flush()
+            }
+            outputResampler.flush()
+            dspProcessor.flush()
+            pendingPcm16Offset = 0
+            pendingPcm16Length = 0
+            eosSubmitted = false
             audioTrack?.let { tr ->
                 runCatching { tr.pause() }
                 runCatching { tr.flush() }
@@ -1230,10 +1375,12 @@ class ContinuousBridgeAudioSink(
             return
         }
         flush()
-        mixBridgeProcessor.reset()
-        outputResampler.reset()
-        dspProcessor.reset()
-        dspConfigured = false
+        synchronized(audioTrackWriteLock) {
+            mixBridgeProcessor.reset()
+            outputResampler.reset()
+            dspProcessor.reset()
+            dspConfigured = false
+        }
     }
 
     override fun release() {

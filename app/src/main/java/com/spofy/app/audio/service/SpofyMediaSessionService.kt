@@ -3,6 +3,7 @@ package com.spofy.app.audio.service
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.annotation.OptIn
@@ -11,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -228,7 +230,9 @@ class SpofyMediaSessionService : MediaSessionService() {
         var bgStagingEdgeKey: MixEdgeKey? = null
         var bgFailedEdgeKey: MixEdgeKey? = null
         var bgFailedAtWallMs: Long = 0L
+        var bgArmAttemptsForEdge: Int = 0
         var bgArmEdgeKey: MixEdgeKey? = null
+        var bgErrorRetriedTrackId: String? = null
         val bgCompletedEdges = HashSet<String>()
         var bgCachedPlaylistId: String? = null
         var bgCachedForTrackId: String? = null
@@ -245,6 +249,127 @@ class SpofyMediaSessionService : MediaSessionService() {
             bgArmEdgeKey = null
         }
 
+        fun resetBgCachesForUiAttach() {
+            clearBgMixPending()
+            bgAdvanceJob?.cancel()
+            bgAdvanceJob = null
+            bgCachedPlaylistId = null
+            bgCachedForTrackId = null
+            bgCachedRows = emptyList()
+            bgCachedTransitions = emptyMap()
+            bgFailedEdgeKey = null
+            bgArmAttemptsForEdge = 0
+            bgErrorRetriedTrackId = null
+            bgCompletedEdges.clear()
+        }
+
+        container.onUiAttached = {
+            mainHandler.post { resetBgCachesForUiAttach() }
+        }
+
+        fun launchBgTrackSwitch(
+            startTrack: com.spofy.app.data.db.TrackEntity,
+            fromTrackId: String?,
+            isNext: Boolean = true,
+            forceFresh: Boolean = false,
+            useOpusFallback: Boolean = false
+        ) {
+            val ctx = container.activePlaybackContext
+            if (ctx.hasActiveUi) return
+            clearBgMixPending()
+            bgAdvanceJob?.cancel()
+            bgAdvanceJob = serviceScope.launch {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Spofy:BgAdvance")?.apply {
+                    setReferenceCounted(false)
+                    runCatching { acquire(30_000L) }
+                }
+                try {
+                    val curQueue = ctx.queue
+                    var candidate: com.spofy.app.data.db.TrackEntity? = startTrack
+                    var attempts = 0
+                    val triedIds = HashSet<String>()
+                    while (candidate != null && attempts < 3) {
+                        val tr = candidate
+                        triedIds.add(tr.id)
+                        attempts++
+                        val resolved = container.resolvePlayableTrack(
+                            trackId = tr.id,
+                            region = ctx.chartRegion,
+                            fallbackTrack = tr,
+                            fallbackQueue = curQueue,
+                            isPreload = false,
+                            forceFresh = forceFresh && attempts == 1,
+                            useOpusFallback = useOpusFallback && attempts == 1
+                        ).getOrNull()
+                        val liveCtx = container.activePlaybackContext
+                        if (liveCtx.hasActiveUi) {
+                            if (resolved?.studioMediaPath != null) {
+                                DualDeckStudioEngine.clearPinnedPlaybackMediaPathIfMatches(resolved.studioMediaPath)
+                            }
+                            return@launch
+                        }
+                        if (resolved != null) {
+                            val fromIdx = fromTrackId?.let { id -> liveCtx.queue.indexOfFirst { it.id == id } } ?: -1
+                            val toIdx = liveCtx.queue.indexOfFirst { it.id == resolved.track.id }
+                            if (PlaylistPlaybackHelper.shouldResetCompletedEdgesOnWrap(fromIdx, toIdx)) {
+                                bgCompletedEdges.clear()
+                            }
+                            bgFailedEdgeKey = null
+                            bgArmAttemptsForEdge = 0
+                            val item = MediaItem.Builder()
+                                .setMediaId(resolved.track.id)
+                                .setUri(resolved.uri)
+                                .setMediaMetadata(
+                                    MediaMetadata.Builder()
+                                        .setTitle(resolved.track.title)
+                                        .setArtist(resolved.track.artist)
+                                        .setAlbumTitle(resolved.track.album)
+                                        .setArtworkUri(resolved.track.artworkUri?.let { Uri.parse(it) })
+                                        .build()
+                                )
+                                .build()
+                            coordinator.armedPlan = null
+                            coordinator.activeClipOffsetMs = 0L
+                            mixProcessor.onNewMediaItem(0L)
+                            exoPlayer.setMediaItem(item)
+                            exoPlayer.prepare()
+                            exoPlayer.play()
+                            container.activePlaybackContext = liveCtx.copy(activeTrackId = resolved.track.id)
+                            withContext(Dispatchers.IO) {
+                                runCatching { container.preferences.saveLastPlayedState(resolved.track.id, 0L) }
+                            }
+                            Log.d("SpofyMixAudit", "bgTrackSwitch to=${resolved.track.id} attempt=$attempts")
+                            return@launch
+                        }
+                        val nextCand = if (isNext) {
+                            PlaylistPlaybackHelper.resolveNextTrack(
+                                queue = curQueue,
+                                curTrackId = tr.id,
+                                mode = ctx.playbackMode,
+                                playlistId = ctx.playlistId,
+                                playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
+                            )
+                        } else {
+                            PlaylistPlaybackHelper.resolvePreviousTrack(
+                                queue = curQueue,
+                                curTrackId = tr.id,
+                                mode = ctx.playbackMode,
+                                playlistId = ctx.playlistId,
+                                playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
+                            )
+                        }
+                        candidate = nextCand?.takeIf { it.id !in triedIds }
+                    }
+                    Log.w("SpofyMixAudit", "bgTrackSwitchExhausted from=$fromTrackId")
+                } finally {
+                    if (wl?.isHeld == true) {
+                        runCatching { wl.release() }
+                    }
+                }
+            }
+        }
+
         coordinator.onServiceAutoTransition = { plan ->
             val ctx = container.activePlaybackContext
             val nextIdx = ctx.queue.indexOfFirst { it.id == plan.toTrack.id }
@@ -252,7 +377,7 @@ class SpofyMediaSessionService : MediaSessionService() {
             container.activePlaybackContext = ctx.copy(activeTrackId = plan.toTrack.id)
             if (!ctx.hasActiveUi) {
                 DualDeckStudioEngine.promotePreloadedPinToActive()
-                if (curIdx >= 0 && nextIdx in 0..curIdx) {
+                if (PlaylistPlaybackHelper.shouldResetCompletedEdgesOnWrap(curIdx, nextIdx)) {
                     bgCompletedEdges.clear()
                 } else {
                     bgCompletedEdges.add(plan.edgeKey.itemEdgeKey)
@@ -260,7 +385,11 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bgStaged = null
                 bgStagingEdgeKey = null
                 bgArmEdgeKey = null
-                if (bgFailedEdgeKey == plan.edgeKey) bgFailedEdgeKey = null
+                if (bgFailedEdgeKey == plan.edgeKey) {
+                    bgFailedEdgeKey = null
+                    bgArmAttemptsForEdge = 0
+                }
+                bgErrorRetriedTrackId = null
                 val posB = plan.clipStartBMs.coerceAtLeast(0L)
                 serviceScope.launch(Dispatchers.IO) {
                     runCatching { container.preferences.saveLastPlayedState(plan.toTrack.id, posB) }
@@ -292,38 +421,35 @@ class SpofyMediaSessionService : MediaSessionService() {
                     playlistId = ctx.playlistId,
                     playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
                 ) ?: return
-                bgAdvanceJob = serviceScope.launch {
-                    val resolved = container.resolvePlayableTrack(
-                        trackId = nextTrack.id,
-                        region = ctx.chartRegion,
-                        fallbackTrack = nextTrack,
-                        fallbackQueue = ctx.queue
-                    ).getOrNull() ?: return@launch
-                    val liveCtx = container.activePlaybackContext
-                    if (liveCtx.hasActiveUi) return@launch
-                    val item = MediaItem.Builder()
-                        .setMediaId(resolved.track.id)
-                        .setUri(resolved.uri)
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setTitle(resolved.track.title)
-                                .setArtist(resolved.track.artist)
-                                .setAlbumTitle(resolved.track.album)
-                                .setArtworkUri(resolved.track.artworkUri?.let { Uri.parse(it) })
-                                .build()
-                        )
-                        .build()
-                    coordinator.armedPlan = null
-                    coordinator.activeClipOffsetMs = 0L
-                    mixProcessor.onNewMediaItem(0L)
-                    exoPlayer.setMediaItem(item)
-                    exoPlayer.prepare()
-                    exoPlayer.play()
-                    container.activePlaybackContext = liveCtx.copy(activeTrackId = resolved.track.id)
-                    withContext(Dispatchers.IO) {
-                        runCatching { container.preferences.saveLastPlayedState(resolved.track.id, 0L) }
+                launchBgTrackSwitch(startTrack = nextTrack, fromTrackId = curMediaId, isNext = true)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val ctx = container.activePlaybackContext
+                if (ctx.hasActiveUi) return
+                val curMediaId = exoPlayer.currentMediaItem?.mediaId ?: return
+                val curTrack = ctx.queue.firstOrNull { it.id == curMediaId }
+                Log.w("SpofyMixAudit", "bgPlayerError id=$curMediaId code=${error.errorCodeName}")
+                if (curTrack != null && bgErrorRetriedTrackId != curMediaId) {
+                    bgErrorRetriedTrackId = curMediaId
+                    launchBgTrackSwitch(
+                        startTrack = curTrack,
+                        fromTrackId = curMediaId,
+                        isNext = true,
+                        forceFresh = true,
+                        useOpusFallback = true
+                    )
+                } else {
+                    val nextTrack = PlaylistPlaybackHelper.resolveNextTrack(
+                        queue = ctx.queue,
+                        curTrackId = curMediaId,
+                        mode = ctx.playbackMode,
+                        playlistId = ctx.playlistId,
+                        playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
+                    )
+                    if (nextTrack != null && nextTrack.id != curMediaId) {
+                        launchBgTrackSwitch(startTrack = nextTrack, fromTrackId = curMediaId, isNext = true)
                     }
-                    Log.d("SpofyMixAudit", "bgEndedAdvance to=${resolved.track.id}")
                 }
             }
 
@@ -354,15 +480,23 @@ class SpofyMediaSessionService : MediaSessionService() {
                     mediaItem?.mediaId == plan.toTrack.id
                 ) {
                     coordinator.armedPlan = null
-                    coordinator.activeClipOffsetMs = plan.clipStartBMs
-                    mixProcessor.onAutoTransitionIntoNextItem()
-                    Log.d(
-                        "SpofyMixAudit",
-                        "singleSinkAutoTransition pairKey=${plan.edgeKey.pairKey} to=${plan.toTrack.id} " +
-                            "clipStartBMs=${plan.clipStartBMs} handoffPosBMs=${plan.handoffPosBMs}"
-                    )
-                    coordinator.onServiceAutoTransition?.invoke(plan)
-                    coordinator.onAutoTransitionToSplice?.invoke(plan)
+                    val wasSpliced = mixProcessor.onAutoTransitionIntoNextItem()
+                    if (wasSpliced) {
+                        coordinator.activeClipOffsetMs = plan.clipStartBMs
+                        Log.d(
+                            "SpofyMixAudit",
+                            "singleSinkAutoTransition pairKey=${plan.edgeKey.pairKey} to=${plan.toTrack.id} " +
+                                "clipStartBMs=${plan.clipStartBMs} handoffPosBMs=${plan.handoffPosBMs}"
+                        )
+                        coordinator.onServiceAutoTransition?.invoke(plan)
+                        coordinator.onAutoTransitionToSplice?.invoke(plan)
+                    } else {
+                        coordinator.activeClipOffsetMs = 0L
+                        Log.w(
+                            "SpofyMixAudit",
+                            "singleSinkAbortedFromArmed pairKey=${plan.edgeKey.pairKey} to=${plan.toTrack.id}"
+                        )
+                    }
                 } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                     // Only reset clip offset if the active item is not a splice item.
                     if (!isSpliceItem) {
@@ -379,11 +513,7 @@ class SpofyMediaSessionService : MediaSessionService() {
                 val ctx = container.activePlaybackContext
                 val mixPlId = ctx.automixPlaylistId
                 if (ctx.hasActiveUi) {
-                    if (bgStaged != null || bgStageJob?.isActive == true || bgArmJob?.isActive == true) {
-                        clearBgMixPending()
-                        bgCachedPlaylistId = null
-                        bgCachedForTrackId = null
-                    }
+                    resetBgCachesForUiAttach()
                     delay(500L)
                     continue
                 }
@@ -508,23 +638,38 @@ class SpofyMediaSessionService : MediaSessionService() {
                             null
                         }
                         if (bgStagingEdgeKey == edgeKey) {
-                            if (prepared != null) {
-                                bgStaged = prepared
-                                bgFailedEdgeKey = null
-                            } else {
-                                bgFailedEdgeKey = edgeKey
-                                bgFailedAtWallMs = android.os.SystemClock.elapsedRealtime()
+                            if (!container.activePlaybackContext.hasActiveUi) {
+                                if (prepared != null) {
+                                    bgStaged = prepared
+                                    bgFailedEdgeKey = null
+                                    bgArmAttemptsForEdge = 0
+                                } else {
+                                    bgFailedEdgeKey = edgeKey
+                                    bgFailedAtWallMs = android.os.SystemClock.elapsedRealtime()
+                                }
                             }
                             bgStagingEdgeKey = null
                         }
                     }
+                } else if (currentStaged != null && !currentStaged.skipTransition && pos >= currentStaged.triggerPosAMs - 180L) {
+                    // Missed trigger deadline in background: discard stale stage so loop stops polling it.
+                    bgStaged = null
+                    bgFailedEdgeKey = edgeKey
+                    bgFailedAtWallMs = android.os.SystemClock.elapsedRealtime()
+                    Log.w("SpofyMixAudit", "bgMixStageMissedDeadline pairKey=${edgeKey.pairKey} pos=$pos trigger=${currentStaged.triggerPosAMs}")
                 } else if (currentStaged != null &&
                     !currentStaged.skipTransition &&
                     !alreadyArmed &&
                     bgArmEdgeKey != edgeKey &&
+                    (bgFailedEdgeKey != edgeKey || (allowRetry && bgArmAttemptsForEdge < 2)) &&
                     pos < currentStaged.triggerPosAMs - 180L
                 ) {
                     bgArmEdgeKey = edgeKey
+                    if (bgFailedEdgeKey == edgeKey) {
+                        bgArmAttemptsForEdge++
+                    } else {
+                        bgArmAttemptsForEdge = 1
+                    }
                     val region = ctx.chartRegion
                     bgArmJob?.cancel()
                     bgArmJob = serviceScope.launch {
@@ -543,6 +688,10 @@ class SpofyMediaSessionService : MediaSessionService() {
                                 return@launch
                             }
                             pinnedPath = resolved.studioMediaPath
+                            if (container.activePlaybackContext.hasActiveUi) {
+                                DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
+                                return@launch
+                            }
                             val plan = withContext(Dispatchers.Default) {
                                 container.playlistMixEngine.renderPlaylistTransitionSplice(
                                     edgeKey = edgeKey,
@@ -564,6 +713,7 @@ class SpofyMediaSessionService : MediaSessionService() {
                             val stillValid = !liveCtx.hasActiveUi &&
                                 exoPlayer.currentMediaItem?.mediaId == curTrack.id &&
                                 liveCtx.automixPlaylistId == mixPlId &&
+                                liveCtx.queue.any { it.id == plan.toTrack.id } &&
                                 livePos < plan.triggerPosAMs - 150L
                             if (!stillValid || !coordinator.arm(plan)) {
                                 DualDeckStudioEngine.clearPreloadedPinnedPlaybackMediaPathIfMatches(pinnedPath)
@@ -572,6 +722,7 @@ class SpofyMediaSessionService : MediaSessionService() {
                                     bgFailedAtWallMs = android.os.SystemClock.elapsedRealtime()
                                 }
                             } else {
+                                bgArmAttemptsForEdge = 0
                                 Log.d(
                                     "SpofyMixAudit",
                                     "bgMixSpliceArmed pairKey=${plan.edgeKey.pairKey} triggerPosAMs=${plan.triggerPosAMs}"
@@ -711,12 +862,43 @@ class SpofyMediaSessionService : MediaSessionService() {
                 super.setMediaItems(mediaItems, startIndex, startPositionMs)
             }
 
+            fun handleBgManualNav(isNext: Boolean) {
+                val ctx = container.activePlaybackContext
+                val curMediaId = exoPlayer.currentMediaItem?.mediaId ?: return
+                if (!isNext && coordinator.activeClipOffsetMs + exoPlayer.currentPosition.coerceAtLeast(0L) > 4_000L) {
+                    seekTo(0L)
+                    return
+                }
+                val target = if (isNext) {
+                    PlaylistPlaybackHelper.resolveNextTrack(
+                        queue = ctx.queue,
+                        curTrackId = curMediaId,
+                        mode = ctx.playbackMode,
+                        playlistId = ctx.playlistId,
+                        playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
+                    )
+                } else {
+                    PlaylistPlaybackHelper.resolvePreviousTrack(
+                        queue = ctx.queue,
+                        curTrackId = curMediaId,
+                        mode = ctx.playbackMode,
+                        playlistId = ctx.playlistId,
+                        playlistAutoplayEnabled = ctx.playlistAutoplayEnabled
+                    )
+                } ?: return
+                launchBgTrackSwitch(startTrack = target, fromTrackId = curMediaId, isNext = isNext)
+            }
+
             override fun seekToNext() {
-                container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
+                if (container.activePlaybackContext.hasActiveUi) {
+                    container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
+                } else {
+                    handleBgManualNav(isNext = true)
+                }
             }
 
             override fun seekToNextMediaItem() {
-                container.mediaNavCommands.tryEmit(MediaNavCommand.NEXT)
+                seekToNext()
             }
 
             override fun pause() {
@@ -741,11 +923,15 @@ class SpofyMediaSessionService : MediaSessionService() {
             }
 
             override fun seekToPrevious() {
-                container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
+                if (container.activePlaybackContext.hasActiveUi) {
+                    container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
+                } else {
+                    handleBgManualNav(isNext = false)
+                }
             }
 
             override fun seekToPreviousMediaItem() {
-                container.mediaNavCommands.tryEmit(MediaNavCommand.PREVIOUS)
+                seekToPrevious()
             }
         }
 
@@ -770,13 +956,14 @@ class SpofyMediaSessionService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val container = (application as? SpofyApplication)?.container
+        val player = mediaSession?.player
         val bridgeActive = bgBridgeSink?.isBridgeActive() == true
-        val spliceArmed = container?.mixBridgeCoordinator?.armedPlan != null
-        if (container?.isPlaylistMixBridging == true || bridgeActive || spliceArmed) {
+        val advanceActive = bgAdvanceJob?.isActive == true
+        val spliceArmedPlaying = container?.mixBridgeCoordinator?.armedPlan != null && player?.playWhenReady == true
+        if (container?.isPlaylistMixBridging == true || bridgeActive || advanceActive || spliceArmedPlaying) {
             super.onTaskRemoved(rootIntent)
             return
         }
-        val player = mediaSession?.player
         if (player == null ||
             !player.playWhenReady ||
             player.playbackState == Player.STATE_IDLE ||
@@ -796,6 +983,7 @@ class SpofyMediaSessionService : MediaSessionService() {
         serviceScope.cancel()
         bgBridgeSink = null
         (application as? SpofyApplication)?.container?.let { c ->
+            c.onUiAttached = null
             c.onQueueNavAvailabilityChanged = null
             c.mixBridgeCoordinator.onArmRequested = null
             c.mixBridgeCoordinator.onCancelRequested = null
@@ -806,6 +994,12 @@ class SpofyMediaSessionService : MediaSessionService() {
             c.mixBridgeProcessor.setCallbacks(null, null)
             c.mixBridgeProcessor.setDiagnosticCallback(null)
             c.mixBridgeCoordinator.cancel(removeQueuedItem = false)
+            if (c.isPlaylistMixEngineInitialized) {
+                c.playlistMixEngine.stopPlaylistTransition()
+                c.playlistMixEngine.releasePlaylistTransitionBuffers()
+            }
+            DualDeckStudioEngine.setPinnedPlaybackMediaPath(null)
+            DualDeckStudioEngine.setPreloadedPinnedPlaybackMediaPath(null)
         }
         mediaSession?.run {
             player.release()

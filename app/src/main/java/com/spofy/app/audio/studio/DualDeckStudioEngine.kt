@@ -4303,6 +4303,16 @@ class DualDeckStudioEngine(
             return null
         }
         val (bufA, bufB) = pair
+        if (!bufA.outroReachedEof && bufA.sourceDurationMs > 65_000L) {
+            runCatching {
+                Log.w(
+                    "SpofyMixAudit",
+                    "truncatedDeckAOutro pairKey=${edgeKey.pairKey} from=${fromTrack.id} " +
+                        "srcDurMs=${bufA.sourceDurationMs} decodedMs=${bufA.durationMs}"
+                )
+            }
+            return null
+        }
         val resolvedA = resolveTrackWithDecoded(fromTrack, bufA)
         val resolvedB = resolveTrackWithDecoded(toTrack, bufB)
         val timing = synchronized(playbackLock) {

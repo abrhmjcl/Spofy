@@ -87,4 +87,48 @@ class PlaylistPlaybackHelperTest {
         )
         assertEquals(listOf("t1", "t2"), fallback.map { it.id })
     }
+
+    @Test
+    fun shuffleWrapsToFirstTrackWhenPlaylistAutoplayDisabled() {
+        val q = listOf(track("t1"), track("t2"), track("t3"))
+        val wrapped = PlaylistPlaybackHelper.resolveNextTrack(
+            queue = q,
+            curTrackId = "t3",
+            mode = PlaybackMode.SHUFFLE,
+            playlistId = "pl1",
+            playlistAutoplayEnabled = false
+        )
+        assertEquals("t1", wrapped?.id)
+    }
+
+    @Test
+    fun orphanedActiveTrackNotInQueueWrapsToFirstWhenAutoplayDisabled() {
+        val q = listOf(track("t1"), track("t2"))
+        val wrapped = PlaylistPlaybackHelper.resolveNextTrack(
+            queue = q,
+            curTrackId = "auto_ext",
+            mode = PlaybackMode.SEQUENTIAL,
+            playlistId = "pl1",
+            playlistAutoplayEnabled = false
+        )
+        assertEquals("t1", wrapped?.id)
+    }
+
+    @Test
+    fun resolvePreviousTrackAndWrapResetWorkForAutoplayOff() {
+        val q = listOf(track("t1"), track("t2"), track("t3"))
+        assertEquals(
+            "t3",
+            PlaylistPlaybackHelper.resolvePreviousTrack(q, "t1", PlaybackMode.SEQUENTIAL, "pl1", false)?.id
+        )
+        assertEquals(
+            "t2",
+            PlaylistPlaybackHelper.resolvePreviousTrack(q, "t3", PlaybackMode.SHUFFLE, "pl1", false)?.id
+        )
+        assertNull(
+            PlaylistPlaybackHelper.resolvePreviousTrack(q, "t1", PlaybackMode.SEQUENTIAL, "pl1", true)
+        )
+        assertTrue(PlaylistPlaybackHelper.shouldResetCompletedEdgesOnWrap(curIdx = 2, nextIdx = 0))
+        assertFalse(PlaylistPlaybackHelper.shouldResetCompletedEdgesOnWrap(curIdx = 0, nextIdx = 1))
+    }
 }

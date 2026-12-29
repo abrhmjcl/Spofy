@@ -1963,18 +1963,21 @@ class YouTubeMusicClient(
                 val exactTitle = cTitle == normTitle
                 val partialTitle = !exactTitle && (cTitle.contains(normTitle) || normTitle.contains(cTitle))
                 if (!exactTitle && !partialTitle) return@mapNotNull null
-                // Penalize live/remix/karaoke/slowed versions unless the target itself asks for them.
-                val hasNoiseTag = ALT_VERSION_REJECT_WORDS.any { tag ->
-                    cTitle.contains(tag) && !normTitle.contains(tag)
+                // Penalize live/remix/karaoke/slowed versions unless the target itself asks for them (word boundary).
+                val hasNoiseTag = ALT_VERSION_REJECT_REGEXES.any { (tag, regex) ->
+                    regex.containsMatchIn(cTitle) && !regex.containsMatchIn(normTitle) && tag.isNotEmpty()
                 }
                 if (hasNoiseTag) return@mapNotNull null
 
                 val cArtist = cleanArtist(cand.artist)
-                val artistMatches = normArtist.isEmpty() ||
-                    cArtist == normArtist ||
-                    cArtist.contains(normArtist) ||
-                    normArtist.contains(cArtist) ||
-                    (artistTokens.isNotEmpty() && artistTokens.all { cArtist.contains(it) })
+                val artistMatches = normArtist.isEmpty() || (
+                    cArtist.isNotEmpty() && (
+                        cArtist == normArtist ||
+                            cArtist.contains(normArtist) ||
+                            normArtist.contains(cArtist) ||
+                            (artistTokens.isNotEmpty() && artistTokens.all { cArtist.contains(it) })
+                        )
+                    )
                 if (!artistMatches) return@mapNotNull null
 
                 val durDiffMs = if (targetDurationMs > 0L && cand.durationMs > 0L) {
@@ -2780,6 +2783,9 @@ class YouTubeMusicClient(
         val ALT_TITLE_NOISE_REGEX = Regex("""\s*[\(\[](?:official(?:\s+music)?\s+video|official\s+audio|explicit|clean|audio|lyric(?:s)?(?:\s+video)?|visualizer|mv|m/v|hd|4k)[\)\]]""", RegexOption.IGNORE_CASE)
         val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
         val ALT_VERSION_REJECT_WORDS = listOf("live", "remix", "karaoke", "instrumental", "cover", "sped up", "slowed", "reverb", "8d", "nightcore")
+        val ALT_VERSION_REJECT_REGEXES = ALT_VERSION_REJECT_WORDS.map { tag ->
+            tag to Regex("""\b${Regex.escape(tag)}\b""")
+        }
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
     }

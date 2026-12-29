@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.spofy.app.core.queue.PlaylistPlaybackHelper
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
@@ -1259,9 +1260,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         if (activeMixPlaylistId == null) 0
                         else playlists.firstOrNull { it.id == activeMixPlaylistId }?.blendDurationSec?.coerceIn(4, 24) ?: 10
                     }
-                    val nextUpTrack = remember(queue, activeTrack?.id) {
-                        val idx = queue.indexOfFirst { it.id == activeTrack?.id }
-                        if (idx >= 0 && idx + 1 < queue.size) queue[idx + 1] else null
+                    val nextUpTrack = remember(queue, activeTrack?.id, playbackState.playbackMode, activePlaylistContextId, prefs.playlistAutoplayEnabled) {
+                        val cur = activeTrack ?: return@remember null
+                        PlaylistPlaybackHelper.resolveNextTrack(
+                            queue = queue,
+                            curTrackId = cur.id,
+                            mode = playbackState.playbackMode,
+                            playlistId = activePlaylistContextId,
+                            playlistAutoplayEnabled = prefs.playlistAutoplayEnabled
+                        )?.takeIf { it.id != cur.id }
                     }
                     NowPlayingPane(
                         track = activeTrack,
@@ -1314,6 +1321,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         playlists = playlists,
                         isFavorite = activeTrack?.id in favoriteTrackIds,
                         isSaved = activeTrack?.id in savedTrackIds,
+                        savedTrackIds = savedTrackIds,
                         onToggleFavorite = viewModel::toggleFavorite,
                         onOpenSaveToPlaylist = {
                             saveSheetTitle = "Simpan di"
@@ -1357,9 +1365,15 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             if (activeMixPlaylistIdSheet == null) 0
             else playlists.firstOrNull { it.id == activeMixPlaylistIdSheet }?.blendDurationSec?.coerceIn(4, 24) ?: 10
         }
-        val nextUpTrackSheet = remember(queue, activeTrack?.id) {
-            val idx = queue.indexOfFirst { it.id == activeTrack?.id }
-            if (idx >= 0 && idx + 1 < queue.size) queue[idx + 1] else null
+        val nextUpTrackSheet = remember(queue, activeTrack?.id, playbackState.playbackMode, activePlaylistContextId, prefs.playlistAutoplayEnabled) {
+            val cur = activeTrack ?: return@remember null
+            PlaylistPlaybackHelper.resolveNextTrack(
+                queue = queue,
+                curTrackId = cur.id,
+                mode = playbackState.playbackMode,
+                playlistId = activePlaylistContextId,
+                playlistAutoplayEnabled = prefs.playlistAutoplayEnabled
+            )?.takeIf { it.id != cur.id }
         }
         NowPlayingPane(
             track = activeTrack,
@@ -1420,6 +1434,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             playlists = playlists,
             isFavorite = activeTrack?.id in favoriteTrackIds,
             isSaved = activeTrack?.id in savedTrackIds,
+            savedTrackIds = savedTrackIds,
             onToggleFavorite = viewModel::toggleFavorite,
             onOpenSaveToPlaylist = {
                 saveSheetTitle = "Simpan di"

@@ -1,6 +1,7 @@
 package com.spofy.app.audio.dsp
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -63,6 +64,7 @@ class ContinuousBridgeHelperTest {
         val silence = FloatArray(1_024)
         val silMatch = BridgeCatchupMath.findBestLagFrames48k(silence, silence.size, ref44k, 15_000, 5_000.0)
         assertEquals(0, silMatch.lagFrames48k)
+        assertFalse(silMatch.measured)
 
         // Pure orthogonal high frequency yields near-zero correlation
         val uncorr = FloatArray(1_024) { i -> (0.5 * sin(2.0 * PI * 7_123.0 * i / 48_000.0)).toFloat() }
@@ -97,5 +99,38 @@ class ContinuousBridgeHelperTest {
         assertTrue(abs(mid.second + 0.25f) < 0.002f)
         val clampedHigh = BridgeCatchupMath.sampleLinearStereo(pcm, 2, 99.0)
         assertTrue(abs(clampedHigh.first - 0.5f) < 0.002f)
+    }
+
+    @Test
+    fun findBestLagPrefersZeroLagOnPeriodicLowFreqBass() {
+        val frames44k = 22_050
+        val ref44k = ShortArray(frames44k * 2)
+        for (i in 0 until frames44k) {
+            val t = i / 44_100.0
+            val v = 0.6 * sin(2.0 * PI * 60.0 * t) + 0.3 * sin(2.0 * PI * 180.0 * t)
+            val s = (v * 20_000.0).toInt().coerceIn(-32768, 32767).toShort()
+            ref44k[i * 2] = s
+            ref44k[i * 2 + 1] = s
+        }
+        val nominalStart48k = 8_000
+        val refPos44k = nominalStart48k * (44_100.0 / 48_000.0)
+        val live = extractLive48kWindow(ref44k, nominalStart48k, 1_536)
+        val match = BridgeCatchupMath.findBestLagFrames48k(live, live.size, ref44k, frames44k, refPos44k)
+        assertTrue(
+            "Expected periodic bass true lag=0 to prefer near-zero lag, got ${match.lagFrames48k} (corr=${match.correlation})",
+            abs(match.lagFrames48k) <= 4
+        )
+    }
+
+    @Test
+    fun joinReadyFrameWaitsForMixTotalFramesWhenOvershootPositive() {
+        assertEquals(
+            529_200,
+            BridgeCatchupMath.joinReadyFrame44k(clipStartFrame44k = 352_800, mixTotalFrames44k = 529_200)
+        )
+        assertEquals(
+            352_800,
+            BridgeCatchupMath.joinReadyFrame44k(clipStartFrame44k = 352_800, mixTotalFrames44k = 200_000)
+        )
     }
 }

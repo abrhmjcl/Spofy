@@ -263,14 +263,18 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     /**
      * Called when ExoPlayer reports an automatic boundary transition into `MediaItem[1]`.
      * Keeps any tail overshoot or 10 ms micro-crossfade running seamlessly.
+     * Returns `true` only when the transition was actively spliced/overflowing/micro-xfading;
+     * returns `false` if aborted from [SplicePhase.ARMED] or [SplicePhase.IDLE].
      */
-    fun onAutoTransitionIntoNextItem() {
+    fun onAutoTransitionIntoNextItem(): Boolean {
         var earlyEofDiag: String? = null
+        val wasSpliced: Boolean
         synchronized(lock) {
-            val p = activePlan ?: return
+            val p = activePlan ?: return false
             pendingAnchorPosMs = null
             when (phase) {
                 SplicePhase.SPLICING_A -> {
+                    wasSpliced = true
                     awaitingNextItem = false
                     val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
                     if (remainingMix > 4.0) {
@@ -287,6 +291,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 }
                 SplicePhase.SPLICING_B_OVERFLOW,
                 SplicePhase.MICRO_XFADE_TO_B -> {
+                    wasSpliced = true
                     if (awaitingNextItem) {
                         awaitingNextItem = false
                         anchorFrameOffset = 0L
@@ -295,6 +300,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 }
                 SplicePhase.ARMED -> {
                     // Song A ended before our frame counter hit trigger (e.g. shortened stream).
+                    wasSpliced = pendingBridgeHandoff != null
                     activePlan = null
                     phase = SplicePhase.IDLE
                     awaitingNextItem = false
@@ -302,10 +308,13 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                     anchorFrameOffset = 0L
                     framesProcessedSinceAnchor = 0L
                 }
-                SplicePhase.IDLE -> Unit
+                SplicePhase.IDLE -> {
+                    wasSpliced = pendingBridgeHandoff != null
+                }
             }
         }
         earlyEofDiag?.let { onDiagnostic?.invoke("singleSinkEarlyEof", it) }
+        return wasSpliced
     }
 
     fun getCurrentPhase(): SplicePhase = phase

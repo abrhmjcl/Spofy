@@ -3301,7 +3301,7 @@ fun PlaylistDetailOverlay(
                     .fillMaxWidth()
                     .height(58.dp)
                     .horizontalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 80.dp, top = 12.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

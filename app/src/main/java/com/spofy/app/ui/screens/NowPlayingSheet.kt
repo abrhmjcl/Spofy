@@ -6,10 +6,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -59,6 +64,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.State
 import android.util.LruCache
 import androidx.compose.foundation.verticalScroll
@@ -233,6 +240,7 @@ fun NowPlayingPane(
     playlists: List<PlaylistEntity> = emptyList(),
     isFavorite: Boolean = false,
     isSaved: Boolean = isFavorite,
+    savedTrackIds: Set<String> = emptySet(),
     onToggleFavorite: (TrackEntity) -> Unit = {},
     onOpenSaveToPlaylist: (TrackEntity) -> Unit = onToggleFavorite,
     onAddToPlaylist: (String, TrackEntity) -> Unit = { _, _ -> },
@@ -989,8 +997,9 @@ fun NowPlayingPane(
                                 onOpenQueue = { innerTab = 2 },
                                 onToggleTranslateLyrics = onToggleTranslateLyrics,
                                 isFavorite = isSaved,
-                                onToggleFavorite = { onOpenSaveToPlaylist(track) },
-                                onOpenPlaylistPicker = { onOpenSaveToPlaylist(track) },
+                                savedTrackIds = savedTrackIds,
+                                onToggleFavorite = { onOpenSaveToPlaylist(it) },
+                                onOpenPlaylistPicker = { onOpenSaveToPlaylist(it) },
                                 ambientTopColor = ambientTopTarget,
                                 artistAbout = artistAbout,
                                 nextTrack = nextTrack,
@@ -1167,8 +1176,9 @@ private fun DualMixArtworkStage(
         }
     }
 
+    // Silky no-bounce glide matching Spotify's 2D Mix side-by-side artwork choreography.
     val mixSpring = remember {
-        spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+        spring<Float>(dampingRatio = 0.88f, stiffness = 260f)
     }
     // No-bounce, moderate stiffness so non-playlist 2D artwork swipes glide smoothly without harsh snapping.
     val swipeSpring = remember {
@@ -1177,8 +1187,8 @@ private fun DualMixArtworkStage(
     val l1Scale = remember { Animatable(1.0f) }
     val l1Alpha = remember { Animatable(1.0f) }
     val l1SlideFraction = remember { Animatable(0f) }
-    val l2Scale = remember { Animatable(0.48f) }
-    val l2Alpha = remember { Animatable(0.0f) }
+    val l2Scale = remember { Animatable(0.47f) }
+    val l2Alpha = remember { Animatable(1.0f) }
     val l2SlideFraction = remember { Animatable(0f) }
     val hazeAlpha = remember { Animatable(0.0f) }
     val swipeProgress = remember { Animatable(0f) }
@@ -1260,11 +1270,14 @@ private fun DualMixArtworkStage(
                 }
                 coroutineScope {
                     launch { l1SlideFraction.animateTo(1f, mixSpring) }
-                    launch { l1Scale.animateTo(0.48f, mixSpring) }
-                    launch { l1Alpha.animateTo(0.96f, tween(220, easing = FastOutSlowInEasing)) }
+                    launch { l1Scale.animateTo(0.47f, mixSpring) }
+                    launch {
+                        val targetA1 = if (mixArtworkState.progress >= promoteThresholdFrac * 0.85f) 0.84f else 0.96f
+                        l1Alpha.animateTo(targetA1, tween(240, easing = FastOutSlowInEasing))
+                    }
                     launch { l2SlideFraction.animateTo(1f, mixSpring) }
-                    launch { l2Scale.animateTo(0.48f, mixSpring) }
-                    launch { l2Alpha.animateTo(1.0f, tween(240, easing = FastOutSlowInEasing)) }
+                    launch { l2Scale.animateTo(0.47f, mixSpring) }
+                    launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
                     launch { hazeAlpha.animateTo(1.0f, tween(280, easing = FastOutSlowInEasing)) }
                 }
             }
@@ -1272,7 +1285,7 @@ private fun DualMixArtworkStage(
                 val targetIncoming = incomingTrack
                 val shouldPromote = targetIncoming != null && (track.id == targetIncoming.id || promoteEarlyNow)
                 if (shouldPromote) {
-                    if (promoteEarlyNow && mixPairKey != null) {
+                    if (promoteEarlyNow) {
                         promotedPairKey = mixPairKey
                     }
                     stageMode = 2
@@ -1355,14 +1368,14 @@ private fun DualMixArtworkStage(
     }
 
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val gapPx = remember(density) { with(density) { 12.dp.toPx() } }
+    val gapPx = remember(density) { with(density) { 14.dp.toPx() } }
     val edgeBleedPadPx = remember(density) { with(density) { 28.dp.toPx() } }
     val horizontalInsetPx = remember(density, horizontalInsetDp) { with(density) { horizontalInsetDp.toPx() } }
     val verticalHazeBrush = remember(ambientTopColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
-                0.5f to ambientTopColor.copy(alpha = 0.52f),
+                0.5f to ambientTopColor.copy(alpha = 0.56f),
                 1.0f to Color.Transparent
             )
         )
@@ -1390,26 +1403,58 @@ private fun DualMixArtworkStage(
         val fullW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val artCardPx = (fullW - horizontalInsetPx * 2f).coerceAtLeast(1f)
         val artCardDp = with(density) { artCardPx.toDp() }
-        val sideHalfOffsetPx = artCardPx * 0.24f + gapPx * 0.5f
-        val offscreenRightPx = fullW * 0.5f + artCardPx * 0.24f + edgeBleedPadPx
-        val offscreenLeftPx = -(fullW * 0.5f + artCardPx * 0.24f + edgeBleedPadPx)
+        val sideHalfOffsetPx = artCardPx * 0.235f + gapPx * 0.5f
+        val offscreenRightPx = fullW * 0.5f + artCardPx * 0.235f + edgeBleedPadPx
+        val offscreenLeftPx = -(fullW * 0.5f + artCardPx * 0.235f + edgeBleedPadPx)
         val swipeDistancePx = artCardPx + horizontalInsetPx + with(density) { 12.dp.toPx() }
         val showMixLayers = stageMode != 0 || wantsSideBySide
 
-        // Soft ambient haze glow behind the side-by-side gap (playlist mix mode only)
+        // Subtle drifting ambient light-beam shimmer behind the 14.dp split (playlist mix mode only)
         if (showMixLayers && !isSwipeActive) {
+            val shimmerTransition = rememberInfiniteTransition(label = "MixBeamShimmer")
+            val shimmerShift by shimmerTransition.animateFloat(
+                initialValue = -0.35f,
+                targetValue = 0.35f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 3600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "MixBeamShift"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(artCardDp * 0.62f)
+                    .height(artCardDp * 0.66f)
                     .graphicsLayer { alpha = hazeAlpha.value }
                     .background(verticalHazeBrush)
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(artCardDp * 0.62f)
+                    .graphicsLayer { alpha = hazeAlpha.value * 0.72f }
+                    .drawBehind {
+                        val cx = size.width * (0.5f + shimmerShift * 0.45f)
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.44f to Color.White.copy(alpha = 0.09f),
+                                    0.5f to ambientTopColor.copy(alpha = 0.24f),
+                                    0.56f to Color.White.copy(alpha = 0.07f),
+                                    1.0f to Color.Transparent
+                                ),
+                                start = Offset(cx - size.width * 0.26f, 0f),
+                                end = Offset(cx + size.width * 0.26f, size.height)
+                            )
+                        )
+                    }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .height(artCardDp * 0.54f)
-                    .graphicsLayer { alpha = hazeAlpha.value * 0.55f }
+                    .graphicsLayer { alpha = hazeAlpha.value * 0.48f }
                     .background(horizontalHazeBrush)
             )
         }
@@ -1571,8 +1616,9 @@ private fun SpotifyLiquidPlayerContent(
     onOpenQueue: () -> Unit,
     onToggleTranslateLyrics: () -> Unit = {},
     isFavorite: Boolean = false,
-    onToggleFavorite: () -> Unit = {},
-    onOpenPlaylistPicker: () -> Unit = {},
+    savedTrackIds: Set<String> = emptySet(),
+    onToggleFavorite: (TrackEntity) -> Unit = {},
+    onOpenPlaylistPicker: (TrackEntity) -> Unit = {},
     ambientTopColor: Color = Color(0xFF1F222A),
     artistAbout: ArtistAboutState = ArtistAboutState(),
     nextTrack: TrackEntity? = null,
@@ -1629,6 +1675,11 @@ private fun SpotifyLiquidPlayerContent(
         }
     } else {
         track
+    }
+    val displayedIsSaved = if (displayedTrack.id == track.id) {
+        isFavorite
+    } else {
+        displayedTrack.id in savedTrackIds
     }
 
     val hasPlaybackError = playbackState.state == PlaybackLifecycleState.ERROR && playbackState.errorMessage != null
@@ -1710,13 +1761,13 @@ private fun SpotifyLiquidPlayerContent(
                         )
                     }
                     IconButton(
-                        onClick = onOpenPlaylistPicker,
+                        onClick = { onOpenPlaylistPicker(displayedTrack) },
                         modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                            contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
-                            tint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
+                            imageVector = if (displayedIsSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (displayedIsSaved) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
+                            tint = if (displayedIsSaved) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -1744,6 +1795,7 @@ private fun SpotifyLiquidPlayerContent(
                 PlayerTransportControls(
                     playbackState = playbackState,
                     reduceMotion = reduceMotion,
+                    isPlaylistMixMode = isPlaylistMixMode,
                     onToggleShuffle = onToggleShuffle,
                     onSkipPrev = onSkipPrev,
                     onTogglePlayPause = onTogglePlayPause,
@@ -1897,13 +1949,13 @@ private fun SpotifyLiquidPlayerContent(
             }
 
             IconButton(
-                onClick = onOpenPlaylistPicker,
+                onClick = { onOpenPlaylistPicker(displayedTrack) },
                 modifier = Modifier.size(44.dp)
             ) {
                 Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                    contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
-                    tint = if (isFavorite) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
+                    imageVector = if (displayedIsSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                    contentDescription = if (displayedIsSaved) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
+                    tint = if (displayedIsSaved) Color(0xFF1ED760) else Color.White.copy(alpha = 0.88f),
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -1983,6 +2035,7 @@ private fun SpotifyLiquidPlayerContent(
             PlayerTransportControls(
                 playbackState = playbackState,
                 reduceMotion = reduceMotion,
+                isPlaylistMixMode = isPlaylistMixMode,
                 onToggleShuffle = onToggleShuffle,
                 onSkipPrev = onSkipPrev,
                 onTogglePlayPause = onTogglePlayPause,
@@ -2361,11 +2414,11 @@ private fun SpotifyLiquidPlayerContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onOpenPlaylistPicker, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = { onOpenPlaylistPicker(displayedTrack) }, modifier = Modifier.size(44.dp)) {
                         Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                            contentDescription = if (isFavorite) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
-                            tint = if (isFavorite) Color(0xFF1ED760) else Color.White,
+                            imageVector = if (displayedIsSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                            contentDescription = if (displayedIsSaved) "Tersimpan di playlist atau disukai" else "Tambahkan ke playlist atau disukai",
+                            tint = if (displayedIsSaved) Color(0xFF1ED760) else Color.White,
                             modifier = Modifier.size(23.dp)
                         )
                     }
@@ -4202,6 +4255,7 @@ private fun PlayerScrubberBar(
 private fun PlayerTransportControls(
     playbackState: PlaybackSessionModel,
     reduceMotion: Boolean,
+    isPlaylistMixMode: Boolean = false,
     onToggleShuffle: () -> Unit,
     onSkipPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -4245,38 +4299,99 @@ private fun PlayerTransportControls(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .shadow(10.dp, CircleShape, clip = false)
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.White, Color(0xFFE7EAEE))
+        if (isPlaylistMixMode) {
+            val neonGreen = Color(0xFF1ED760)
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .drawWithCache {
+                        val outerR = (size.minDimension / 2f).coerceAtLeast(1f)
+                        val haloBrush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to neonGreen.copy(alpha = 0.82f),
+                                0.62f to neonGreen.copy(alpha = 0.50f),
+                                0.84f to neonGreen.copy(alpha = 0.16f),
+                                1.0f to Color.Transparent
+                            ),
+                            radius = outerR
+                        )
+                        val discBrush = Brush.sweepGradient(
+                            colors = listOf(
+                                Color(0xFF2B3530),
+                                Color(0xFF5D6B63),
+                                Color(0xFF1D2421),
+                                Color(0xFF4F5E55),
+                                Color(0xFF151917),
+                                Color(0xFF2B3530)
+                            )
+                        )
+                        val outerRingStroke = Stroke(width = 2.8.dp.toPx())
+                        val innerBevelStroke = Stroke(width = 1.dp.toPx())
+                        onDrawBehind {
+                            drawCircle(brush = haloBrush, radius = outerR)
+                            drawCircle(brush = discBrush, radius = outerR * 0.78f)
+                            drawCircle(color = neonGreen, radius = outerR * 0.84f, style = outerRingStroke)
+                            drawCircle(color = Color.White.copy(alpha = 0.28f), radius = outerR * 0.75f, style = innerBevelStroke)
+                        }
+                    }
+                    .clip(CircleShape)
+                    .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                when (playbackState.state) {
+                    PlaybackLifecycleState.BUFFERING -> CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(26.dp)
                     )
-                )
-                .border(0.8.dp, Color.White, CircleShape)
-                .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause),
-            contentAlignment = Alignment.Center
-        ) {
-            when (playbackState.state) {
-                PlaybackLifecycleState.BUFFERING -> CircularProgressIndicator(
-                    color = Color(0xFF121215),
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(26.dp)
-                )
-                PlaybackLifecycleState.PLAYING -> Icon(
-                    imageVector = Icons.Rounded.Pause,
-                    contentDescription = "Pause",
-                    tint = Color(0xFF0C0C0E),
-                    modifier = Modifier.size(32.dp)
-                )
-                else -> Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Play",
-                    tint = Color(0xFF0C0C0E),
-                    modifier = Modifier.size(34.dp)
-                )
+                    PlaybackLifecycleState.PLAYING -> Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Pause",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .shadow(10.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White, Color(0xFFE7EAEE))
+                        )
+                    )
+                    .border(0.8.dp, Color.White, CircleShape)
+                    .tactileClickable(reduceMotion = reduceMotion, onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                when (playbackState.state) {
+                    PlaybackLifecycleState.BUFFERING -> CircularProgressIndicator(
+                        color = Color(0xFF121215),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    PlaybackLifecycleState.PLAYING -> Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Pause",
+                        tint = Color(0xFF0C0C0E),
+                        modifier = Modifier.size(32.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play",
+                        tint = Color(0xFF0C0C0E),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
             }
         }
 

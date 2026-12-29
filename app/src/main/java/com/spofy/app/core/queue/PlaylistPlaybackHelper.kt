@@ -23,21 +23,37 @@ object PlaylistPlaybackHelper {
     ): TrackEntity? {
         if (queue.isEmpty()) return null
         val curIdx = queue.indexOfFirst { it.id == curTrackId }
-        if (curIdx < 0) return null
+        val lockToPlaylist = playlistId != null && !playlistAutoplayEnabled
+        if (curIdx < 0) return if (lockToPlaylist) queue.first() else null
         return when (mode) {
             PlaybackMode.REPEAT_ONE -> queue[curIdx]
             PlaybackMode.REPEAT_ALL -> queue[(curIdx + 1) % queue.size]
-            PlaybackMode.SEQUENTIAL -> {
-                val next = queue.getOrNull(curIdx + 1)
-                when {
-                    next != null -> next
-                    playlistId != null && !playlistAutoplayEnabled -> queue.first()
-                    else -> null
-                }
-            }
-            PlaybackMode.SHUFFLE -> queue.getOrNull(curIdx + 1)
+            PlaybackMode.SEQUENTIAL -> queue.getOrNull(curIdx + 1) ?: if (lockToPlaylist) queue.first() else null
+            PlaybackMode.SHUFFLE -> queue.getOrNull(curIdx + 1) ?: if (lockToPlaylist) queue.first() else null
         }
     }
+
+    fun resolvePreviousTrack(
+        queue: List<TrackEntity>,
+        curTrackId: String,
+        mode: PlaybackMode,
+        playlistId: String?,
+        playlistAutoplayEnabled: Boolean
+    ): TrackEntity? {
+        if (queue.isEmpty()) return null
+        val curIdx = queue.indexOfFirst { it.id == curTrackId }
+        val lockToPlaylist = playlistId != null && !playlistAutoplayEnabled
+        if (curIdx < 0) return if (lockToPlaylist) queue.last() else null
+        return when (mode) {
+            PlaybackMode.REPEAT_ONE -> queue[curIdx]
+            PlaybackMode.REPEAT_ALL -> queue[(curIdx - 1 + queue.size) % queue.size]
+            PlaybackMode.SEQUENTIAL,
+            PlaybackMode.SHUFFLE -> queue.getOrNull(curIdx - 1) ?: if (lockToPlaylist) queue.last() else null
+        }
+    }
+
+    fun shouldResetCompletedEdgesOnWrap(curIdx: Int, nextIdx: Int): Boolean =
+        curIdx >= 0 && nextIdx in 0..curIdx
 
     fun filterQueueToPlaylist(
         currentQueue: List<TrackEntity>,

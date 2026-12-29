@@ -162,4 +162,48 @@ class SearchIntentRankingTest {
         )
         assertEquals(listOf("atv87654321", "omv12345678"), ranked.tracks.map { it.externalId })
     }
+
+    @Test
+    fun cleanArtistEmptyDoesNotMatchAnyTargetArtist() {
+        val candidates = listOf(
+            sampleTrack("bad12345678", "Style", "VEVO"),
+            sampleTrack("bad87654321", "Style", " - Topic"),
+            sampleTrack("good1234567", "Style", "Taylor Swift")
+        )
+        val picked = client.pickAlternateAudioCandidates(
+            originalVideoId = "orig1234567",
+            targetTitle = "Style",
+            targetArtist = "Taylor Swift",
+            targetDurationMs = 200_000L,
+            candidates = candidates
+        )
+        assertEquals(listOf("good1234567"), picked.map { it.externalId })
+    }
+
+    @Test
+    fun altVersionRejectWordsUsesWordBoundaries() {
+        val candidates = listOf(
+            sampleTrack("okAlive1234", "Alive (Official Audio)", "Sia"),
+            sampleTrack("okDiscover1", "Discover (Official Audio)", "Sia"),
+            sampleTrack("badLive1234", "Alive (Live)", "Sia"),
+            sampleTrack("badCover123", "Discover Cover", "Sia")
+        )
+        val pickedAlive = client.pickAlternateAudioCandidates(
+            originalVideoId = "origAlive12",
+            targetTitle = "Alive",
+            targetArtist = "Sia",
+            targetDurationMs = 200_000L,
+            candidates = candidates
+        )
+        assertEquals(listOf("okAlive1234"), pickedAlive.map { it.externalId })
+
+        val pickedDiscover = client.pickAlternateAudioCandidates(
+            originalVideoId = "origDisc123",
+            targetTitle = "Discover",
+            targetArtist = "Sia",
+            targetDurationMs = 200_000L,
+            candidates = candidates
+        )
+        assertEquals(listOf("okDiscover1"), pickedDiscover.map { it.externalId })
+    }
 }

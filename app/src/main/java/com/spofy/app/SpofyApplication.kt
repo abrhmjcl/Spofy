@@ -70,6 +70,7 @@ class SpofyContainer(context: Context) {
     @Volatile var isPlaylistMixBridging: Boolean = false
     @Volatile var onBridgePauseRequested: (() -> Unit)? = null
     @Volatile var onQueueNavAvailabilityChanged: (() -> Unit)? = null
+    @Volatile var onUiAttached: (() -> Unit)? = null
     @Volatile var activePlaybackContext: ActivePlaybackContext = ActivePlaybackContext()
     val mediaNavCommands = MutableSharedFlow<MediaNavCommand>(
         replay = 0,
