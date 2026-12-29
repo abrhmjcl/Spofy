@@ -1,23 +1,14 @@
 package com.spofy.app.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,11 +67,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -105,7 +94,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -122,7 +110,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.spofy.app.core.design.LocalSpofyColors
 import com.spofy.app.core.design.SpofyBrandAccents
 import com.spofy.app.data.db.TrackEntity
@@ -141,8 +128,6 @@ import com.spofy.app.ui.components.MiniEqualizerBars
 import com.spofy.app.ui.components.ProfileAvatarButton
 import com.spofy.app.ui.components.SpofyArtworkImage
 import com.spofy.app.ui.components.TrackRowItem
-import com.spofy.app.ui.components.formatDurationClock
-import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.rememberArtworkDominantColor
 import com.spofy.app.ui.components.tactileClickable
 
@@ -151,13 +136,6 @@ private data class BrowseCategorySpec(
     val query: String,
     val bgColor: Color,
     val icon: ImageVector
-)
-
-private data class VibeCardSpec(
-    val tag: String,
-    val subtitle: String,
-    val query: String,
-    val gradientColors: List<Color>
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

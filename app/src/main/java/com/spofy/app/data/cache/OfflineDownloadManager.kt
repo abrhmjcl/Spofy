@@ -93,7 +93,12 @@ class OfflineDownloadManager(
                     expiresAtMs = track.streamExpiresAtMs ?: (now + 5L * 3600L * 1000L)
                 )
             } else {
-                ytMusicClient.resolveAudioStream(track.externalId)
+                ytMusicClient.resolveAudioStream(
+                    videoIdOrUrl = track.externalId,
+                    fallbackTitle = track.title,
+                    fallbackArtist = track.artist,
+                    fallbackDurationMs = track.durationMs
+                )
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -162,9 +167,12 @@ class OfflineDownloadManager(
                         try {
                             resolved = ytMusicClient.resolveAudioStream(
                                 videoIdOrUrl = track.externalId,
-                                preferM4a = true,
+                                preferM4a = false,
                                 forceRefresh = true,
-                                excludeUrl = firstUrl
+                                excludeUrl = firstUrl,
+                                fallbackTitle = track.title,
+                                fallbackArtist = track.artist,
+                                fallbackDurationMs = track.durationMs
                             )
                             YouTubeChunkedDownloader.downloadToFile(okHttpClient, resolved.streamUrl, partFile)
                             partFile.length() > 0L && verifyMediaHeader(partFile, track.durationMs)
@@ -172,7 +180,7 @@ class OfflineDownloadManager(
                             throw ce
                         } catch (err: Throwable) {
                             lastErrorMsg = err.message
-                            Log.e("SpofyOffline", "M4A fallback download failed for ${track.id}: ${err.message}", err)
+                            Log.e("SpofyOffline", "OPUS fallback download failed for ${track.id}: ${err.message}", err)
                             false
                         }
                     }

@@ -107,4 +107,59 @@ class SearchIntentRankingTest {
             )
         )
     }
+
+    @Test
+    fun ageRestrictedErrorDoesNotTriggerGlobalRateLimitAndFindsOfficialAudio() {
+        val ageErr = org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException(
+            "This video may be inappropriate for some users."
+        )
+        assertTrue(client.isSingleVideoUnavailableOrAgeRestricted(ageErr))
+        assertFalse(client.isRateLimitOrLoginError(ageErr))
+
+        val botErr = org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException(
+            "Sign in to confirm you're not a bot"
+        )
+        assertFalse(client.isSingleVideoUnavailableOrAgeRestricted(botErr))
+        assertTrue(client.isRateLimitOrLoginError(botErr))
+
+        val candidates = listOf(
+            sampleTrack("Iyy3YOpxL2k", "Robbers (Official Video)", "The1975VEVO").copy(durationMs = 271_000L),
+            sampleTrack("U5gw9LrNA_I", "Robbers", "Nazish").copy(durationMs = 312_000L),
+            sampleTrack("live9999999", "Robbers (Live at MSG)", "The 1975").copy(durationMs = 260_000L),
+            sampleTrack("X9c8momlvA8", "Robbers", "The 1975").copy(durationMs = 255_000L)
+        )
+        val picked = client.pickAlternateAudioCandidates(
+            originalVideoId = "Iyy3YOpxL2k",
+            targetTitle = "Robbers",
+            targetArtist = "The 1975",
+            targetDurationMs = 271_000L,
+            candidates = candidates
+        )
+        assertEquals(listOf("X9c8momlvA8"), picked.map { it.externalId })
+
+        val ageJson = """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"""
+        val botJson = """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}"""
+        assertFalse(NewPipeDownloaderImpl.shouldThrowRateLimitForBody(ageJson))
+        assertTrue(NewPipeDownloaderImpl.shouldThrowRateLimitForBody(botJson))
+    }
+
+    @Test
+    fun songSearchPrioritizesOfficialAudioOverMusicVideo() {
+        val bundle = SearchBundle(
+            tracks = listOf(
+                sampleTrack("omv12345678", "Robbers", "The 1975"),
+                sampleTrack("atv87654321", "Robbers", "The 1975")
+            )
+        )
+        val ranked = client.rankSearchBundle(
+            query = "Robbers The 1975",
+            bundle = bundle,
+            filter = SearchFilterMode.SONGS,
+            musicVideoTypes = mapOf(
+                "omv12345678" to "MUSIC_VIDEO_TYPE_OMV",
+                "atv87654321" to "MUSIC_VIDEO_TYPE_ATV"
+            )
+        )
+        assertEquals(listOf("atv87654321", "omv12345678"), ranked.tracks.map { it.externalId })
+    }
 }

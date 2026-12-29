@@ -475,4 +475,78 @@ class MixBridgeAudioProcessorTest {
         proc.armPlan(plan, currentFallbackPosMs = 1_120L)
         assertFalse("Must NOT resync on small 120 ms timestamp jitter", "singleSinkAnchorResync" in diags)
     }
+
+    @Test
+    fun waveformPromoteFractionPromotesEarlyOnLoudIncomingDrop() {
+        val frames = 64 * 100
+        val pcmA = ShortArray(frames * 2) { 4_000 }
+        val pcmB = ShortArray(frames * 2) { 18_000 }
+        val frac = com.spofy.app.audio.studio.DualDeckStudioEngine.computeWaveformPromoteFraction(
+            pcmA = pcmA,
+            pcmB = pcmB,
+            aWinStartFrame = 0,
+            bIntroStartFrame = 0,
+            winFrames = frames,
+            tempoRatioB = 1.0f,
+            rawLoopSpanB = 0,
+            volumeStyle = com.spofy.app.audio.studio.VolumeTransitionStyle.OVERLAP,
+            bars = 4
+        )
+        assertTrue("Loud Track B should promote right at minimum preview floor (~0.22), got $frac", frac in 0.22f..0.32f)
+    }
+
+    @Test
+    fun waveformPromoteFractionHoldsLaterOnSoftIncomingIntro() {
+        val frames = 64 * 100
+        val pcmA = ShortArray(frames * 2) { 16_000 }
+        val pcmB = ShortArray(frames * 2) { 3_000 }
+        val frac = com.spofy.app.audio.studio.DualDeckStudioEngine.computeWaveformPromoteFraction(
+            pcmA = pcmA,
+            pcmB = pcmB,
+            aWinStartFrame = 0,
+            bIntroStartFrame = 0,
+            winFrames = frames,
+            tempoRatioB = 1.0f,
+            rawLoopSpanB = 0,
+            volumeStyle = com.spofy.app.audio.studio.VolumeTransitionStyle.SMOOTH_CROSSFADE,
+            bars = 4
+        )
+        assertTrue("Soft Track B should hold side-by-side longer (>= 0.65), got $frac", frac in 0.65f..0.85f)
+    }
+
+    @Test
+    fun waveformPromoteFractionIgnoresSingleTransientSpikeAndFallsBackOnSilence() {
+        val frames = 64 * 100
+        val pcmA = ShortArray(frames * 2) { 10_000 }
+        val pcmB = ShortArray(frames * 2) { idx ->
+            val f = idx / 2
+            // Single loud transient spike around bin 18 (~28%) only
+            if (f in (18 * 100) until (19 * 100)) 30_000 else 1_000
+        }
+        val spikeFrac = com.spofy.app.audio.studio.DualDeckStudioEngine.computeWaveformPromoteFraction(
+            pcmA = pcmA,
+            pcmB = pcmB,
+            aWinStartFrame = 0,
+            bIntroStartFrame = 0,
+            winFrames = frames,
+            tempoRatioB = 1.0f,
+            rawLoopSpanB = 0,
+            volumeStyle = com.spofy.app.audio.studio.VolumeTransitionStyle.OVERLAP,
+            bars = 4
+        )
+        assertTrue("Single-bin spike must not promote early, got $spikeFrac", spikeFrac >= 0.70f)
+
+        val silentFrac = com.spofy.app.audio.studio.DualDeckStudioEngine.computeWaveformPromoteFraction(
+            pcmA = ShortArray(frames * 2),
+            pcmB = ShortArray(frames * 2),
+            aWinStartFrame = 0,
+            bIntroStartFrame = 0,
+            winFrames = frames,
+            tempoRatioB = 1.0f,
+            rawLoopSpanB = 0,
+            volumeStyle = com.spofy.app.audio.studio.VolumeTransitionStyle.SMOOTH_CROSSFADE,
+            bars = 4
+        )
+        assertEquals("Silent audio must fall back cleanly to 0.62f", 0.62f, silentFrac, 0.001f)
+    }
 }

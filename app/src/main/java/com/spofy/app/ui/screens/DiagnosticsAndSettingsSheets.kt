@@ -2,13 +2,11 @@ package com.spofy.app.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,10 +42,7 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -87,7 +81,6 @@ import com.spofy.app.data.db.TrackEntity
 import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.ui.SignalPathUiState
 import com.spofy.app.ui.components.LiquidGlidingPillRow
-import com.spofy.app.ui.components.formatBytesHuman
 import com.spofy.app.ui.components.tactileClickable
 import kotlin.math.roundToInt
 
@@ -633,88 +626,6 @@ private fun SleekAudioSliderRow(
                     )
                 }
             }
-        )
-    }
-}
-
-@Composable
-fun SettingsSheetContent(
-    prefs: UserPreferences,
-    onDarkThemeToggle: (Boolean) -> Unit,
-    onCacheQuotaSelect: (Long) -> Unit,
-    onResetBluetoothOffsets: () -> Unit,
-    onClose: () -> Unit
-) {
-    val colors = LocalSpofyColors.current
-    val quotaOptions = listOf(
-        512L * 1024L * 1024L,
-        1024L * 1024L * 1024L,
-        2L * 1024L * 1024L * 1024L,
-        5L * 1024L * 1024L * 1024L,
-        10L * 1024L * 1024L * 1024L
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Pengaturan", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
-            TextButton(onClick = onClose, modifier = Modifier.height(48.dp)) {
-                Text("Selesai", color = colors.accentPrimary)
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Mode Gelap", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                Text("Nonaktifkan untuk beralih ke tema terang", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-            Switch(checked = prefs.darkTheme, onCheckedChange = onDarkThemeToggle)
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        Text("Kuota Cache Offline (LRU)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-        val quotaLabels = remember(quotaOptions) { quotaOptions.map { formatBytesHuman(it) } }
-        val activeQuotaIdx = quotaOptions.indexOf(prefs.cacheQuotaBytes).coerceAtLeast(0)
-        val reduceMotion = LocalReduceMotion.current
-        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            LiquidGlidingPillRow(
-                labels = quotaLabels,
-                selectedIndex = activeQuotaIdx,
-                reduceMotion = reduceMotion,
-                onSelect = { idx -> onCacheQuotaSelect(quotaOptions[idx]) }
-            )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-
-        OutlinedButton(
-            onClick = onResetBluetoothOffsets,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Text("Reset Semua Kalibrasi Delay Bluetooth")
-        }
-
-        Text(
-            text = "Spofy · Versi ${com.spofy.app.BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textSecondary
         )
     }
 }

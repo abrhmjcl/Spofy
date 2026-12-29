@@ -1947,6 +1947,7 @@ private fun SpotifyDeckHeaderRow(
     }
 
     val effectiveDurationMs = track?.durationMs?.takeIf { it > 0L } ?: fallbackDurationMs.takeIf { it > 0L } ?: 0L
+    val hasCachedMeta = track != null && (bpmTenths != null || !keyLabel.isNullOrBlank())
 
     Row(
         modifier = rowModifier,
@@ -1960,18 +1961,32 @@ private fun SpotifyDeckHeaderRow(
                 .background(MixInactiveCard),
             contentAlignment = Alignment.Center
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    color = MixSaveDirtyBg,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-            } else if (!track?.artworkUri.isNullOrBlank()) {
+            if (!track?.artworkUri.isNullOrBlank()) {
                 SpofyArtworkImage(
                     uri = track?.artworkUri,
                     contentDescription = track?.title,
                     sizeDp = 44.dp,
                     modifier = Modifier.fillMaxSize()
+                )
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0x66121212)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = MixSaveDirtyBg,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else if (isLoading) {
+                CircularProgressIndicator(
+                    color = MixSaveDirtyBg,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
                 )
             } else {
                 Icon(
@@ -2003,7 +2018,7 @@ private fun SpotifyDeckHeaderRow(
             )
             Text(
                 text = when {
-                    isLoading -> "Menganalisis BPM & key..."
+                    isLoading && !hasCachedMeta -> "Menganalisis BPM & key..."
                     track != null -> track.artist
                     clickable -> "Ketuk untuk memilih lagu"
                     else -> "Menunggu lagu dari playlist"
@@ -2015,7 +2030,7 @@ private fun SpotifyDeckHeaderRow(
             )
         }
 
-        if (track != null && !isLoading) {
+        if (track != null && (!isLoading || hasCachedMeta)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2386,8 +2401,11 @@ private fun SpotifyDualWaveformWindow(
     val scope = rememberCoroutineScope()
     val waveA = studioState.deckAWaveform
     val waveB = studioState.deckBWaveform
+    // Keep drag/nudge/minimap locked while PCM buffers decode, but show disk-cached waveforms immediately.
     val isDeckALoadingWave = studioState.deckALoading
     val isDeckBLoadingWave = studioState.deckBLoading
+    val isDeckAWaveSkeleton = isDeckALoadingWave && waveA.isEmpty()
+    val isDeckBWaveSkeleton = isDeckBLoadingWave && waveB.isEmpty()
 
     val isNoTransition = studioState.preset == TransitionPreset.NO_TRANSITION
     val windowMs = (studioState.transitionWindowMs.takeIf { it > 0L } ?: 1_000L).coerceAtLeast(100L)
@@ -2834,7 +2852,7 @@ private fun SpotifyDualWaveformWindow(
                 }
 
                 // Layer 2: Cached 3-Path Continuous Mirrored Waveforms (Deck A & Deck B)
-                if (isDeckALoadingWave) {
+                if (isDeckAWaveSkeleton) {
                     WaveformLoadingSkeletonLane(
                         centerYFraction = 0.25f,
                         isDeckA = true,
@@ -2855,7 +2873,7 @@ private fun SpotifyDualWaveformWindow(
                     )
                 }
 
-                if (isDeckBLoadingWave) {
+                if (isDeckBWaveSkeleton) {
                     WaveformLoadingSkeletonLane(
                         centerYFraction = 0.75f,
                         isDeckA = false,
@@ -2938,10 +2956,10 @@ private fun SpotifyDualWaveformWindow(
                         val seamY = h * 0.50f
                         val minTickGapPx = 5.dp.toPx()
                         val bpmA = studioState.deckABpmTenths?.takeIf {
-                            !isDeckALoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                            !isDeckAWaveSkeleton && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
                         }
                         val bpmB = studioState.deckBBpmTenths?.takeIf {
-                            !isDeckBLoadingWave && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
+                            !isDeckBWaveSkeleton && it in DualDeckStudioEngine.MIN_VALID_BPM_TENTHS..DualDeckStudioEngine.MAX_VALID_BPM_TENTHS
                         }
                         if (bpmA != null) {
                             val tickSpacingA = (300_000f / bpmA.toFloat()) * pxPerMs // half-beat subdivisions
@@ -3345,8 +3363,8 @@ private fun SpotifyDualWaveformWindow(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Loading label only while decoding
-                if (isDeckALoadingWave) {
+                // Loading label only while waveform bins are not yet available
+                if (isDeckAWaveSkeleton) {
                     Text(
                         text = "Memuat waveform A...",
                         style = MaterialTheme.typography.labelSmall,
@@ -3359,7 +3377,7 @@ private fun SpotifyDualWaveformWindow(
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
-                if (isDeckBLoadingWave) {
+                if (isDeckBWaveSkeleton) {
                     Text(
                         text = "Memuat waveform B...",
                         style = MaterialTheme.typography.labelSmall,

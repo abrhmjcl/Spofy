@@ -65,11 +65,7 @@ class NewPipeDownloaderImpl(
                 val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
                 out.toString(charset.name())
             }.orEmpty()
-            val isLoginGate = bodyString.contains("\"status\":\"LOGIN_REQUIRED\"") ||
-                bodyString.contains("\"status\": \"LOGIN_REQUIRED\"") ||
-                bodyString.contains("Sign in to confirm you're not a bot", ignoreCase = true) ||
-                bodyString.contains("Sign in to confirm you\\u0027re not a bot", ignoreCase = true)
-            if (isLoginGate) {
+            if (shouldThrowRateLimitForBody(bodyString)) {
                 throw ReCaptchaException("LOGIN_REQUIRED_OR_RATE_LIMIT", request.url())
             }
             val latestUrl = response.request.url.toString()
@@ -87,5 +83,18 @@ class NewPipeDownloaderImpl(
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
         private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+        internal fun shouldThrowRateLimitForBody(bodyString: String): Boolean {
+            val isBotGate = bodyString.contains("Sign in to confirm you're not a bot", ignoreCase = true) ||
+                bodyString.contains("Sign in to confirm you\\u0027re not a bot", ignoreCase = true) ||
+                bodyString.contains("confirm you are not a bot", ignoreCase = true)
+            if (isBotGate) return true
+            val isAgeGate = bodyString.contains("confirm your age", ignoreCase = true) ||
+                bodyString.contains("inappropriate for some users", ignoreCase = true) ||
+                bodyString.contains("AGE_VERIFICATION", ignoreCase = true)
+            val hasLoginRequired = bodyString.contains("\"status\":\"LOGIN_REQUIRED\"") ||
+                bodyString.contains("\"status\": \"LOGIN_REQUIRED\"")
+            return hasLoginRequired && !isAgeGate
+        }
     }
 }

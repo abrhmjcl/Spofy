@@ -9,6 +9,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.spofy.app.audio.dsp.FixedSampleRateAudioProcessor
 import com.spofy.app.audio.dsp.MixBridgeAudioProcessor
 import com.spofy.app.audio.dsp.MixBridgeCoordinator
 import com.spofy.app.audio.dsp.SpofyAudioProcessor
@@ -180,6 +181,7 @@ class SpofyContainer(context: Context) {
     }
     val mixBridgeProcessor = MixBridgeAudioProcessor()
     val mixBridgeCoordinator = MixBridgeCoordinator(mixBridgeProcessor)
+    val outputResampler = FixedSampleRateAudioProcessor(FixedSampleRateAudioProcessor.DEFAULT_TARGET_SAMPLE_RATE_HZ)
     val audioProcessor = SpofyAudioProcessor()
     val routeMonitor = AudioDeviceRouteMonitor(appContext)
     private val studioEngineDelegate = lazy {

@@ -25,6 +25,14 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
+import org.schabi.newpipe.extractor.exceptions.PaidContentException
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
+import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
@@ -108,19 +116,72 @@ class YouTubeMusicClient(
         }
     }
 
-    private fun isRateLimitOrLoginError(error: Throwable?): Boolean {
+    internal fun isSingleVideoUnavailableOrAgeRestricted(error: Throwable?): Boolean {
         var cur: Throwable? = error
         var depth = 0
         while (cur != null && depth < 6) {
-            if (cur is org.schabi.newpipe.extractor.exceptions.ReCaptchaException) return true
+            if (cur is ReCaptchaException || cur is SignInConfirmNotBotException) return false
+            if (cur is AgeRestrictedContentException ||
+                cur is GeographicRestrictionException ||
+                cur is PrivateContentException ||
+                cur is PaidContentException ||
+                cur is YoutubeMusicPremiumContentException
+            ) {
+                return true
+            }
             val msg = cur.message.orEmpty()
-            if (msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-                msg.contains("RATE_LIMIT", ignoreCase = true) ||
+            if (msg.contains("confirm your age", ignoreCase = true) ||
+                msg.contains("inappropriate for some users", ignoreCase = true) ||
+                msg.contains("age-restricted", ignoreCase = true) ||
+                msg.contains("age restricted", ignoreCase = true) ||
+                msg.contains("age gate", ignoreCase = true) ||
+                msg.contains("not available in your country", ignoreCase = true) ||
+                msg.contains("private video", ignoreCase = true) ||
+                msg.contains("no playable audio stream", ignoreCase = true)
+            ) {
+                return true
+            }
+            if (cur is ContentNotAvailableException &&
+                !msg.contains("not a bot", ignoreCase = true) &&
+                !msg.contains("reCaptcha", ignoreCase = true) &&
+                !msg.contains("429", ignoreCase = true) &&
+                !msg.contains("too many requests", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    internal fun isRateLimitOrLoginError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is ReCaptchaException || cur is SignInConfirmNotBotException) return true
+            if (cur is AgeRestrictedContentException ||
+                cur is GeographicRestrictionException ||
+                cur is PrivateContentException ||
+                cur is PaidContentException ||
+                cur is YoutubeMusicPremiumContentException
+            ) {
+                return false
+            }
+            val msg = cur.message.orEmpty()
+            val isAgeGate = msg.contains("confirm your age", ignoreCase = true) ||
+                msg.contains("inappropriate for some users", ignoreCase = true) ||
+                msg.contains("age-restricted", ignoreCase = true) ||
+                msg.contains("age restricted", ignoreCase = true) ||
+                msg.contains("age gate", ignoreCase = true)
+            if (isAgeGate) return false
+            if (msg.contains("RATE_LIMIT", ignoreCase = true) ||
                 msg.contains("reCaptcha", ignoreCase = true) ||
                 msg.contains("429", ignoreCase = true) ||
                 msg.contains("too many requests", ignoreCase = true) ||
-                msg.contains("Sign in to confirm", ignoreCase = true) ||
                 msg.contains("not a bot", ignoreCase = true) ||
+                msg.contains("confirm you're not", ignoreCase = true) ||
+                msg.contains("confirm you are not", ignoreCase = true) ||
                 msg.contains("limit IP", ignoreCase = true)
             ) {
                 return true
@@ -146,6 +207,9 @@ class YouTubeMusicClient(
     }
     private val resolvedStreamCache = object : LinkedHashMap<String, CacheEntry<ResolvedAudioStream>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<ResolvedAudioStream>>?): Boolean = size > 24
+    }
+    private val alternateVideoIdCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 64
     }
     private val lyricsTranslationCache = object : LinkedHashMap<String, CacheEntry<List<String>>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<List<String>>>?): Boolean = size > 20
@@ -339,7 +403,12 @@ class YouTubeMusicClient(
         return out.values.toList().take(6)
     }
 
-    internal fun rankSearchBundle(query: String, bundle: SearchBundle, filter: SearchFilterMode): SearchBundle {
+    internal fun rankSearchBundle(
+        query: String,
+        bundle: SearchBundle,
+        filter: SearchFilterMode,
+        musicVideoTypes: Map<String, String> = emptyMap()
+    ): SearchBundle {
         val qNorm = normalizeSearchToken(query)
         if (qNorm.isBlank()) return bundle
         val scoredArtists = bundle.artists.map { artist ->
@@ -373,15 +442,22 @@ class YouTubeMusicClient(
         }
 
         val rankedTracks = if (filter == SearchFilterMode.SONGS) {
-            scoredTracks.sortedByDescending { (_, pair) ->
+            scoredTracks.sortedByDescending { (track, pair) ->
                 val (tScore, aScore) = pair
-                if (artistIntent) aScore * 2 + tScore else tScore * 2 + aScore
+                val baseScore = if (artistIntent) aScore * 2 + tScore else tScore * 2 + aScore
+                baseScore + audioTypeRankBonus(musicVideoTypes[track.externalId])
             }.map { it.first }
         } else {
             bundle.tracks
         }
 
         return bundle.copy(tracks = rankedTracks, artists = rankedArtists)
+    }
+
+    private fun audioTypeRankBonus(videoType: String?): Int = when (videoType) {
+        "MUSIC_VIDEO_TYPE_ATV" -> 12
+        "MUSIC_VIDEO_TYPE_OMV" -> -10
+        else -> 0
     }
 
     internal fun isArtistIntentQuery(
@@ -434,9 +510,11 @@ class YouTubeMusicClient(
 
         // Fast single-POST InnerTube search for SONGS & ARTISTS (~3-5x faster than NewPipe HTML scrape)
         var seedInner: SearchBundle? = null
+        var seedInnerVideoTypes: Map<String, String> = emptyMap()
         if (filter == SearchFilterMode.SONGS || filter == SearchFilterMode.ARTISTS) {
+            val innerVideoTypes = HashMap<String, String>()
             val innerResult = runCatching {
-                fetchInnerTubeSearch(trimmed, filter, country)
+                fetchInnerTubeSearch(trimmed, filter, country, outVideoTypes = innerVideoTypes)
             }.onFailure {
                 if (isRateLimitOrLoginError(it)) {
                     tripRateLimitCooldown()
@@ -449,11 +527,12 @@ class YouTubeMusicClient(
                     (filter == SearchFilterMode.ARTISTS && innerResult.artists.isNotEmpty())
                 )
             ) {
-                val rankedInner = rankSearchBundle(trimmed, innerResult, filter)
+                val rankedInner = rankSearchBundle(trimmed, innerResult, filter, innerVideoTypes)
                 putCached(searchCache, cacheKey, rankedInner, SEARCH_CACHE_TTL_MS)
                 return@withContext rankedInner
             }
             seedInner = innerResult
+            seedInnerVideoTypes = innerVideoTypes
         }
 
         ensureInitialized(region)
@@ -536,9 +615,12 @@ class YouTubeMusicClient(
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 if (filter == SearchFilterMode.SONGS) {
-                    val existingInner = runCatching { fetchInnerTubeSearch(trimmed, filter, country) }.getOrNull()
+                    val fbTypes = HashMap<String, String>()
+                    val existingInner = runCatching {
+                        fetchInnerTubeSearch(trimmed, filter, country, outVideoTypes = fbTypes)
+                    }.getOrNull()
                     if (existingInner != null && (existingInner.tracks.isNotEmpty() || existingInner.artists.isNotEmpty())) {
-                        val rankedFallback = rankSearchBundle(trimmed, existingInner, filter)
+                        val rankedFallback = rankSearchBundle(trimmed, existingInner, filter, fbTypes)
                         putCached(searchCache, cacheKey, rankedFallback, SEARCH_CACHE_TTL_MS)
                         return@coroutineScope rankedFallback
                     }
@@ -563,7 +645,7 @@ class YouTubeMusicClient(
                 artists = mergedArtists
             )
         }
-        val rankedFinal = rankSearchBundle(trimmed, bundle, filter)
+        val rankedFinal = rankSearchBundle(trimmed, bundle, filter, seedInnerVideoTypes)
         if (rankedFinal.tracks.isNotEmpty() || rankedFinal.albums.isNotEmpty() || rankedFinal.artists.isNotEmpty()) {
             putCached(searchCache, cacheKey, rankedFinal, SEARCH_CACHE_TTL_MS)
         }
@@ -1827,6 +1909,11 @@ class YouTubeMusicClient(
         synchronized(cacheLock) {
             resolvedStreamCache.remove("$videoIdOrUrl|false")
             resolvedStreamCache.remove("$videoIdOrUrl|true")
+            val altId = alternateVideoIdCache.remove(videoIdOrUrl)
+            if (altId != null) {
+                resolvedStreamCache.remove("$altId|false")
+                resolvedStreamCache.remove("$altId|true")
+            }
         }
     }
 
@@ -1841,12 +1928,118 @@ class YouTubeMusicClient(
         resolvedStreamCache.size
     }
 
+    internal fun pickAlternateAudioCandidates(
+        originalVideoId: String,
+        targetTitle: String,
+        targetArtist: String,
+        targetDurationMs: Long,
+        candidates: List<TrackEntity>
+    ): List<TrackEntity> {
+        fun cleanTitle(raw: String): String = raw
+            .lowercase()
+            .replace(ALT_TITLE_NOISE_REGEX, " ")
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+        fun cleanArtist(raw: String): String = raw
+            .lowercase()
+            .replace(TOPIC_SUFFIX_REGEX, "")
+            .replace("vevo", "")
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+
+        val normTitle = cleanTitle(targetTitle)
+        if (normTitle.isBlank()) return emptyList()
+        val normArtist = cleanArtist(targetArtist).takeIf { it.isNotBlank() && it != "unknown artist" }.orEmpty()
+        val artistTokens = normArtist.split(' ').filter { it.length >= 2 }
+
+        return candidates.asSequence()
+            .filter { it.externalId.isNotBlank() && it.externalId != originalVideoId }
+            .distinctBy { it.externalId }
+            .mapNotNull { cand ->
+                val cTitle = cleanTitle(cand.title)
+                if (cTitle.isBlank()) return@mapNotNull null
+                val exactTitle = cTitle == normTitle
+                val partialTitle = !exactTitle && (cTitle.contains(normTitle) || normTitle.contains(cTitle))
+                if (!exactTitle && !partialTitle) return@mapNotNull null
+                // Penalize live/remix/karaoke/slowed versions unless the target itself asks for them.
+                val hasNoiseTag = ALT_VERSION_REJECT_WORDS.any { tag ->
+                    cTitle.contains(tag) && !normTitle.contains(tag)
+                }
+                if (hasNoiseTag) return@mapNotNull null
+
+                val cArtist = cleanArtist(cand.artist)
+                val artistMatches = normArtist.isEmpty() ||
+                    cArtist == normArtist ||
+                    cArtist.contains(normArtist) ||
+                    normArtist.contains(cArtist) ||
+                    (artistTokens.isNotEmpty() && artistTokens.all { cArtist.contains(it) })
+                if (!artistMatches) return@mapNotNull null
+
+                val durDiffMs = if (targetDurationMs > 0L && cand.durationMs > 0L) {
+                    kotlin.math.abs(targetDurationMs - cand.durationMs)
+                } else 0L
+                if (targetDurationMs > 0L && cand.durationMs > 0L && durDiffMs > 45_000L) {
+                    return@mapNotNull null
+                }
+
+                val score = (if (exactTitle) 100 else 60) +
+                    (if (cArtist == normArtist) 40 else 20) +
+                    (if (durDiffMs <= 20_000L) 25 else if (durDiffMs <= 35_000L) 10 else 0) -
+                    (durDiffMs / 2_000L).toInt()
+                cand to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(3)
+            .toList()
+    }
+
+    private suspend fun resolveSingleVideoAudioStream(
+        videoIdOrUrl: String,
+        preferM4a: Boolean,
+        excludeUrl: String?
+    ): ResolvedAudioStream {
+        val watchUrl = if (videoIdOrUrl.startsWith("http")) {
+            videoIdOrUrl
+        } else {
+            "https://www.youtube.com/watch?v=$videoIdOrUrl"
+        }
+        val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+        val best = pickBestAudioStream(
+            streamInfo.audioStreams,
+            preferM4a = preferM4a,
+            excludeUrl = excludeUrl
+        ) ?: throw IllegalStateException("No playable audio stream found for $videoIdOrUrl")
+        val streamUrl = best.content
+        val expiresAtMs = parseExpireMs(streamUrl)
+            ?: (System.currentTimeMillis() + 5L * 3600L * 1000L)
+        val codecLabel = when (best.format) {
+            MediaFormat.WEBMA_OPUS, MediaFormat.OPUS -> "OPUS"
+            MediaFormat.M4A -> "AAC"
+            MediaFormat.MP3 -> "MP3"
+            else -> best.codec?.uppercase()?.take(8) ?: "AUDIO"
+        }
+        val bitrate = best.averageBitrate.takeIf { it > 0 } ?: 128
+        return ResolvedAudioStream(
+            streamUrl = streamUrl,
+            codec = codecLabel,
+            bitrateKbps = bitrate,
+            sampleRateHz = if (codecLabel == "OPUS") 48_000 else 44_100,
+            expiresAtMs = expiresAtMs
+        )
+    }
+
     suspend fun resolveAudioStream(
         videoIdOrUrl: String,
         region: String = "ID",
-        preferM4a: Boolean = false,
+        preferM4a: Boolean = true,
         forceRefresh: Boolean = false,
-        excludeUrl: String? = null
+        excludeUrl: String? = null,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackDurationMs: Long = 0L
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         val streamKey = "$videoIdOrUrl|$preferM4a"
         if (forceRefresh || !excludeUrl.isNullOrBlank()) {
@@ -1863,49 +2056,107 @@ class YouTubeMusicClient(
         }
         if (isTemporarilyRateLimited()) throw rateLimitException()
         ensureInitialized(region)
-        val watchUrl = if (videoIdOrUrl.startsWith("http")) {
-            videoIdOrUrl
-        } else {
-            "https://www.youtube.com/watch?v=$videoIdOrUrl"
-        }
+
+        val mappedAltId = if (!forceRefresh) synchronized(cacheLock) { alternateVideoIdCache[videoIdOrUrl] } else null
+        val targetVideoId = mappedAltId ?: videoIdOrUrl
 
         var lastError: Throwable? = null
+        var needsAlternateFallback = false
         for (attempt in 0 until 2) {
             try {
-                val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
-                val best = pickBestAudioStream(
-                    streamInfo.audioStreams,
+                val resolved = resolveSingleVideoAudioStream(
+                    videoIdOrUrl = targetVideoId,
                     preferM4a = preferM4a,
                     excludeUrl = excludeUrl
-                ) ?: throw IllegalStateException("No playable audio stream found for $videoIdOrUrl")
-                val streamUrl = best.content
-                val expiresAtMs = parseExpireMs(streamUrl)
-                    ?: (System.currentTimeMillis() + 5L * 3600L * 1000L)
-                val codecLabel = when (best.format) {
-                    MediaFormat.WEBMA_OPUS, MediaFormat.OPUS -> "OPUS"
-                    MediaFormat.M4A -> "AAC"
-                    MediaFormat.MP3 -> "MP3"
-                    else -> best.codec?.uppercase()?.take(8) ?: "AUDIO"
-                }
-                val bitrate = best.averageBitrate.takeIf { it > 0 } ?: 128
-                val resolved = ResolvedAudioStream(
-                    streamUrl = streamUrl,
-                    codec = codecLabel,
-                    bitrateKbps = bitrate,
-                    sampleRateHz = if (codecLabel == "OPUS") 48_000 else 44_100,
-                    expiresAtMs = expiresAtMs
                 )
-                val ttl = (expiresAtMs - System.currentTimeMillis() - 180_000L).coerceIn(60_000L, 4L * 3600L * 1000L)
+                val ttl = (resolved.expiresAtMs - System.currentTimeMillis() - 180_000L)
+                    .coerceIn(60_000L, 4L * 3600L * 1000L)
                 putCached(resolvedStreamCache, streamKey, resolved, ttl)
+                if (targetVideoId != videoIdOrUrl) {
+                    putCached(resolvedStreamCache, "$targetVideoId|$preferM4a", resolved, ttl)
+                }
                 return@withContext resolved
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                if (isRateLimitOrLoginError(t)) {
+                val isRate = isRateLimitOrLoginError(t)
+                val isSingleUnavail = isSingleVideoUnavailableOrAgeRestricted(t)
+                val isOtherLogin = !isRate && t.message.orEmpty().contains("LOGIN_REQUIRED", ignoreCase = true)
+                android.util.Log.w(
+                    "SpofyStream",
+                    "primaryFail vid=$targetVideoId orig=$videoIdOrUrl rate=$isRate unavail=$isSingleUnavail attempt=$attempt msg=${t.message?.take(140)}"
+                )
+                if (isRate) {
                     tripRateLimitCooldown()
                     throw rateLimitException()
                 }
                 lastError = t
+                if (isSingleUnavail || isOtherLogin) {
+                    if (mappedAltId != null) {
+                        synchronized(cacheLock) { alternateVideoIdCache.remove(videoIdOrUrl) }
+                    }
+                    needsAlternateFallback = true
+                    break
+                }
                 if (attempt == 0) delay(350L)
+            }
+        }
+
+        // Fall back to the matching official public audio track (ATV) when a music video is age-restricted or unavailable.
+        if (needsAlternateFallback && !fallbackTitle.isNullOrBlank()) {
+            val country = if (region.uppercase() == "GLOBAL") "US" else region.uppercase()
+            val query = "$fallbackTitle ${fallbackArtist.orEmpty().takeUnless { it.equals("Unknown Artist", ignoreCase = true) }.orEmpty()}".trim()
+            val songBundle = runCatching {
+                fetchInnerTubeSearch(query, SearchFilterMode.SONGS, country, songsOnly = true)
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                android.util.Log.w("SpofyStream", "altSearchFail q='$query' msg=${it.message?.take(120)}")
+                if (isRateLimitOrLoginError(it)) tripRateLimitCooldown()
+            }.getOrNull()
+            if (!isTemporarilyRateLimited() && songBundle != null && songBundle.tracks.isNotEmpty()) {
+                val origId = if (YT_VIDEO_ID_REGEX.matches(videoIdOrUrl)) videoIdOrUrl else extractVideoId(videoIdOrUrl)
+                val candidates = pickAlternateAudioCandidates(
+                    originalVideoId = origId,
+                    targetTitle = fallbackTitle,
+                    targetArtist = fallbackArtist.orEmpty(),
+                    targetDurationMs = fallbackDurationMs,
+                    candidates = songBundle.tracks
+                )
+                android.util.Log.w(
+                    "SpofyStream",
+                    "altCandidates orig=$origId q='$query' raw=${songBundle.tracks.size} picked=${candidates.map { it.externalId }}"
+                )
+                for (cand in candidates) {
+                    try {
+                        val altResolved = resolveSingleVideoAudioStream(
+                            videoIdOrUrl = cand.externalId,
+                            preferM4a = preferM4a,
+                            excludeUrl = excludeUrl
+                        )
+                        val ttl = (altResolved.expiresAtMs - System.currentTimeMillis() - 180_000L)
+                            .coerceIn(60_000L, 4L * 3600L * 1000L)
+                        synchronized(cacheLock) {
+                            alternateVideoIdCache[videoIdOrUrl] = cand.externalId
+                        }
+                        putCached(resolvedStreamCache, streamKey, altResolved, ttl)
+                        putCached(resolvedStreamCache, "${cand.externalId}|$preferM4a", altResolved, ttl)
+                        android.util.Log.i("SpofyStream", "altSuccess orig=$origId -> alt=${cand.externalId} codec=${altResolved.codec}")
+                        return@withContext altResolved
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (altErr: Throwable) {
+                        android.util.Log.w("SpofyStream", "altFail alt=${cand.externalId} msg=${altErr.message?.take(140)}")
+                        if (isRateLimitOrLoginError(altErr)) {
+                            tripRateLimitCooldown()
+                            throw rateLimitException()
+                        }
+                        lastError = altErr
+                    }
+                }
+            } else {
+                android.util.Log.w(
+                    "SpofyStream",
+                    "altSkipped rate=${isTemporarilyRateLimited()} tracks=${songBundle?.tracks?.size ?: -1}"
+                )
             }
         }
         throw (lastError ?: IllegalStateException("Failed to resolve stream"))
@@ -1948,20 +2199,25 @@ class YouTubeMusicClient(
     private fun fetchInnerTubeSearch(
         query: String,
         filter: SearchFilterMode,
-        countryCode: String
+        countryCode: String,
+        songsOnly: Boolean = false,
+        outVideoTypes: MutableMap<String, String>? = null
     ): SearchBundle {
         val payload = buildWebRemixContext(countryCode).apply {
             put("query", query)
             if (filter == SearchFilterMode.ARTISTS) {
                 // YouTube Music Artists filter params token (decoded base64 for JSON POST body)
                 put("params", "EgWKAQIgAWoKEAkQBRAKEAMQBA==")
+            } else if (songsOnly && filter == SearchFilterMode.SONGS) {
+                // YouTube Music Songs filter params token (returns official audio/art tracks first)
+                put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
             }
         }
         val json = postInnerTube("search", payload) ?: return SearchBundle()
         val tracks = mutableListOf<TrackEntity>()
         val artists = mutableListOf<ArtistSummary>()
         val now = System.currentTimeMillis()
-        collectSearchItemsRecursively(json, filter, tracks, artists, now)
+        collectSearchItemsRecursively(json, filter, tracks, artists, now, outVideoTypes = outVideoTypes)
         return SearchBundle(
             tracks = tracks.distinctBy { it.externalId }.take(45),
             artists = artists.distinctBy { it.id.ifBlank { it.name.lowercase() } }.take(10)
@@ -1975,7 +2231,8 @@ class YouTubeMusicClient(
         artists: MutableList<ArtistSummary>,
         nowMs: Long,
         depth: Int = 0,
-        inheritedArtist: String = ""
+        inheritedArtist: String = "",
+        outVideoTypes: MutableMap<String, String>? = null
     ) {
         if (depth > MAX_JSON_DEPTH || node == null || (tracks.size >= 55 && artists.size >= 10)) return
         when (node) {
@@ -1995,7 +2252,8 @@ class YouTubeMusicClient(
                             artists,
                             nowMs,
                             depth + 1,
-                            cardInheritedArtist
+                            cardInheritedArtist,
+                            outVideoTypes
                         )
                     }
                 }
@@ -2014,7 +2272,7 @@ class YouTubeMusicClient(
                     if (isChannelRow) {
                         parseInnerTubeArtistRow(renderer, browseId, pageType)?.let { artists.add(it) }
                     } else if (filter == SearchFilterMode.SONGS) {
-                        parseResponsiveItem(renderer, nowMs, inheritedArtist)?.let { entity ->
+                        parseResponsiveItem(renderer, nowMs, inheritedArtist, outVideoTypes)?.let { entity ->
                             if (entity.durationMs <= 0L || entity.durationMs in 30_000L..900_000L) {
                                 tracks.add(entity)
                             }
@@ -2033,7 +2291,8 @@ class YouTubeMusicClient(
                         artists,
                         nowMs,
                         depth + 1,
-                        inheritedArtist
+                        inheritedArtist,
+                        outVideoTypes
                     )
                 }
             }
@@ -2046,7 +2305,8 @@ class YouTubeMusicClient(
                         artists,
                         nowMs,
                         depth + 1,
-                        inheritedArtist
+                        inheritedArtist,
+                        outVideoTypes
                     )
                 }
             }
@@ -2170,7 +2430,8 @@ class YouTubeMusicClient(
     private fun parseResponsiveItem(
         renderer: JSONObject,
         nowMs: Long,
-        inheritedArtist: String = ""
+        inheritedArtist: String = "",
+        outVideoTypes: MutableMap<String, String>? = null
     ): TrackEntity? {
         val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId")
             ?.takeIf { it.isNotBlank() }
@@ -2195,6 +2456,9 @@ class YouTubeMusicClient(
             ?.optString("musicVideoType")
             .orEmpty()
         if (watchType == "MUSIC_VIDEO_TYPE_UGC") return null
+        if (watchType.isNotBlank() && outVideoTypes != null) {
+            outVideoTypes.putIfAbsent(videoId, watchType)
+        }
 
         val flexCols = renderer.optJSONArray("flexColumns") ?: return null
         val title = extractRunsText(
@@ -2353,9 +2617,13 @@ class YouTubeMusicClient(
                 val playStatusObj = parsed.optJSONObject("playabilityStatus")
                 val playStatus = playStatusObj?.optString("status").orEmpty()
                 val playReason = playStatusObj?.optString("reason").orEmpty()
+                val isAgeGate = playReason.contains("age", ignoreCase = true) ||
+                    playReason.contains("inappropriate", ignoreCase = true)
                 if (playStatus.equals("LOGIN_REQUIRED", ignoreCase = true) &&
+                    !isAgeGate &&
                     (playReason.contains("bot", ignoreCase = true) ||
-                        playReason.contains("confirm you", ignoreCase = true) ||
+                        playReason.contains("confirm you're not", ignoreCase = true) ||
+                        playReason.contains("confirm you are not", ignoreCase = true) ||
                         playReason.contains("rate", ignoreCase = true))
                 ) {
                     tripRateLimitCooldown()
@@ -2509,6 +2777,9 @@ class YouTubeMusicClient(
         )
         val THOUSANDS_GROUP_REGEX = Regex("""^\d{1,3}(?:[.,]\d{3})+$""")
         val YT_VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+        val ALT_TITLE_NOISE_REGEX = Regex("""\s*[\(\[](?:official(?:\s+music)?\s+video|official\s+audio|explicit|clean|audio|lyric(?:s)?(?:\s+video)?|visualizer|mv|m/v|hd|4k)[\)\]]""", RegexOption.IGNORE_CASE)
+        val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+        val ALT_VERSION_REJECT_WORDS = listOf("live", "remix", "karaoke", "instrumental", "cover", "sped up", "slowed", "reverb", "8d", "nightcore")
         val NON_TRACK_FIRST_TOKENS = setOf("episode", "podcast", "album", "playlist", "artist", "profile")
         val SKIPPED_ARTIST_TOKENS = setOf("song", "video", "single", "ep", "&", "x", "feat.", "ft.")
     }
@@ -2686,7 +2957,7 @@ class YouTubeMusicClient(
 
     private fun pickBestAudioStream(
         streams: List<AudioStream>,
-        preferM4a: Boolean = false,
+        preferM4a: Boolean = true,
         excludeUrl: String? = null
     ): AudioStream? {
         val allUrlStreams = streams.filter { it.isUrl && it.content.startsWith("https://", ignoreCase = true) }

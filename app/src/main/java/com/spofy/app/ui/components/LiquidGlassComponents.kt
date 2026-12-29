@@ -4,19 +4,15 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -46,7 +42,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -84,7 +79,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -102,7 +96,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -257,37 +250,6 @@ fun Modifier.tactileClickable(
     }
 }
 
-fun Modifier.liquidIconMotion(
-    reduceMotion: Boolean,
-    pressedScale: Float = 0.88f,
-    onClick: () -> Unit
-): Modifier = composed {
-    if (reduceMotion) {
-        Modifier.clickable(onClick = onClick)
-    } else {
-        val interactionSource = remember { MutableInteractionSource() }
-        val isPressed by interactionSource.collectIsPressedAsState()
-        val scale by animateFloatAsState(
-            targetValue = if (isPressed) pressedScale else 1f,
-            animationSpec = spring(
-                dampingRatio = 0.82f,
-                stiffness = 850f
-            ),
-            label = "LiquidIconScale"
-        )
-        Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClick = onClick
-            )
-    }
-}
-
 fun Modifier.liquidTabSelectionMotion(
     selected: Boolean,
     reduceMotion: Boolean
@@ -295,74 +257,6 @@ fun Modifier.liquidTabSelectionMotion(
     val s = if (selected && !reduceMotion) 1.08f else 1.0f
     scaleX = s
     scaleY = s
-}
-
-/**
- * Separate Spotify-style capsule pill button with smooth internal Liquid slide fill &
- * tactile spring press animation (no harsh color pop, no jarring full-screen swipe).
- */
-@Composable
-fun LiquidAnimatedPillButton(
-    label: String,
-    selected: Boolean,
-    reduceMotion: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    useMutedSelectedStyle: Boolean = false
-) {
-    val colors = LocalSpofyColors.current
-    val fillFraction by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reduceMotion) tween(1) else spring(
-            dampingRatio = 0.90f,
-            stiffness = 680f
-        ),
-        label = "LiquidPillSlideFill"
-    )
-    val textColor by animateColorAsState(
-        targetValue = when {
-            selected && useMutedSelectedStyle -> colors.onSuccess
-            selected -> colors.onAccent
-            else -> colors.textPrimary
-        },
-        animationSpec = if (reduceMotion) tween(1) else tween(140),
-        label = "LiquidPillLabelColor"
-    )
-    val activeFillColor = if (useMutedSelectedStyle) colors.successContainer else colors.accentPrimary
-
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(CircleShape)
-            .background(colors.surfaceMuted)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Tab },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    val safe = fillFraction.coerceIn(0f, 1f)
-                    alpha = safe
-                    val s = if (reduceMotion) 1f else (0.90f + 0.10f * safe)
-                    scaleX = s
-                    scaleY = s
-                    transformOrigin = TransformOrigin.Center
-                }
-                .background(color = activeFillColor, shape = CircleShape)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.SemiBold
-            ),
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-    }
 }
 
 /**
@@ -581,99 +475,19 @@ fun rememberArtworkDominantColor(
     return extracted ?: fallbackColor
 }
 
-/**
- * Horizontal soft frosted glass segmented tab bar whose glowing droplet pill
- * glides purely via GPU graphicsLayer translation (zero relayout jank).
- */
-@Composable
-fun LiquidSlidingPillBar(
-    labels: List<String>,
-    selectedIndex: Int,
-    reduceMotion: Boolean,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (labels.isEmpty()) return
-    val colors = LocalSpofyColors.current
-    val safeIndex = selectedIndex.coerceIn(0, labels.lastIndex)
-    val animatedIdxState = animateFloatAsState(
-        targetValue = safeIndex.toFloat(),
-        animationSpec = if (reduceMotion) tween(1) else spring(
-            dampingRatio = 0.90f,
-            stiffness = 780f
-        ),
-        label = "LiquidSlidingPillIndex"
-    )
-    val count = labels.size
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .liquidGlassContainer(colors = colors, shape = CircleShape, elevation = 0.dp)
-            .padding(3.dp)
-    ) {
-        SoftLiquidDroplet(
-            accentStart = colors.accentTint,
-            accentEnd = colors.accentPrimary,
-            modifier = Modifier
-                .fillMaxWidth(1f / count.toFloat())
-                .fillMaxHeight()
-                .graphicsLayer {
-                    val idxVal = animatedIdxState.value
-                    val dist = kotlin.math.abs(idxVal - safeIndex.toFloat()).coerceIn(0f, 1f)
-                    translationX = size.width * idxVal
-                    scaleX = if (reduceMotion) 1f else 1f + dist * 0.10f
-                    scaleY = if (reduceMotion) 1f else 1f - dist * 0.04f
-                    transformOrigin = TransformOrigin.Center
-                }
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            labels.forEachIndexed { idx, label ->
-                val isSelected = idx == safeIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .clickable { onSelect(idx) }
-                        .semantics { role = Role.Tab },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = if (isSelected) colors.onAccent else colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 fun rememberSmoothPositionMs(
     positionMsFlow: StateFlow<Long>,
     isPlaying: Boolean,
     trackOffsetMs: Int,
     bluetoothOffsetMs: Int,
-    throttleMs: Long = 33L
+    throttleMs: Long = 33L,
+    trackKey: String = ""
 ): State<Long> {
-    val smoothPosMs = remember { mutableLongStateOf(positionMsFlow.value) }
+    val smoothPosMs = remember(trackKey) { mutableLongStateOf(positionMsFlow.value) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(lifecycleOwner, positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
+    LaunchedEffect(lifecycleOwner, positionMsFlow, trackKey, isPlaying, trackOffsetMs, bluetoothOffsetMs) {
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             positionMsFlow.collect { rawPos ->
@@ -687,7 +501,7 @@ fun rememberSmoothPositionMs(
         }
     }
 
-    LaunchedEffect(lifecycleOwner, positionMsFlow, isPlaying, trackOffsetMs, bluetoothOffsetMs, throttleMs) {
+    LaunchedEffect(lifecycleOwner, positionMsFlow, trackKey, isPlaying, trackOffsetMs, bluetoothOffsetMs, throttleMs) {
         if (!isPlaying) return@LaunchedEffect
         val adjust = trackOffsetMs.toLong() - bluetoothOffsetMs.toLong()
         val safeStepMs = throttleMs.coerceIn(16L, 250L)
@@ -789,11 +603,6 @@ fun profileAvatarOnColor(bg: Color): Color {
     return if (bg.luminance() > 0.42f) Color(0xFF000000) else Color(0xFFFFFFFF)
 }
 
-fun profileAvatarGradient(accentIndex: Int): List<Color> {
-    val flat = profileAvatarColor(accentIndex)
-    return listOf(flat, flat)
-}
-
 fun profileInitials(name: String): String {
     val parts = name.trim().split(" ").filter { it.isNotBlank() }
     return when {
@@ -806,7 +615,7 @@ fun profileInitials(name: String): String {
 private val GOOGLE_IMG_WH_REGEX = Regex("""=w\d+-h\d+""")
 private val GOOGLE_IMG_S_REGEX = Regex("""=s\d+-""")
 
-private fun optimizeArtworkUrlForSize(uri: String, targetPx: Int): String {
+internal fun optimizeArtworkUrlForSize(uri: String, targetPx: Int): String {
     if (!uri.contains("googleusercontent.com") && !uri.contains("ggpht.com")) return uri
     val bucket = when {
         targetPx <= 180 -> 256
@@ -831,8 +640,11 @@ fun SpofyArtworkImage(
     val density = LocalDensity.current
     val sizePx = remember(sizeDp, density) { with(density) { sizeDp.roundToPx().coerceAtLeast(32) } }
     val request = remember(uri, sizePx, crossfade, context) {
+        val resolvedUrl = optimizeArtworkUrlForSize(uri, sizePx)
         ImageRequest.Builder(context)
-            .data(optimizeArtworkUrlForSize(uri, sizePx))
+            .data(resolvedUrl)
+            .memoryCacheKey(resolvedUrl)
+            .placeholderMemoryCacheKey(resolvedUrl)
             .size(sizePx, sizePx)
             .precision(Precision.INEXACT)
             .crossfade(crossfade)

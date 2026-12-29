@@ -49,7 +49,14 @@ data class MixSplicePlan(
     val bIntroStartFrame44k: Int,
     val rawLoopSpanB44k: Int,
     val fxTailFrames44k: Int,
-    val pinnedMediaPath: String? = null
+    val pinnedMediaPath: String? = null,
+    val artworkPromoteFrac: Float = 0.62f,
+    val clipStartFrame44k: Int = 0
+)
+
+data class BridgeHandoff(
+    val plan: MixSplicePlan,
+    val resumeSrcPos44k: Double
 )
 
 data class SpliceProgressSnapshot(
@@ -98,6 +105,11 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var onDiagnostic: ((event: String, detail: String) -> Unit)? = null
 
+    @Volatile
+    var useExternalBridgeSink: Boolean = false
+
+    private var pendingBridgeHandoff: BridgeHandoff? = null
+
     // Guarded by lock when transitioning; read/updated on audio thread in steady state.
     private var anchorFrameOffset: Long = 0L
     private var framesProcessedSinceAnchor: Long = 0L
@@ -125,6 +137,18 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
 
     fun setDiagnosticCallback(callback: ((event: String, detail: String) -> Unit)?) {
         onDiagnostic = callback
+    }
+
+    fun takeBridgeHandoff(): BridgeHandoff? = synchronized(lock) {
+        val h = pendingBridgeHandoff
+        pendingBridgeHandoff = null
+        h
+    }
+
+    fun clearPendingBridgeHandoff() {
+        synchronized(lock) {
+            pendingBridgeHandoff = null
+        }
     }
 
     fun armPlan(plan: MixSplicePlan, currentFallbackPosMs: Long? = null) {
@@ -244,6 +268,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
         var earlyEofDiag: String? = null
         synchronized(lock) {
             val p = activePlan ?: return
+            pendingAnchorPosMs = null
             when (phase) {
                 SplicePhase.SPLICING_A -> {
                     awaitingNextItem = false
@@ -575,17 +600,37 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
         var earlyEofDiag: String? = null
         synchronized(lock) {
             val p = activePlan
-            if (p != null && phase == SplicePhase.SPLICING_A) {
-                awaitingNextItem = true
-                val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
-                if (remainingMix > 4.0) {
-                    phase = SplicePhase.SPLICING_B_OVERFLOW
-                    if (p.overshootMs == 0L) {
+            if (p != null && (phase == SplicePhase.SPLICING_A || phase == SplicePhase.SPLICING_B_OVERFLOW)) {
+                if (useExternalBridgeSink) {
+                    val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
+                    if (remainingMix > 4.0 && p.overshootMs == 0L) {
                         earlyEofDiag = "pairKey=${p.edgeKey.pairKey} remainingMixFrames=${remainingMix.toInt()}"
                     }
-                } else {
-                    phase = SplicePhase.MICRO_XFADE_TO_B
+                    pendingBridgeHandoff = BridgeHandoff(p, srcPos44k)
+                    activePlan = null
+                    phase = SplicePhase.IDLE
+                    awaitingNextItem = false
+                    safetyExhaustedLogged = false
+                    srcPos44k = 0.0
                     xfadeFramesDone = 0
+                    entryXfadeFramesDone = entryXfadeTotalFrames
+                    lastOutL = 0f
+                    lastOutR = 0f
+                    anchorFrameOffset = 0L
+                    framesProcessedSinceAnchor = 0L
+                    pendingAnchorPosMs = null
+                } else if (phase == SplicePhase.SPLICING_A) {
+                    awaitingNextItem = true
+                    val remainingMix = p.mixTotalFrames44k.toDouble() - srcPos44k
+                    if (remainingMix > 4.0) {
+                        phase = SplicePhase.SPLICING_B_OVERFLOW
+                        if (p.overshootMs == 0L) {
+                            earlyEofDiag = "pairKey=${p.edgeKey.pairKey} remainingMixFrames=${remainingMix.toInt()}"
+                        }
+                    } else {
+                        phase = SplicePhase.MICRO_XFADE_TO_B
+                        xfadeFramesDone = 0
+                    }
                 }
             }
         }
@@ -673,12 +718,16 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
 class MixBridgeCoordinator(val processor: MixBridgeAudioProcessor) {
     @Volatile var armedPlan: MixSplicePlan? = null
     @Volatile var activeClipOffsetMs: Long = 0L
+    @Volatile var lastExternalSeekWallMs: Long = 0L
 
     @Volatile var onArmRequested: ((MixSplicePlan) -> Boolean)? = null
     @Volatile var onCancelRequested: ((removeQueuedItem: Boolean) -> Unit)? = null
     @Volatile var onAutoTransitionToSplice: ((MixSplicePlan) -> Unit)? = null
     @Volatile var onSpliceStartedMain: ((MixSplicePlan) -> Unit)? = null
     @Volatile var onSpliceFinishedMain: ((MixSplicePlan) -> Unit)? = null
+    @Volatile var externalProgressProvider: (() -> SpliceProgressSnapshot?)? = null
+    @Volatile var externalActiveCheck: (() -> Boolean)? = null
+    @Volatile var onCancelBridgeSink: (() -> Unit)? = null
 
     fun arm(plan: MixSplicePlan): Boolean {
         val handler = onArmRequested ?: return false
@@ -690,9 +739,11 @@ class MixBridgeCoordinator(val processor: MixBridgeAudioProcessor) {
     }
 
     fun cancel(removeQueuedItem: Boolean = true): Boolean {
-        val hadPlan = armedPlan != null || processor.getActivePlan() != null
+        val hadPlan = armedPlan != null || processor.getActivePlan() != null || (externalActiveCheck?.invoke() == true)
         armedPlan = null
         processor.clearPlan()
+        processor.clearPendingBridgeHandoff()
+        onCancelBridgeSink?.invoke()
         onCancelRequested?.invoke(removeQueuedItem)
         return hadPlan
     }
@@ -700,9 +751,11 @@ class MixBridgeCoordinator(val processor: MixBridgeAudioProcessor) {
     fun isArmedFor(edgeKey: MixEdgeKey): Boolean =
         armedPlan?.edgeKey == edgeKey || processor.getActivePlan()?.edgeKey == edgeKey
 
-    fun isSpliceActiveOrSplicing(): Boolean = processor.isSplicingNow()
+    fun isSpliceActiveOrSplicing(): Boolean =
+        processor.isSplicingNow() || (externalActiveCheck?.invoke() == true)
 
-    fun getProgressSnapshot(): SpliceProgressSnapshot? = processor.getProgressSnapshot()
+    fun getProgressSnapshot(): SpliceProgressSnapshot? =
+        processor.getProgressSnapshot() ?: externalProgressProvider?.invoke()
 
     companion object {
         const val SPLICE_TAG = "spofy_mix_splice_item"

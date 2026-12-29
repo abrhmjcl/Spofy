@@ -16,12 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -47,7 +44,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -70,21 +66,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadForOffline
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -132,13 +122,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -146,7 +134,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -168,7 +155,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -191,9 +177,7 @@ import com.spofy.app.ui.MixArtworkState
 import com.spofy.app.ui.components.EmptyStateCard
 import com.spofy.app.ui.components.MiniEqualizerBars
 import com.spofy.app.ui.components.SpofyArtworkImage
-import com.spofy.app.ui.components.SpofyInputField
 import com.spofy.app.ui.components.formatDurationClock
-import com.spofy.app.ui.components.liquidGlassContainer
 import com.spofy.app.ui.components.rememberEffectivePlaybackMs
 import com.spofy.app.ui.components.rememberSmoothPositionMs
 import com.spofy.app.ui.components.resolveActiveLyricIndex
@@ -1120,25 +1104,29 @@ private fun DualMixArtworkStage(
     } else {
         null
     }
-    val mixWinMs = (mixArtworkState.windowEndMs - mixArtworkState.windowStartMs).coerceAtLeast(0L)
-    // Promote incoming track 2.0 s before the end of Track 1's Studio mix window (min 25% side-by-side on short mixes).
-    val promoteEarlyNow = if (mixArtworkState.isActive && mixPairKey != null && mixWinMs > 0L) {
-        val promoteThresholdFrac = ((mixWinMs - 2_000L).toFloat() / mixWinMs.toFloat()).coerceIn(0.25f, 0.995f)
-        mixArtworkState.progress >= promoteThresholdFrac
-    } else {
-        false
-    }
+    // Waveform-energy-driven promotion threshold computed by DualDeckStudioEngine across the real mix window.
+    val promoteThresholdFrac = mixArtworkState.promoteThresholdFrac.coerceIn(0.22f, 0.85f)
+    val promoteEarlyNow = mixArtworkState.isActive && mixPairKey != null && mixArtworkState.progress >= promoteThresholdFrac
 
-    // 0 = SINGLE (1 artwork centered at 1.0f), 1 = SIDE_BY_SIDE (L1 left + 12.dp + L2 right at 0.48f),
-    // 2 = PROMOTING (L1 exits left fading out, L2 grows to center 1.0f).
-    // Non-playlist and manual skips use a smooth critically-damped 2D horizontal swipe matching Next (+1) or Previous (-1).
-    // Animatables swap L2 -> L1 atomically on one frame with zero fly-back.
-    var stageMode by remember { mutableIntStateOf(0) }
-    var outgoingTrack by remember { mutableStateOf(track) }
-    var incomingTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    // Double-buffered persistent artwork slots (Slot A & Slot B) so Next/Prev/Promote NEVER swap URIs
+    // inside an active AsyncImage and NEVER unmount the landed cover — zero-frame artwork blink.
+    var stageMode by remember { mutableIntStateOf(0) } // 0=SINGLE, 1=SIDE_BY_SIDE, 2=PROMOTING
+    var frontIsSlotA by remember { mutableStateOf(true) }
+    var slotATrack by remember { mutableStateOf(track) }
+    var slotBTrack by remember { mutableStateOf<TrackEntity?>(null) }
     var promotedPairKey by remember { mutableStateOf<String?>(null) }
     var isSwipeActive by remember { mutableStateOf(false) }
     var activeSwipeDir by remember { mutableIntStateOf(1) }
+
+    val outgoingTrack = if (frontIsSlotA) slotATrack else (slotBTrack ?: slotATrack)
+    val incomingTrack = if (frontIsSlotA) slotBTrack else slotATrack
+
+    fun setOutgoing(t: TrackEntity) {
+        if (frontIsSlotA) slotATrack = t else slotBTrack = t
+    }
+    fun setIncoming(t: TrackEntity?) {
+        if (frontIsSlotA) slotBTrack = t else if (t != null) slotATrack = t
+    }
 
     val wantsSideBySide = canDual &&
         mixArtworkState.isActive &&
@@ -1148,6 +1136,29 @@ private fun DualMixArtworkStage(
     val awaitPromotedTrackCatchup = promotedPairKey != null &&
         mixArtworkState.isActive &&
         mixPairKey == promotedPairKey
+
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val preloadSizePx = remember(sizeDp, density) { with(density) { sizeDp.roundToPx().coerceAtLeast(32) } }
+
+    // Warm both Coil memory cache and the hidden back slot texture before any skip or Studio mix starts.
+    LaunchedEffect(nextTrack?.id, nextTrack?.artworkUri, preloadSizePx, context, stageMode, isSwipeActive, frontIsSlotA) {
+        val upcoming = nextTrack
+        val nextUri = upcoming?.artworkUri
+        if (!nextUri.isNullOrBlank()) {
+            val resolved = com.spofy.app.ui.components.optimizeArtworkUrlForSize(nextUri, preloadSizePx)
+            val req = ImageRequest.Builder(context)
+                .data(resolved)
+                .memoryCacheKey(resolved)
+                .size(preloadSizePx, preloadSizePx)
+                .precision(Precision.INEXACT)
+                .build()
+            coil.Coil.imageLoader(context).enqueue(req)
+        }
+        if (stageMode == 0 && !isSwipeActive && upcoming != null && upcoming.id != outgoingTrack.id && incomingTrack?.id != upcoming.id) {
+            setIncoming(upcoming)
+        }
+    }
 
     val mixSpring = remember {
         spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
@@ -1173,11 +1184,11 @@ private fun DualMixArtworkStage(
         }
 
         if (reduceMotion) {
-            outgoingTrack = track
-            incomingTrack = null
-            promotedPairKey = null
+            setOutgoing(track)
+            setIncoming(null)
             stageMode = 0
             isSwipeActive = false
+            promotedPairKey = null
             l1SlideFraction.snapTo(0f)
             l1Scale.snapTo(1.0f)
             l1Alpha.snapTo(1.0f)
@@ -1196,7 +1207,7 @@ private fun DualMixArtworkStage(
                     track.id == targetIncoming.id ||
                         (promotedPairKey != null && mixArtworkState.isActive && mixPairKey == promotedPairKey)
                     )
-                if (keepPromoting && targetIncoming != null) {
+                if (keepPromoting) {
                     coroutineScope {
                         launch { l1SlideFraction.animateTo(2f, mixSpring) }
                         launch { l1Scale.animateTo(0.48f, mixSpring) }
@@ -1206,11 +1217,11 @@ private fun DualMixArtworkStage(
                         launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
                         launch { hazeAlpha.animateTo(0.0f, tween(240, easing = FastOutSlowInEasing)) }
                     }
-                    outgoingTrack = targetIncoming
+                    // Atomic double-buffer flip: landed slot becomes the front slot with zero AsyncImage re-bind.
+                    frontIsSlotA = !frontIsSlotA
                 } else {
-                    outgoingTrack = track
+                    setOutgoing(track)
                 }
-                incomingTrack = null
                 isSwipeActive = false
                 l1SlideFraction.snapTo(0f)
                 l1Scale.snapTo(1.0f)
@@ -1226,8 +1237,8 @@ private fun DualMixArtworkStage(
                 isSwipeActive = false
                 swipeProgress.snapTo(0f)
                 if (stageMode != 1) {
-                    outgoingTrack = studioFrom
-                    incomingTrack = studioTo
+                    if (outgoingTrack.id != studioFrom.id) setOutgoing(studioFrom)
+                    setIncoming(studioTo)
                     l1SlideFraction.snapTo(0f)
                     l1Scale.snapTo(1.0f)
                     l1Alpha.snapTo(1.0f)
@@ -1237,8 +1248,8 @@ private fun DualMixArtworkStage(
                     hazeAlpha.snapTo(0.0f)
                     stageMode = 1
                 } else {
-                    if (outgoingTrack.id != studioFrom.id) outgoingTrack = studioFrom
-                    if (incomingTrack?.id != studioTo?.id) incomingTrack = studioTo
+                    if (outgoingTrack.id != studioFrom.id) setOutgoing(studioFrom)
+                    if (incomingTrack?.id != studioTo?.id) setIncoming(studioTo)
                 }
                 coroutineScope {
                     launch { l1SlideFraction.animateTo(1f, mixSpring) }
@@ -1253,7 +1264,7 @@ private fun DualMixArtworkStage(
             stageMode == 1 -> {
                 val targetIncoming = incomingTrack
                 val shouldPromote = targetIncoming != null && (track.id == targetIncoming.id || promoteEarlyNow)
-                if (shouldPromote && targetIncoming != null) {
+                if (shouldPromote) {
                     if (promoteEarlyNow && mixPairKey != null) {
                         promotedPairKey = mixPairKey
                     }
@@ -1267,8 +1278,7 @@ private fun DualMixArtworkStage(
                         launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
                         launch { hazeAlpha.animateTo(0.0f, tween(240, easing = FastOutSlowInEasing)) }
                     }
-                    outgoingTrack = targetIncoming
-                    incomingTrack = null
+                    frontIsSlotA = !frontIsSlotA
                     l1SlideFraction.snapTo(0f)
                     l1Scale.snapTo(1.0f)
                     l1Alpha.snapTo(1.0f)
@@ -1287,12 +1297,11 @@ private fun DualMixArtworkStage(
                         launch { l2Alpha.animateTo(0.0f, tween(200, easing = FastOutSlowInEasing)) }
                         launch { hazeAlpha.animateTo(0.0f, tween(240, easing = FastOutSlowInEasing)) }
                     }
-                    incomingTrack = null
                     stageMode = 0
                 } else {
-                    // User jumped to an unrelated track mid-mix: switch with smooth 2D swipe.
+                    // User jumped to an unrelated track mid-mix: switch with smooth double-buffered 2D swipe.
                     val dir = latestNavDir
-                    incomingTrack = track
+                    setIncoming(track)
                     activeSwipeDir = dir
                     isSwipeActive = true
                     stageMode = 0
@@ -1305,8 +1314,7 @@ private fun DualMixArtworkStage(
                     hazeAlpha.snapTo(0.0f)
                     swipeProgress.snapTo(0f)
                     swipeProgress.animateTo(1f, swipeSpring)
-                    outgoingTrack = track
-                    incomingTrack = null
+                    frontIsSlotA = !frontIsSlotA
                     isSwipeActive = false
                     swipeProgress.snapTo(0f)
                 }
@@ -1316,11 +1324,10 @@ private fun DualMixArtworkStage(
                 val continuingSameSwipe = isSwipeActive && incomingTrack?.id == track.id
                 if (!continuingSameSwipe) {
                     val dir = latestNavDir
-                    val prevIncoming = incomingTrack
-                    if (isSwipeActive && prevIncoming != null && prevIncoming.id != track.id) {
-                        outgoingTrack = prevIncoming
+                    if (isSwipeActive && incomingTrack != null && incomingTrack.id != track.id) {
+                        frontIsSlotA = !frontIsSlotA
                     }
-                    incomingTrack = track
+                    setIncoming(track)
                     activeSwipeDir = dir
                     isSwipeActive = true
                     l1SlideFraction.snapTo(0f)
@@ -1333,8 +1340,7 @@ private fun DualMixArtworkStage(
                     swipeProgress.snapTo(0f)
                 }
                 swipeProgress.animateTo(1f, swipeSpring)
-                outgoingTrack = track
-                incomingTrack = null
+                frontIsSlotA = !frontIsSlotA
                 isSwipeActive = false
                 swipeProgress.snapTo(0f)
             }
@@ -1342,10 +1348,27 @@ private fun DualMixArtworkStage(
     }
 
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val density = LocalDensity.current
     val gapPx = remember(density) { with(density) { 12.dp.toPx() } }
     val edgeBleedPadPx = remember(density) { with(density) { 28.dp.toPx() } }
     val horizontalInsetPx = remember(density, horizontalInsetDp) { with(density) { horizontalInsetDp.toPx() } }
+    val verticalHazeBrush = remember(ambientTopColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.5f to ambientTopColor.copy(alpha = 0.52f),
+                1.0f to Color.Transparent
+            )
+        )
+    }
+    val horizontalHazeBrush = remember {
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.5f to Color.White.copy(alpha = 0.14f),
+                1.0f to Color.Transparent
+            )
+        )
+    }
 
     // Full-bleed viewport width so incoming artwork glides cleanly from outside the screen edges.
     BoxWithConstraints(
@@ -1365,7 +1388,6 @@ private fun DualMixArtworkStage(
         val offscreenLeftPx = -(fullW * 0.5f + artCardPx * 0.24f + edgeBleedPadPx)
         val swipeDistancePx = artCardPx + horizontalInsetPx + with(density) { 12.dp.toPx() }
         val showMixLayers = stageMode != 0 || wantsSideBySide
-        val renderIncoming = incomingTrack ?: (if (wantsSideBySide) studioTo else null)
 
         // Soft ambient haze glow behind the side-by-side gap (playlist mix mode only)
         if (showMixLayers && !isSwipeActive) {
@@ -1374,123 +1396,147 @@ private fun DualMixArtworkStage(
                     .fillMaxWidth()
                     .height(artCardDp * 0.62f)
                     .graphicsLayer { alpha = hazeAlpha.value }
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.5f to ambientTopColor.copy(alpha = 0.52f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                    )
+                    .background(verticalHazeBrush)
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(artCardDp * 0.54f)
                     .graphicsLayer { alpha = hazeAlpha.value * 0.55f }
-                    .background(
-                        Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.5f to Color.White.copy(alpha = 0.14f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                    )
+                    .background(horizontalHazeBrush)
             )
         }
 
-        // Outgoing artwork (L1)
+        // Persistent double-buffered slots (A and B) stay mounted so landed artwork NEVER blinks.
+        val slotATrackResolved = slotATrack
+        val slotBTrackResolved = slotBTrack ?: (if (wantsSideBySide) studioTo else nextTrack)
+        val slotAIsFront = frontIsSlotA
+        val slotAVisible = slotAIsFront || isSwipeActive || (canDual && showMixLayers)
+        val slotBVisible = slotBTrackResolved != null && (!slotAIsFront || isSwipeActive || (canDual && showMixLayers))
+
+        // Slot A
         Box(
             modifier = Modifier
                 .size(artCardDp)
                 .graphicsLayer {
-                    if (isSwipeActive) {
-                        val p = swipeProgress.value
-                        val easedP = FastOutSlowInEasing.transform(p.coerceIn(0f, 1f))
-                        translationX = -activeSwipeDir * swipeDistancePx * p
+                    if (!slotAVisible) {
+                        alpha = 0f
+                        translationX = offscreenRightPx
                         scaleX = 1.0f
                         scaleY = 1.0f
-                        alpha = (1.0f - easedP * 0.55f).coerceIn(0f, 1f)
-                    } else {
-                        val f = l1SlideFraction.value
-                        translationX = if (f <= 1f) {
-                            -sideHalfOffsetPx * f
-                        } else {
-                            -sideHalfOffsetPx + (offscreenLeftPx + sideHalfOffsetPx) * (f - 1f)
-                        }
-                        scaleX = l1Scale.value
-                        scaleY = l1Scale.value
-                        alpha = l1Alpha.value
-                    }
-                }
-                .shadow(10.dp, shape, clip = false)
-                .clip(shape)
-                .background(ambientTopColor.copy(alpha = 0.35f))
-                .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f), shape = shape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = Color(0xFF9A9AA6),
-                modifier = Modifier.size(if (sizeDp > 330.dp) 72.dp else 56.dp)
-            )
-            if (!outgoingTrack.artworkUri.isNullOrBlank()) {
-                SpofyArtworkImage(
-                    uri = outgoingTrack.artworkUri,
-                    contentDescription = "Artwork ${outgoingTrack.title}",
-                    sizeDp = sizeDp,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        // Incoming artwork (L2): either side-by-side Studio mix OR fast 2D swipe following Next/Previous
-        if (renderIncoming != null && (isSwipeActive || (canDual && showMixLayers))) {
-            Box(
-                modifier = Modifier
-                    .size(artCardDp)
-                    .graphicsLayer {
+                    } else if (slotAIsFront) {
                         if (isSwipeActive) {
                             val p = swipeProgress.value
-                            val easedP = FastOutSlowInEasing.transform(p.coerceIn(0f, 1f))
+                            translationX = -activeSwipeDir * swipeDistancePx * p
+                            scaleX = 1.0f
+                            scaleY = 1.0f
+                            alpha = 1.0f
+                        } else {
+                            val f = l1SlideFraction.value
+                            translationX = if (f <= 1f) -sideHalfOffsetPx * f else -sideHalfOffsetPx + (offscreenLeftPx + sideHalfOffsetPx) * (f - 1f)
+                            scaleX = l1Scale.value
+                            scaleY = l1Scale.value
+                            alpha = l1Alpha.value
+                        }
+                    } else {
+                        if (isSwipeActive) {
+                            val p = swipeProgress.value
                             translationX = activeSwipeDir * swipeDistancePx * (1f - p)
                             scaleX = 1.0f
                             scaleY = 1.0f
-                            alpha = (0.45f + easedP * 0.55f).coerceIn(0f, 1f)
+                            alpha = 1.0f
                         } else {
                             val f = l2SlideFraction.value
-                            translationX = if (f <= 1f) {
-                                offscreenRightPx + (sideHalfOffsetPx - offscreenRightPx) * f
-                            } else {
-                                sideHalfOffsetPx * (2f - f)
-                            }
+                            translationX = if (f <= 1f) offscreenRightPx + (sideHalfOffsetPx - offscreenRightPx) * f else sideHalfOffsetPx * (2f - f)
                             scaleX = l2Scale.value
                             scaleY = l2Scale.value
                             alpha = l2Alpha.value
                         }
                     }
-                    .shadow(10.dp, shape, clip = false)
-                    .clip(shape)
-                    .background(ambientTopColor.copy(alpha = 0.35f))
-                    .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f), shape = shape),
-                contentAlignment = Alignment.Center
-            ) {
+                }
+                .shadow(if (slotAVisible) 10.dp else 0.dp, shape, clip = false)
+                .clip(shape)
+                .background(ambientTopColor.copy(alpha = 0.35f))
+                .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f), shape = shape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!slotATrackResolved.artworkUri.isNullOrBlank()) {
+                SpofyArtworkImage(
+                    uri = slotATrackResolved.artworkUri,
+                    contentDescription = "Artwork ${slotATrackResolved.title}",
+                    sizeDp = sizeDp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
                 Icon(
                     imageVector = Icons.Rounded.MusicNote,
                     contentDescription = null,
                     tint = Color(0xFF9A9AA6),
                     modifier = Modifier.size(if (sizeDp > 330.dp) 72.dp else 56.dp)
                 )
-                if (!renderIncoming.artworkUri.isNullOrBlank()) {
+            }
+        }
+
+        // Slot B
+        if (slotBTrackResolved != null) {
+            Box(
+                modifier = Modifier
+                    .size(artCardDp)
+                    .graphicsLayer {
+                        if (!slotBVisible) {
+                            alpha = 0f
+                            translationX = offscreenRightPx
+                            scaleX = 1.0f
+                            scaleY = 1.0f
+                        } else if (!slotAIsFront) {
+                            if (isSwipeActive) {
+                                val p = swipeProgress.value
+                                translationX = -activeSwipeDir * swipeDistancePx * p
+                                scaleX = 1.0f
+                                scaleY = 1.0f
+                                alpha = 1.0f
+                            } else {
+                                val f = l1SlideFraction.value
+                                translationX = if (f <= 1f) -sideHalfOffsetPx * f else -sideHalfOffsetPx + (offscreenLeftPx + sideHalfOffsetPx) * (f - 1f)
+                                scaleX = l1Scale.value
+                                scaleY = l1Scale.value
+                                alpha = l1Alpha.value
+                            }
+                        } else {
+                            if (isSwipeActive) {
+                                val p = swipeProgress.value
+                                translationX = activeSwipeDir * swipeDistancePx * (1f - p)
+                                scaleX = 1.0f
+                                scaleY = 1.0f
+                                alpha = 1.0f
+                            } else {
+                                val f = l2SlideFraction.value
+                                translationX = if (f <= 1f) offscreenRightPx + (sideHalfOffsetPx - offscreenRightPx) * f else sideHalfOffsetPx * (2f - f)
+                                scaleX = l2Scale.value
+                                scaleY = l2Scale.value
+                                alpha = l2Alpha.value
+                            }
+                        }
+                    }
+                    .shadow(if (slotBVisible) 10.dp else 0.dp, shape, clip = false)
+                    .clip(shape)
+                    .background(ambientTopColor.copy(alpha = 0.35f))
+                    .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f), shape = shape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!slotBTrackResolved.artworkUri.isNullOrBlank()) {
                     SpofyArtworkImage(
-                        uri = renderIncoming.artworkUri,
-                        contentDescription = "Berikutnya: ${renderIncoming.title}",
+                        uri = slotBTrackResolved.artworkUri,
+                        contentDescription = "Artwork ${slotBTrackResolved.title}",
                         sizeDp = sizeDp,
-                        crossfade = false,
                         modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color(0xFF9A9AA6),
+                        modifier = Modifier.size(if (sizeDp > 330.dp) 72.dp else 56.dp)
                     )
                 }
             }
@@ -1533,15 +1579,17 @@ private fun SpotifyLiquidPlayerContent(
     val colors = LocalSpofyColors.current
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
-    var transportBottomInScrollPx by remember(track.id) { mutableIntStateOf(0) }
+    var controlsColumnTopInScrollPx by remember(track.id) { mutableIntStateOf(0) }
+    var transportBottomInControlsPx by remember(track.id) { mutableIntStateOf(0) }
     var stickyHeaderHeightPx by remember { mutableIntStateOf(0) }
     val fallbackStickyThresholdPx = remember(density) { with(density) { 540.dp.roundToPx() } }
     val stickyHeaderMarginPx = remember(density) { with(density) { 4.dp.roundToPx() } }
     // Appear strictly after the inline big Play button scrolls completely beneath the sticky bar.
     val showStickyMiniHeader by remember {
         derivedStateOf {
-            val triggerPx = if (transportBottomInScrollPx > 0) {
-                (transportBottomInScrollPx - stickyHeaderHeightPx + stickyHeaderMarginPx).coerceAtLeast(1)
+            val measuredBottom = controlsColumnTopInScrollPx + transportBottomInControlsPx
+            val triggerPx = if (controlsColumnTopInScrollPx > 0 && transportBottomInControlsPx > 0) {
+                (measuredBottom - stickyHeaderHeightPx + stickyHeaderMarginPx).coerceAtLeast(1)
             } else {
                 fallbackStickyThresholdPx
             }
@@ -1561,9 +1609,10 @@ private fun SpotifyLiquidPlayerContent(
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val liveLines = lyricsState.parsed.lines
 
-    // Metadata switches strictly at the midpoint (50%) of an active Studio playlist mix overlap.
+    // Metadata switches together with waveform-energy artwork promotion during Studio mix.
+    val metaSwitchThreshold = mixArtworkState.promoteThresholdFrac.coerceIn(0.22f, 0.85f)
     val displayedTrack = if (isPlaylistMixMode && mixArtworkState.isActive) {
-        if (mixArtworkState.progress >= 0.5f) {
+        if (mixArtworkState.progress >= metaSwitchThreshold) {
             mixArtworkState.toTrack ?: track
         } else {
             mixArtworkState.fromTrack ?: track
@@ -1769,7 +1818,8 @@ private fun SpotifyLiquidPlayerContent(
                 .fillMaxWidth()
                 .padding(vertical = if (hasPlaybackError) 4.dp else 8.dp)
                 .graphicsLayer {
-                    val denom = (if (transportBottomInScrollPx > 0) transportBottomInScrollPx else fallbackStickyThresholdPx)
+                    val measuredBottom = controlsColumnTopInScrollPx + transportBottomInControlsPx
+                    val denom = (if (measuredBottom > 0) measuredBottom else fallbackStickyThresholdPx)
                         .toFloat()
                         .coerceAtLeast(1f)
                     val p = (scrollState.value.toFloat() / denom).coerceIn(0f, 1f)
@@ -1784,6 +1834,12 @@ private fun SpotifyLiquidPlayerContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onPlaced { coords ->
+                    val topY = coords.positionInParent().y.roundToInt()
+                    if (topY > 0 && topY != controlsColumnTopInScrollPx) {
+                        controlsColumnTopInScrollPx = topY
+                    }
+                }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1909,8 +1965,8 @@ private fun SpotifyLiquidPlayerContent(
                 .fillMaxWidth()
                 .onPlaced { coords ->
                     val bottomY = (coords.positionInParent().y + coords.size.height).roundToInt()
-                    if (bottomY > 0 && bottomY != transportBottomInScrollPx) {
-                        transportBottomInScrollPx = bottomY
+                    if (bottomY > 0 && bottomY != transportBottomInControlsPx) {
+                        transportBottomInControlsPx = bottomY
                     }
                 }
         ) {
@@ -2053,6 +2109,7 @@ private fun SpotifyLiquidPlayerContent(
                     }
                     else -> {
                         PlayerLyricsPreviewLines(
+                            trackId = track.id,
                             playbackState = playbackState,
                             positionMsFlow = positionMsFlow,
                             lyricsState = lyricsState,
@@ -2312,6 +2369,7 @@ private fun SpotifyLiquidPlayerContent(
                     }
                 }
                 StickyHeaderProgressBar(
+                    trackId = track.id,
                     playbackState = playbackState,
                     positionMsFlow = positionMsFlow,
                     lyricsState = lyricsState,
@@ -2355,7 +2413,7 @@ private fun KaraokeLyricsTab(
     val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
     val totalMs = (if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs).coerceAtLeast(1L)
     val effectivePosState = if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L, trackKey = track.id)
     } else {
         rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }
@@ -3754,7 +3812,7 @@ private fun PlayerProgressSection(
     onSeek: (Long) -> Unit
 ) {
     val effectivePosMs by if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L, trackKey = trackId)
     } else {
         rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }
@@ -3779,6 +3837,7 @@ private fun PlayerProgressSection(
 
 @Composable
 private fun StickyHeaderProgressBar(
+    trackId: String,
     playbackState: PlaybackSessionModel,
     positionMsFlow: StateFlow<Long>?,
     lyricsState: LyricsUiState,
@@ -3789,7 +3848,7 @@ private fun StickyHeaderProgressBar(
     dragFraction: Float
 ) {
     val effectivePosMs by if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 100L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 100L, trackKey = trackId)
     } else {
         rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 100L)
     }
@@ -3816,6 +3875,7 @@ private fun StickyHeaderProgressBar(
 
 @Composable
 private fun PlayerLyricsPreviewLines(
+    trackId: String,
     playbackState: PlaybackSessionModel,
     positionMsFlow: StateFlow<Long>?,
     lyricsState: LyricsUiState,
@@ -3825,7 +3885,7 @@ private fun PlayerLyricsPreviewLines(
 ) {
     val liveLines = lyricsState.parsed.lines
     val effectivePosState = if (positionMsFlow != null) {
-        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L)
+        rememberSmoothPositionMs(positionMsFlow, isPlaying, lyricsState.trackOffsetMs, bluetoothOffsetMs, throttleMs = 66L, trackKey = trackId)
     } else {
         rememberEffectivePlaybackMs(playbackState, lyricsState, bluetoothOffsetMs, throttleMs = 66L)
     }

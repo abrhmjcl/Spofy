@@ -2,7 +2,6 @@ package com.spofy.app.core.design
 
 import android.app.Activity
 import android.content.Context
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -231,8 +230,6 @@ fun isReduceMotionEnabled(context: Context): Boolean = try {
 } catch (_: Throwable) {
     false
 }
-
-fun supportsNativeGlassBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 @Composable
 fun SpofyTheme(
