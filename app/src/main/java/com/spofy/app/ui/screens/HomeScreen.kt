@@ -2,7 +2,10 @@ package com.spofy.app.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -113,7 +116,7 @@ import com.spofy.app.ui.components.TrackRowItem
 import com.spofy.app.ui.components.formatDurationClock
 import com.spofy.app.ui.components.tactileClickable
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     homeState: HomeUiState,
@@ -1355,7 +1358,7 @@ private fun SpotifyTop50ChartCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun Top50ChartOverlay(
     state: CategoryHubUiState,
@@ -1482,6 +1485,7 @@ fun Top50ChartOverlay(
                 )
             )
     ) {
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = top50ListState,
             modifier = Modifier.fillMaxSize(),
@@ -1790,6 +1794,7 @@ fun Top50ChartOverlay(
                     }
                 }
             }
+        }
         }
 
         Box(

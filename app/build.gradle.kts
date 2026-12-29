@@ -13,8 +13,8 @@ android {
         applicationId = "com.spofy.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.15.3"
+        versionCode = 35
+        versionName = "1.16.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

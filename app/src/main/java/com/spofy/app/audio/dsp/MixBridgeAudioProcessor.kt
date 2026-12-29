@@ -121,7 +121,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     private var xfadeFramesDone: Int = 0
     private var xfadeTotalFrames: Int = 882
     private var entryXfadeFramesDone: Int = 0
-    private var entryXfadeTotalFrames: Int = 529
+    private var entryXfadeTotalFrames: Int = 1_103
     private var partialFrameBuf = ByteArray(64)
     private var partialFrameLen = 0
     private var cachedSampleRateHz: Int = 44_100
@@ -371,7 +371,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             }
             cachedSampleRateHz = sr
             xfadeTotalFrames = max(64, (sr * 20) / 1000) // 20 ms moving-audio crossfade into live Song B
-            entryXfadeTotalFrames = max(64, (sr * 12) / 1000) // 12 ms Song A -> Mix smoothstep crossfade
+            entryXfadeTotalFrames = max(64, (sr * 25) / 1000) // 25 ms Song A -> Mix smoothstep crossfade
             partialFrameLen = 0
         }
         return inputAudioFormat
@@ -725,6 +725,7 @@ class MixBridgeCoordinator(val processor: MixBridgeAudioProcessor) {
     @Volatile var onAutoTransitionToSplice: ((MixSplicePlan) -> Unit)? = null
     @Volatile var onSpliceStartedMain: ((MixSplicePlan) -> Unit)? = null
     @Volatile var onSpliceFinishedMain: ((MixSplicePlan) -> Unit)? = null
+    @Volatile var onServiceAutoTransition: ((MixSplicePlan) -> Unit)? = null
     @Volatile var externalProgressProvider: (() -> SpliceProgressSnapshot?)? = null
     @Volatile var externalActiveCheck: (() -> Boolean)? = null
     @Volatile var onCancelBridgeSink: (() -> Unit)? = null

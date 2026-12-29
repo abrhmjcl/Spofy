@@ -1,0 +1,54 @@
+package com.spofy.app.core.queue
+
+import com.spofy.app.core.state.PlaybackMode
+import com.spofy.app.data.db.TrackEntity
+
+/**
+ * Pure playlist queue rules shared by ViewModel foreground playback and
+ * MediaSessionService background playback/Mix orchestration.
+ */
+object PlaylistPlaybackHelper {
+
+    fun shouldAllowSmartAutoQueue(
+        playlistId: String?,
+        playlistAutoplayEnabled: Boolean
+    ): Boolean = playlistId == null || playlistAutoplayEnabled
+
+    fun resolveNextTrack(
+        queue: List<TrackEntity>,
+        curTrackId: String,
+        mode: PlaybackMode,
+        playlistId: String?,
+        playlistAutoplayEnabled: Boolean
+    ): TrackEntity? {
+        if (queue.isEmpty()) return null
+        val curIdx = queue.indexOfFirst { it.id == curTrackId }
+        if (curIdx < 0) return null
+        return when (mode) {
+            PlaybackMode.REPEAT_ONE -> queue[curIdx]
+            PlaybackMode.REPEAT_ALL -> queue[(curIdx + 1) % queue.size]
+            PlaybackMode.SEQUENTIAL -> {
+                val next = queue.getOrNull(curIdx + 1)
+                when {
+                    next != null -> next
+                    playlistId != null && !playlistAutoplayEnabled -> queue.first()
+                    else -> null
+                }
+            }
+            PlaybackMode.SHUFFLE -> queue.getOrNull(curIdx + 1)
+        }
+    }
+
+    fun filterQueueToPlaylist(
+        currentQueue: List<TrackEntity>,
+        playlistTracks: List<TrackEntity>,
+        autoQueuedIds: Set<String>
+    ): List<TrackEntity> {
+        if (playlistTracks.isEmpty()) {
+            return currentQueue.filterNot { it.id in autoQueuedIds }
+        }
+        val allowedIds = playlistTracks.mapTo(HashSet()) { it.id }
+        val filtered = currentQueue.filter { it.id in allowedIds && it.id !in autoQueuedIds }
+        return if (filtered.isNotEmpty()) filtered.distinctBy { it.id } else playlistTracks.distinctBy { it.id }
+    }
+}

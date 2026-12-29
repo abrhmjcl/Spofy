@@ -10,7 +10,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -1057,6 +1060,7 @@ fun SearchScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchDetailModalSheet(
     state: SearchUiState,
@@ -1149,6 +1153,7 @@ fun SearchDetailModalSheet(
             val artistStickyBg = if (isDarkArtist) Color(0xFF181818) else colors.surface
 
             Box(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
             LazyColumn(
                 state = artistListState,
                 modifier = Modifier
@@ -1731,6 +1736,7 @@ fun SearchDetailModalSheet(
                     }
                 }
             }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1907,6 +1913,7 @@ fun SearchDetailModalSheet(
             val stickyFg = if (isDark || stickyBg.luminance() < 0.45f) Color.White else colors.textPrimary
 
             Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
                 LazyColumn(
                     state = albumListState,
                     modifier = Modifier
@@ -2208,6 +2215,7 @@ fun SearchDetailModalSheet(
                             )
                         }
                     }
+                }
                 }
                 // Always-mounted scroll-linked solid sticky header (zero pop, zero clipping, zero text bleed)
                 Box(

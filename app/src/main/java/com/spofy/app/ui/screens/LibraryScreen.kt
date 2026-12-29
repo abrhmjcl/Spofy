@@ -20,8 +20,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -1753,7 +1755,7 @@ fun LibraryScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun FavoritesDetailOverlay(
     favoriteTracks: List<TrackEntity>,
@@ -1929,6 +1931,7 @@ fun FavoritesDetailOverlay(
             .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
     ) {
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -2195,6 +2198,7 @@ fun FavoritesDetailOverlay(
                     }
                 }
             }
+        }
         }
 
         // Always-mounted scroll-linked solid sticky header
@@ -2571,7 +2575,7 @@ private fun FavoriteSelectionActionButton(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistDetailOverlay(
     playlistId: String,
@@ -2610,7 +2614,7 @@ fun PlaylistDetailOverlay(
     onRemovePlaylistTrack: (entryId: String, trackTitle: String?, playlistName: String?) -> Unit,
     onDownloadTracksOffline: (List<TrackEntity>) -> Unit,
     onAddTrackToPlaylist: (String, TrackEntity, ((Boolean, String) -> Unit)?) -> Unit,
-    onPlayTrack: (TrackEntity, List<TrackEntity>, String?, Int) -> Unit,
+    onPlayTrack: (TrackEntity, List<TrackEntity>, String?, Int, String?) -> Unit,
     onTogglePlayPause: () -> Unit = {},
     onOpenTrackActions: (TrackEntity) -> Unit,
     onOpenPlaylistTrackActions: (PlaylistTrackRow, String) -> Unit = { row, _ -> onOpenTrackActions(row.track) },
@@ -2782,6 +2786,7 @@ fun PlaylistDetailOverlay(
             .pointerInput(Unit) { detectTapGestures { } }
             .background(colors.background)
     ) {
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -2923,7 +2928,7 @@ fun PlaylistDetailOverlay(
                                 onClick = {
                                     if (tracksList.isNotEmpty()) {
                                         val sh = tracksList.shuffled()
-                                        onPlayTrack(sh.first(), sh, if (isMixedMode) playlistId else null, blendSec)
+                                        onPlayTrack(sh.first(), sh, if (isMixedMode) playlistId else null, blendSec, playlistId)
                                     }
                                 },
                                 enabled = tracksList.isNotEmpty(),
@@ -3002,7 +3007,7 @@ fun PlaylistDetailOverlay(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        onPlayTrack(row.track, tracksList, playlistId, blendSec)
+                                        onPlayTrack(row.track, tracksList, playlistId, blendSec, playlistId)
                                     }
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -3157,7 +3162,7 @@ fun PlaylistDetailOverlay(
                                 track = row.track,
                                 isActive = row.track.id == activeTrackId,
                                 reduceMotion = reduceMotion,
-                                onPlay = { onPlayTrack(row.track, tracksList, null, blendSec) },
+                                onPlay = { onPlayTrack(row.track, tracksList, null, blendSec, playlistId) },
                                 onMore = { onOpenPlaylistTrackActions(row, playlistName) },
                                 onArtistClick = onOpenArtist
                             )
@@ -3165,6 +3170,7 @@ fun PlaylistDetailOverlay(
                     }
                 }
             }
+        }
         }
 
         // Scroll-linked solid collapsing playlist toolbar (zero jump, zero text bleed)
@@ -3423,7 +3429,7 @@ fun PlaylistDetailOverlay(
                         onClick = {
                             if (tracksList.isNotEmpty()) {
                                 if (isPlaylistActive) onTogglePlayPause()
-                                else onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec)
+                                else onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec, playlistId)
                             }
                         }
                     )
@@ -3437,7 +3443,7 @@ fun PlaylistDetailOverlay(
                         .background(colors.accentPrimary)
                         .tactileClickable(reduceMotion = reduceMotion, enabled = tracksList.isNotEmpty()) {
                             if (isPlaylistActive) onTogglePlayPause()
-                            else onPlayTrack(tracksList.first(), tracksList, null, blendSec)
+                            else onPlayTrack(tracksList.first(), tracksList, null, blendSec, playlistId)
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -3467,7 +3473,7 @@ fun PlaylistDetailOverlay(
             playlistId = "$playlistId#$editSessionNonce",
             initialRows = selectedPlaylistTracks,
             reduceMotion = reduceMotion,
-            onPreviewTrack = { tr, previewQueue -> onPlayTrack(tr, previewQueue, null, blendSec) },
+            onPreviewTrack = { tr, previewQueue -> onPlayTrack(tr, previewQueue, null, blendSec, playlistId) },
             onCancel = { isEditingPlaylist = false },
             onSave = { removedIds, orderedIds ->
                 onCommitPlaylistEdits(playlistName, removedIds, orderedIds)

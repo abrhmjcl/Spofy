@@ -123,14 +123,14 @@ class MixBridgeAudioProcessorTest {
         assertEquals(4_000.toShort(), out1[out1.lastIndex])
 
         val out2 = run {
-            proc.queueInput(pcm16Buffer(1_600, 4_000))
+            proc.queueInput(pcm16Buffer(2_100, 4_000))
             readShorts(proc.output)
         }
         assertTrue(started)
-        // Frame 799 (global 4799) still passthrough; frame 800 blends smoothly from Song A (4000) into Mix (-16384) over 12 ms (576 frames @ 48 kHz)
+        // Frame 799 (global 4799) still passthrough; frame 800 blends smoothly from Song A (4000) into Mix (-16384) over 25 ms (1200 frames @ 48 kHz)
         assertEquals(4_000.toShort(), out2[799 * 2])
         assertTrue("Expected smooth entry near 4000, got ${out2[800 * 2]}", abs(out2[800 * 2] - 4_000) <= 5)
-        assertTrue("Expected spliced sample near -16384 after 12 ms, got ${out2[1_376 * 2]}", abs(out2[1_376 * 2] + 16_384) <= 2)
+        assertTrue("Expected spliced sample near -16384 after 25 ms, got ${out2[2_000 * 2]}", abs(out2[2_000 * 2] + 16_384) <= 2)
         assertEquals(MixBridgeAudioProcessor.SplicePhase.SPLICING_A, proc.getCurrentPhase())
     }
 
@@ -242,11 +242,11 @@ class MixBridgeAudioProcessorTest {
         // Song A started clipped at 20,000 ms; next Mix starts at 20,100 ms => relative 100 ms (4410 frames)
         proc.armPlan(makePlan(sampleValue = -10_000, triggerPosAMs = 20_100L, fullDurAMs = 25_000L, activeClipOffsetMsA = 20_000L))
 
-        proc.queueInput(pcm16Buffer(5_000, 500))
+        proc.queueInput(pcm16Buffer(5_600, 500))
         val out = readShorts(proc.output)
         assertEquals(500.toShort(), out[4_409 * 2])
         assertTrue("Expected smooth entry near 500, got ${out[4_410 * 2]}", abs(out[4_410 * 2] - 500) <= 5)
-        assertTrue("Expected spliced sample near -10000 after 12 ms, got ${out[4_999 * 2]}", abs(out[4_999 * 2] + 10_000) <= 2)
+        assertTrue("Expected spliced sample near -10000 after 25 ms, got ${out[5_599 * 2]}", abs(out[5_599 * 2] + 10_000) <= 2)
     }
 
     @Test
@@ -334,8 +334,8 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(3_000, 500))
         val out = readShorts(proc.output)
         assertTrue(
-            "Expected plan2 smooth entry starting near 500 and reaching -11000 after 12 ms, got f1674=${out[1_674 * 2]} f2204=${out[2_204 * 2]}",
-            abs(out[1_674 * 2] - 500) <= 5 && abs(out[2_204 * 2] + 11_000) <= 2
+            "Expected plan2 smooth entry starting near 500 and reaching -11000 after 25 ms, got f1674=${out[1_674 * 2]} f2780=${out[2_780 * 2]}",
+            abs(out[1_674 * 2] - 500) <= 5 && abs(out[2_780 * 2] + 11_000) <= 2
         )
     }
 
@@ -362,8 +362,8 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(6_615, 500)) // 150 ms => crosses 650 ms at frame 4410
         val out = readShorts(proc.output)
         assertTrue(
-            "Expected splice smooth entry at +100 ms and full target after 12 ms, got f4410=${out[4_410 * 2]} f4940=${out[4_940 * 2]}",
-            abs(out[4_410 * 2] - 500) <= 5 && abs(out[4_940 * 2] + 14_000) <= 2
+            "Expected splice smooth entry at +100 ms and full target after 25 ms, got f4410=${out[4_410 * 2]} f5520=${out[5_520 * 2]}",
+            abs(out[4_410 * 2] - 500) <= 5 && abs(out[5_520 * 2] + 14_000) <= 2
         )
     }
 
@@ -412,8 +412,8 @@ class MixBridgeAudioProcessorTest {
         proc.queueInput(pcm16Buffer(6_615, 500))
         val out = readShorts(proc.output)
         assertTrue(
-            "Expected splice smooth entry at +100 ms (frame 4410) and full target after 12 ms, got f4410=${out[4_410 * 2]} f4940=${out[4_940 * 2]}",
-            abs(out[4_410 * 2] - 500) <= 5 && abs(out[4_940 * 2] + 12_000) <= 2
+            "Expected splice smooth entry at +100 ms (frame 4410) and full target after 25 ms, got f4410=${out[4_410 * 2]} f5520=${out[5_520 * 2]}",
+            abs(out[4_410 * 2] - 500) <= 5 && abs(out[5_520 * 2] + 12_000) <= 2
         )
     }
 

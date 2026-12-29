@@ -1148,6 +1148,7 @@ fun FullSettingsOverlayScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleLoudnessNorm: (Boolean) -> Unit,
     onToggleDspBypass: (Boolean) -> Unit,
+    onTogglePlaylistAutoplay: (Boolean) -> Unit = {},
     onSetCacheQuota: (Long) -> Unit,
     onClearUnpinnedCache: () -> Unit,
     onResetBtOffsets: () -> Unit,
@@ -1291,7 +1292,7 @@ fun FullSettingsOverlayScreen(
                         SpotifySettingsCategoryRow(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
                             title = "Playback",
-                            subtitle = "Normalisasi volume · Bypass DSP · Offset BT",
+                            subtitle = "Autoplay playlist · Normalisasi · Bypass DSP · BT",
                             onClick = { activeSubPage = 2 }
                         )
                     }
@@ -1367,6 +1368,15 @@ fun FullSettingsOverlayScreen(
                     contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding)
                 ) {
                     item(key = "pb_listen_hdr") { SpotifySettingsSectionHeader("Kontrol mendengarkan") }
+                    item(key = "pb_playlist_autoplay") {
+                        SettingsSwitchRow(
+                            title = "Autoplay playlist",
+                            subtitle = "Jika mati, hanya memutar lagu di playlist dan kembali ke lagu pertama saat selesai.",
+                            checked = prefs.playlistAutoplayEnabled,
+                            onCheckedChange = onTogglePlaylistAutoplay,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    }
                     item(key = "pb_norm") {
                         SettingsSwitchRow(
                             title = "Normalisasi volume",

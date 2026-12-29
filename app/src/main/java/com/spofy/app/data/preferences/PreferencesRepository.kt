@@ -57,6 +57,7 @@ data class UserPreferences(
     val cacheQuotaBytes: Long = 2L * 1024L * 1024L * 1024L, // 2 GB
     val automixEnabled: Boolean = false,
     val automixBlendSec: Int = 12,
+    val playlistAutoplayEnabled: Boolean = true,
     val crossfadeCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
     val vocalReductionLevel: Int = 0, // 0..100 integer percent
     val profileName: String = "Spofy User",
@@ -84,6 +85,7 @@ class PreferencesRepository(private val context: Context) {
         val CACHE_QUOTA_BYTES = longPreferencesKey("cache_quota_bytes")
         val AUTOMIX_ENABLED = booleanPreferencesKey("automix_enabled")
         val AUTOMIX_BLEND_SEC = intPreferencesKey("automix_blend_sec")
+        val PLAYLIST_AUTOPLAY_ENABLED = booleanPreferencesKey("playlist_autoplay_enabled")
         val CROSSFADE_CURVE = stringPreferencesKey("crossfade_curve")
         val VOCAL_REDUCTION_PCT = intPreferencesKey("vocal_reduction_pct")
         val PROFILE_NAME = stringPreferencesKey("profile_name")
@@ -128,6 +130,7 @@ class PreferencesRepository(private val context: Context) {
             cacheQuotaBytes = prefs[Keys.CACHE_QUOTA_BYTES]?.takeIf { it in allowedQuotas } ?: (2L * 1024L * 1024L * 1024L),
             automixEnabled = prefs[Keys.AUTOMIX_ENABLED] ?: false,
             automixBlendSec = (prefs[Keys.AUTOMIX_BLEND_SEC] ?: 12).coerceIn(4, 24),
+            playlistAutoplayEnabled = prefs[Keys.PLAYLIST_AUTOPLAY_ENABLED] ?: true,
             crossfadeCurve = curve,
             vocalReductionLevel = (prefs[Keys.VOCAL_REDUCTION_PCT] ?: 0).coerceIn(0, 100),
             profileName = prefs[Keys.PROFILE_NAME]?.trim()?.takeIf { it.isNotBlank() }?.take(80) ?: "Spofy User",
@@ -209,6 +212,12 @@ class PreferencesRepository(private val context: Context) {
         context.spofyDataStore.edit {
             it[Keys.AUTOMIX_ENABLED] = enabled
             it[Keys.AUTOMIX_BLEND_SEC] = blendSec.coerceIn(4, 24)
+        }
+    }
+
+    suspend fun setPlaylistAutoplay(enabled: Boolean) {
+        context.spofyDataStore.edit {
+            it[Keys.PLAYLIST_AUTOPLAY_ENABLED] = enabled
         }
     }
 

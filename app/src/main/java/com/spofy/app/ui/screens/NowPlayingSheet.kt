@@ -67,6 +67,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -245,6 +246,9 @@ fun NowPlayingPane(
     isMixing: Boolean = false,
     mixArtworkState: MixArtworkState = MixArtworkState(),
     isPlaylistMixMode: Boolean = false,
+    isPlaylistContext: Boolean = false,
+    playlistAutoplayEnabled: Boolean = true,
+    onTogglePlaylistAutoplay: (Boolean) -> Unit = {},
     navDirection: Int = 1,
     isVisible: Boolean = true,
     onExitComplete: () -> Unit = {}
@@ -1026,6 +1030,9 @@ fun NowPlayingPane(
                     playbackState = playbackState,
                     queue = queue,
                     autoQueueLoading = autoQueueLoading,
+                    isPlaylistContext = isPlaylistContext,
+                    playlistAutoplayEnabled = playlistAutoplayEnabled,
+                    onTogglePlaylistAutoplay = onTogglePlaylistAutoplay,
                     reduceMotion = reduceMotion,
                     sleepTimerRemainingMs = sleepTimerRemainingMs,
                     sleepTimerEndOfTrack = sleepTimerEndOfTrack,
@@ -1573,6 +1580,9 @@ private fun SpotifyLiquidPlayerContent(
     isEngineMixing: Boolean = false,
     mixArtworkState: MixArtworkState = MixArtworkState(),
     isPlaylistMixMode: Boolean = false,
+    isPlaylistContext: Boolean = false,
+    playlistAutoplayEnabled: Boolean = true,
+    onTogglePlaylistAutoplay: (Boolean) -> Unit = {},
     navDirection: Int = 1,
     onOpenArtist: (String) -> Unit
 ) {
@@ -2807,6 +2817,9 @@ private fun QueueTabContent(
     playbackState: PlaybackSessionModel,
     queue: List<TrackEntity>,
     autoQueueLoading: Boolean,
+    isPlaylistContext: Boolean = false,
+    playlistAutoplayEnabled: Boolean = true,
+    onTogglePlaylistAutoplay: (Boolean) -> Unit = {},
     reduceMotion: Boolean,
     sleepTimerRemainingMs: Long?,
     sleepTimerEndOfTrack: Boolean,
@@ -3157,34 +3170,79 @@ private fun QueueTabContent(
                     )
                 }
 
-                // Title + context
-                Column(
+                // Title + context + optional playlist autoplay toggle
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "Antrean",
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = Color.White
-                    )
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = Color(0xFFB3B3B3), fontWeight = FontWeight.Normal)) {
-                                append("Memutar ")
-                            }
-                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
-                                append(contextLabel)
-                            }
-                        },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Antrean",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White
+                        )
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = Color(0xFFB3B3B3), fontWeight = FontWeight.Normal)) {
+                                    append("Memutar ")
+                                }
+                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
+                                    append(contextLabel)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (isPlaylistContext) {
+                        val accentGreen = Color(0xFF1ED760)
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(
+                                    if (playlistAutoplayEnabled) accentGreen.copy(alpha = 0.16f)
+                                    else Color(0xFF2A2A2A)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (playlistAutoplayEnabled) accentGreen.copy(alpha = 0.55f)
+                                    else Color(0xFF424242),
+                                    shape = RoundedCornerShape(19.dp)
+                                )
+                                .clickable { onTogglePlaylistAutoplay(!playlistAutoplayEnabled) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (playlistAutoplayEnabled) Icons.Rounded.AllInclusive else Icons.Rounded.Repeat,
+                                contentDescription = if (playlistAutoplayEnabled) "Autoplay playlist aktif" else "Autoplay playlist nonaktif",
+                                tint = if (playlistAutoplayEnabled) accentGreen else Color(0xFFB3B3B3),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (playlistAutoplayEnabled) "Autoplay: ON" else "Autoplay: OFF",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                ),
+                                color = if (playlistAutoplayEnabled) accentGreen else Color(0xFFE0E0E0),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))

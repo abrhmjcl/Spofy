@@ -288,6 +288,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
     val allPlaylistTracksMap by viewModel.allPlaylistTracksMap.collectAsStateWithLifecycle()
     val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+    val activePlaylistContextId by viewModel.activePlaylistContextId.collectAsStateWithLifecycle()
     val activeTransitionCtx by viewModel.activePlaylistTransitionContext.collectAsStateWithLifecycle()
     val categoryHubState by viewModel.categoryHubState.collectAsStateWithLifecycle()
     val top50State by viewModel.top50State.collectAsStateWithLifecycle()
@@ -1106,8 +1107,14 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 onAddTrackToPlaylist = { plId, track, onResult ->
                                     viewModel.addTrackToPlaylist(plId, track, onResult)
                                 },
-                                onPlayTrack = { tr, q, mixPlId, blendSec ->
-                                    viewModel.playTrack(tr, q, fromMixedPlaylistId = mixPlId, mixedBlendSec = blendSec)
+                                onPlayTrack = { tr, q, mixPlId, blendSec, fromPlId ->
+                                    viewModel.playTrack(
+                                        track = tr,
+                                        queueContext = q,
+                                        fromMixedPlaylistId = mixPlId,
+                                        mixedBlendSec = blendSec,
+                                        fromPlaylistId = fromPlId
+                                    )
                                 },
                                 onTogglePlayPause = viewModel::togglePlayPause,
                                 onOpenTrackActions = {
@@ -1268,6 +1275,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         isMixing = isEngineMixing,
                         mixArtworkState = mixArtworkState,
                         isPlaylistMixMode = activeMixPlaylistId != null,
+                        isPlaylistContext = activePlaylistContextId != null,
+                        playlistAutoplayEnabled = prefs.playlistAutoplayEnabled,
+                        onTogglePlaylistAutoplay = viewModel::setPlaylistAutoplay,
                         navDirection = lastNavDirection,
                         reduceMotion = reduceMotion,
                         showDismissHandle = false,
@@ -1291,7 +1301,12 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
                         onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
                         onPlayQueueTrack = {
-                            viewModel.playTrack(it, queue, fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value)
+                            viewModel.playTrack(
+                                it,
+                                queue,
+                                fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value,
+                                fromPlaylistId = viewModel.activePlaylistContextId.value
+                            )
                         },
                         onMoveQueueItem = viewModel::moveQueueItem,
                         onMoveQueueItemById = viewModel::moveQueueItemById,
@@ -1358,6 +1373,9 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             isMixing = isEngineMixingSheet,
             mixArtworkState = mixArtworkStateSheet,
             isPlaylistMixMode = activeMixPlaylistIdSheet != null,
+            isPlaylistContext = activePlaylistContextId != null,
+            playlistAutoplayEnabled = prefs.playlistAutoplayEnabled,
+            onTogglePlaylistAutoplay = viewModel::setPlaylistAutoplay,
             navDirection = lastNavDirectionSheet,
             reduceMotion = reduceMotion,
             showDismissHandle = true,
@@ -1389,8 +1407,13 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             onAdjustLyricOffset = viewModel::adjustTrackLyricOffset,
             onToggleTranslateLyrics = viewModel::toggleLyricsTranslation,
             onPlayQueueTrack = {
-                            viewModel.playTrack(it, queue, fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value)
-                        },
+                viewModel.playTrack(
+                    it,
+                    queue,
+                    fromMixedPlaylistId = viewModel.activePlaylistAutomixId.value,
+                    fromPlaylistId = viewModel.activePlaylistContextId.value
+                )
+            },
             onMoveQueueItem = viewModel::moveQueueItem,
             onMoveQueueItemById = viewModel::moveQueueItemById,
             onRemoveQueueItem = viewModel::removeFromQueue,
@@ -1858,6 +1881,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
             onToggleDarkTheme = viewModel::setDarkTheme,
             onToggleLoudnessNorm = viewModel::setLoudnessNorm,
             onToggleDspBypass = viewModel::setDspBypass,
+            onTogglePlaylistAutoplay = viewModel::setPlaylistAutoplay,
             onSetCacheQuota = viewModel::setCacheQuota,
             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
             onResetBtOffsets = viewModel::resetBluetoothOffsets,
