@@ -6074,9 +6074,9 @@ class DualDeckStudioEngine(
         const val TARGET_SAMPLE_RATE = 44_100
         const val AUDIO_BLOCK_FRAMES = 256
         const val PREVIEW_LEAD_IN_MS = 3_000L
-        const val MAX_MIX_RATIO = 0.15f
+        const val MAX_MIX_RATIO = 0.25f
         const val MAX_TRANSITION_WINDOW_CAP_MS = 35_000L
-        const val MAX_SCROLL_ZONE_RATIO = 0.50f
+        const val MAX_SCROLL_ZONE_RATIO = 0.40f
         const val MIN_MAIN_BODY_MS = 30_000L
         const val MIN_VALID_BPM_TENTHS = 600
         const val MAX_VALID_BPM_TENTHS = 2000

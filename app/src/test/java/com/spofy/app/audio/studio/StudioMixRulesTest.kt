@@ -28,8 +28,8 @@ import kotlin.math.sqrt
 class StudioMixRulesTest {
 
     @Test
-    fun `15 percent max zone clamp applies to both hybrid BPM and static fallback`() {
-        // Hybrid BPM: 200s tracks -> 15% cap = 30,000 ms. 16 bars @ 120 BPM = 32,000 ms -> clamped to 30,000 ms.
+    fun `25 percent max zone clamp applies to both hybrid BPM and static fallback`() {
+        // Hybrid BPM: 200s tracks -> 25% cap = 50,000 ms, ceiling 35,000 ms. 16 bars @ 120 BPM = 32,000 ms (unclipped!).
         val hybrid16 = TransitionCurveMath.computeTransitionWindowMs(
             bars = 16,
             durAMs = 200_000L,
@@ -37,49 +37,49 @@ class StudioMixRulesTest {
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        assertEquals(30_000L, hybrid16)
+        assertEquals(32_000L, hybrid16)
 
-        // Hybrid BPM: 8 bars @ 120 BPM = 16,000 ms <= 30,000 ms.
+        // Hybrid BPM: 8 bars @ 120 BPM = 16,000 ms <= 35,000 ms.
         val hybrid8 = TransitionCurveMath.computeTransitionWindowMs(8, 200_000L, 200_000L, 1200, 1200)
         assertEquals(16_000L, hybrid8)
 
-        // Track > 7s (10s) -> 15% cap = 1,500 ms, floor 1,000 ms applies.
+        // Track 10s -> 25% cap = 2,500 ms (above 2,000 ms floor).
         val short10s = TransitionCurveMath.computeTransitionWindowMs(16, 10_000L, 12_000L, 1200, 1200)
-        assertEquals(1_500L, short10s)
+        assertEquals(2_500L, short10s)
 
-        // Track <= 7s (5s) -> 15% cap = 750 ms; MUST NOT exceed 15% (no 1,000 ms floor!).
+        // Track 5s -> 25% cap = 1,250 ms; MUST NOT exceed 25% (caps 2,000 ms floor!).
         val tiny5s = TransitionCurveMath.computeTransitionWindowMs(8, 5_000L, 20_000L, 1200, 1200)
-        assertEquals(750L, tiny5s)
+        assertEquals(1_250L, tiny5s)
 
-        // Static fallback ratios when BPM unavailable: 2->0.03, 4->0.06, 8->0.09, 16->0.15
+        // Static fallback ratios when BPM unavailable: 2->0.03, 4->0.06, 8->0.09, 16->0.25 (capped by 35s ceiling)
         assertEquals(6_000L, TransitionCurveMath.computeTransitionWindowMs(2, 200_000L, 200_000L, null, null))
         assertEquals(12_000L, TransitionCurveMath.computeTransitionWindowMs(4, 200_000L, 200_000L, null, null))
         assertEquals(18_000L, TransitionCurveMath.computeTransitionWindowMs(8, 200_000L, 200_000L, null, null))
-        assertEquals(30_000L, TransitionCurveMath.computeTransitionWindowMs(16, 200_000L, 200_000L, null, null))
+        assertEquals(35_000L, TransitionCurveMath.computeTransitionWindowMs(16, 200_000L, 200_000L, null, null))
     }
 
     @Test
-    fun `deck A and B scroll bounds decouple from 15 percent window cap`() {
+    fun `deck A and B scroll bounds decouple from 25 percent window cap`() {
         val bounds4 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 4,
-            durAMs = 200_000L, // target scroll zone = min(100s, 200s-30s) = 100s
-            durBMs = 120_000L, // target scroll zone = min(60s, 120s-30s) = 60s
+            durAMs = 200_000L, // target scroll zone = min(80s, 200s-30s) = 80s (40%)
+            durBMs = 120_000L, // target scroll zone = min(48s, 120s-30s) = 48s (40%)
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        // window = 8s (capped by 15% of 120s = 18s)
+        // window = 8s (capped by 25% of 120s = 30s)
         assertEquals(8_000L, bounds4.windowMs)
-        assertEquals(18_000L, bounds4.maxTransitionWindowMs)
-        assertEquals(100_000L, bounds4.targetMaxScrollZoneAMs)
-        assertEquals(60_000L, bounds4.targetMaxScrollZoneBMs)
-        assertEquals(100_000L, bounds4.maxScrollZoneAMs)
-        assertEquals(60_000L, bounds4.maxScrollZoneBMs)
-        assertEquals(-92_000L, bounds4.deckAMinOffsetMs)
+        assertEquals(30_000L, bounds4.maxTransitionWindowMs)
+        assertEquals(80_000L, bounds4.targetMaxScrollZoneAMs)
+        assertEquals(48_000L, bounds4.targetMaxScrollZoneBMs)
+        assertEquals(80_000L, bounds4.maxScrollZoneAMs)
+        assertEquals(48_000L, bounds4.maxScrollZoneBMs)
+        assertEquals(-72_000L, bounds4.deckAMinOffsetMs)
         assertEquals(0L, bounds4.deckAMaxOffsetMs)
         assertEquals(0L, bounds4.deckBMinOffsetMs)
-        assertEquals(52_000L, bounds4.deckBMaxOffsetMs)
+        assertEquals(40_000L, bounds4.deckBMaxOffsetMs)
 
-        // Expanding bars to 16 clamps window to min(32s, 18s) = 18s while keeping Opsi A scroll room open
+        // Expanding bars to 16 clamps window to min(32s, 30s) = 30s while keeping 40% scroll room open
         val bounds16 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 16,
             durAMs = 200_000L,
@@ -87,13 +87,13 @@ class StudioMixRulesTest {
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        assertEquals(18_000L, bounds16.windowMs)
-        assertEquals(-82_000L, bounds16.deckAMinOffsetMs)
-        assertEquals(42_000L, bounds16.deckBMaxOffsetMs)
+        assertEquals(30_000L, bounds16.windowMs)
+        assertEquals(-50_000L, bounds16.deckAMinOffsetMs)
+        assertEquals(18_000L, bounds16.deckBMaxOffsetMs)
 
-        // Out-of-range Deck B offset of +50_000ms auto-clamps back to +42_000ms
+        // Out-of-range Deck B offset of +50_000ms auto-clamps back to +18_000ms
         val clampedB = 50_000L.coerceIn(bounds16.deckBMinOffsetMs, bounds16.deckBMaxOffsetMs)
-        assertEquals(42_000L, clampedB)
+        assertEquals(18_000L, clampedB)
     }
 
     @Test
@@ -421,7 +421,7 @@ class StudioMixRulesTest {
     }
 
     @Test
-    fun `spec 1 window cap enforces D_max 13_5s safety floor and 35s ceiling`() {
+    fun `spec 1 window cap enforces D_max 22_5s safety floor and 35s ceiling`() {
         val dMax = TransitionCurveMath.computeTransitionWindowMs(
             bars = 16,
             durAMs = 90_000L,
@@ -429,9 +429,9 @@ class StudioMixRulesTest {
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        assertEquals(13_500L, dMax)
+        assertEquals(22_500L, dMax)
 
-        // 4s track -> D_max = 600ms; floor 2_000ms MUST be capped to 600ms
+        // 4s track -> D_max = 1_000ms; floor 2_000ms MUST be capped to 1_000ms
         val tiny4s = TransitionCurveMath.computeTransitionWindowMs(
             bars = 8,
             durAMs = 4_000L,
@@ -439,7 +439,7 @@ class StudioMixRulesTest {
             bpmATenths = 1200,
             bpmBTenths = 1200
         )
-        assertEquals(600L, tiny4s)
+        assertEquals(1_000L, tiny4s)
 
         // 400s tracks, 16 bars @ 70 BPM = 54.8s -> capped at 35s Opsi A ceiling
         val ceil35s = TransitionCurveMath.computeTransitionWindowMs(
@@ -929,10 +929,10 @@ class StudioMixRulesTest {
 
         val scope = TestScope(StandardTestDispatcher())
         engine.openEdgePair(scope, MixEdgeKey("pl", "1", "2"), tA, tB, null)
-        // Effective scroll zone MUST clamp 600s*50% (300s) down to decoded 55s while window cap stays 35s
+        // Effective scroll zone MUST clamp 600s*40% (240s) down to decoded 55s while window cap stays 35s
         assertEquals(55_000L, engine.state.value.effectiveMaxZoneMs)
         assertEquals(35_000L, engine.state.value.maxTransitionWindowMs)
-        assertEquals(300_000L, engine.state.value.targetMaxScrollZoneAMs)
+        assertEquals(240_000L, engine.state.value.targetMaxScrollZoneAMs)
         assertEquals(55_000L, engine.state.value.maxScrollZoneAMs)
         assertTrue(engine.state.value.deckAMinOffsetMs >= -55_000L)
 
@@ -1154,7 +1154,7 @@ class StudioMixRulesTest {
     )
 
     @Test
-    fun `opsi A short 30s track unlocks 10_5s scroll room and locks redundant 8 and 16 bars with reason`() {
+    fun `opsi A short 30s track unlocks 4_5s scroll room and locks redundant 8 and 16 bars with reason`() {
         val bounds4 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 4,
             durAMs = 30_000L,
@@ -1164,12 +1164,12 @@ class StudioMixRulesTest {
             maxUsableZoneAMs = 30_000L,
             maxUsableZoneBMs = 30_000L
         )
-        assertEquals(4_500L, bounds4.maxTransitionWindowMs)
-        assertEquals(4_500L, bounds4.windowMs)
-        assertEquals(15_000L, bounds4.targetMaxScrollZoneAMs)
-        assertEquals(15_000L, bounds4.maxScrollZoneAMs)
-        assertEquals(-10_500L, bounds4.deckAMinOffsetMs)
-        assertEquals(10_500L, bounds4.deckBMaxOffsetMs)
+        assertEquals(7_500L, bounds4.maxTransitionWindowMs)
+        assertEquals(7_500L, bounds4.windowMs)
+        assertEquals(12_000L, bounds4.targetMaxScrollZoneAMs)
+        assertEquals(12_000L, bounds4.maxScrollZoneAMs)
+        assertEquals(-4_500L, bounds4.deckAMinOffsetMs)
+        assertEquals(4_500L, bounds4.deckBMaxOffsetMs)
 
         val shortTrack = fakeStudioTrack("short-30s", durMs = 30_000L, bpm = 1200)
         val avail = TransitionCurveMath.evaluateBarAvailability(
@@ -1184,13 +1184,13 @@ class StudioMixRulesTest {
         )
         assertEquals(listOf(2, 4), avail.allowedBars)
         assertNotNull(avail.lockReason)
-        assertTrue(avail.lockReason!!.contains("4.5"))
+        assertTrue(avail.lockReason!!.contains("7.5"))
         assertTrue(avail.lockReason!!.contains("terkunci", ignoreCase = true))
     }
 
     @Test
     fun `opsi A normal 3 to 6 min tracks decouple 35s window cap from 55s buffer and report distinct percentages`() {
-        // 180s @ 120 BPM 16 bars -> window 27s, scroll zone 55s, scroll room 28s
+        // 180s @ 120 BPM 16 bars -> full 32s window (unclipped!), scroll zone 55s, scroll room 23s
         val bounds180 = TransitionCurveMath.computeDeckOffsetBoundsMs(
             bars = 16,
             durAMs = 180_000L,
@@ -1200,12 +1200,12 @@ class StudioMixRulesTest {
             maxUsableZoneAMs = 55_000L,
             maxUsableZoneBMs = 55_000L
         )
-        assertEquals(27_000L, bounds180.maxTransitionWindowMs)
-        assertEquals(27_000L, bounds180.windowMs)
-        assertEquals(90_000L, bounds180.targetMaxScrollZoneAMs)
+        assertEquals(35_000L, bounds180.maxTransitionWindowMs)
+        assertEquals(32_000L, bounds180.windowMs)
+        assertEquals(72_000L, bounds180.targetMaxScrollZoneAMs)
         assertEquals(55_000L, bounds180.maxScrollZoneAMs)
-        assertEquals(-28_000L, bounds180.deckAMinOffsetMs)
-        assertEquals(28_000L, bounds180.deckBMaxOffsetMs)
+        assertEquals(-23_000L, bounds180.deckAMinOffsetMs)
+        assertEquals(23_000L, bounds180.deckBMaxOffsetMs)
 
         // 357s vs 308s @ 119/111 BPM 16 bars -> maxWin 35s, window 32.268s, ALL bars unlocked
         val tA = fakeStudioTrack("t357", durMs = 357_000L, bpm = 1190)
@@ -1221,8 +1221,8 @@ class StudioMixRulesTest {
         )
         assertEquals(35_000L, boundsLong.maxTransitionWindowMs)
         assertEquals(32_268L, boundsLong.windowMs)
-        assertEquals(178_500L, boundsLong.targetMaxScrollZoneAMs)
-        assertEquals(154_000L, boundsLong.targetMaxScrollZoneBMs)
+        assertEquals(142_800L, boundsLong.targetMaxScrollZoneAMs)
+        assertEquals(123_200L, boundsLong.targetMaxScrollZoneBMs)
         assertEquals(55_000L, boundsLong.maxScrollZoneAMs)
         assertEquals(55_000L, boundsLong.maxScrollZoneBMs)
         assertEquals(-22_732L, boundsLong.deckAMinOffsetMs)
@@ -1450,8 +1450,8 @@ class StudioMixRulesTest {
         assertEquals(235_000L, st.deckBTrack?.durationMs)
         assertEquals(55_000L, st.deckADecodedDurationMs)
         assertEquals(55_000L, st.deckBDecodedDurationMs)
-        assertEquals(156_500L, st.targetMaxScrollZoneAMs)
-        assertEquals(117_500L, st.targetMaxScrollZoneBMs)
+        assertEquals(125_200L, st.targetMaxScrollZoneAMs)
+        assertEquals(94_000L, st.targetMaxScrollZoneBMs)
         assertEquals(55_000L, st.maxScrollZoneAMs)
         assertEquals(55_000L, st.maxScrollZoneBMs)
         assertEquals(35_000L, st.maxTransitionWindowMs)
@@ -1494,10 +1494,10 @@ class StudioMixRulesTest {
         )
         val tFade = engine.computePlaylistTransitionTiming(stFade, bufA, bufB)
         assertFalse(tFade.skipTransition)
-        assertEquals(4_500L, tFade.transitionWindowMs)
+        assertEquals(7_500L, tFade.transitionWindowMs)
         assertEquals(0L, tFade.fxTailMs)
-        assertEquals(21_500L, tFade.triggerPosAMs)
-        assertEquals(6_500L, tFade.handoffPosBMs)
+        assertEquals(18_500L, tFade.triggerPosAMs)
+        assertEquals(9_500L, tFade.handoffPosBMs)
 
         // INTRO_B 1-bar loop (2s @ 120 BPM) with REVERB_OUT tail -> handoff advances by loopSpan + fxTail, NOT full win + fxTail
         val longA = fakeStudioTrack("pl-la", durMs = 180_000L, bpm = 1200)
@@ -2215,5 +2215,36 @@ class StudioMixRulesTest {
             "Expected safety frames beyond mixTotalFrames44k (${plan.mixTotalFrames44k}), got totalFrames44k=${plan.totalFrames44k}",
             plan.totalFrames44k > plan.mixTotalFrames44k
         )
+    }
+
+    @Test
+    fun `opsi A 40 percent scroll zone preserves 20 percent chain safe core and 25 percent ratio keeps 16 bars unclipped`() {
+        val zone60 = TransitionCurveMath.computeTargetMaxScrollZoneMs(60_000L)
+        assertEquals(24_000L, zone60)
+        assertEquals(12_000L, 60_000L - zone60 * 2L) // 20% safe core
+
+        val zone100 = TransitionCurveMath.computeTargetMaxScrollZoneMs(100_000L)
+        assertEquals(40_000L, zone100)
+        assertEquals(20_000L, 100_000L - zone100 * 2L) // 20% safe core
+
+        val bars16At120 = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 16,
+            durAMs = 180_000L,
+            durBMs = 180_000L,
+            bpmATenths = 1200,
+            bpmBTenths = 1200,
+            maxUsableZoneMs = 55_000L
+        )
+        assertEquals(32_000L, bars16At120)
+
+        val bars16At128 = TransitionCurveMath.computeTransitionWindowMs(
+            bars = 16,
+            durAMs = 180_000L,
+            durBMs = 180_000L,
+            bpmATenths = 1280,
+            bpmBTenths = 1280,
+            maxUsableZoneMs = 55_000L
+        )
+        assertEquals(30_000L, bars16At128)
     }
 }

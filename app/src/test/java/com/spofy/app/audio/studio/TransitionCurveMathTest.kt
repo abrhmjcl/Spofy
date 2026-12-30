@@ -240,15 +240,15 @@ class TransitionCurveMathTest {
     fun `opsi A pure math helpers separate transition window cap from scroll zone bounds`() {
         assertEquals(35_000L, TransitionCurveMath.computeMaxTransitionWindowMs(357_000L, 308_000L, 55_000L))
         assertEquals(22_000L, TransitionCurveMath.computeMaxTransitionWindowMs(357_000L, 308_000L, 22_000L))
-        assertEquals(27_000L, TransitionCurveMath.computeMaxTransitionWindowMs(180_000L, 180_000L, 55_000L))
-        assertEquals(4_500L, TransitionCurveMath.computeMaxTransitionWindowMs(30_000L, 30_000L, 30_000L))
+        assertEquals(35_000L, TransitionCurveMath.computeMaxTransitionWindowMs(180_000L, 180_000L, 55_000L))
+        assertEquals(7_500L, TransitionCurveMath.computeMaxTransitionWindowMs(30_000L, 30_000L, 30_000L))
 
-        assertEquals(15_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(30_000L))
-        assertEquals(90_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(180_000L))
+        assertEquals(12_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(30_000L))
+        assertEquals(72_000L, TransitionCurveMath.computeTargetMaxScrollZoneMs(180_000L))
         assertEquals(0L, TransitionCurveMath.computeTargetMaxScrollZoneMs(0L))
 
         assertEquals(55_000L, TransitionCurveMath.computeEffectiveScrollZoneMs(180_000L, 55_000L))
-        assertEquals(15_000L, TransitionCurveMath.computeEffectiveScrollZoneMs(30_000L, 55_000L))
+        assertEquals(12_000L, TransitionCurveMath.computeEffectiveScrollZoneMs(30_000L, 55_000L))
 
         val pctA = TransitionCurveMath.computeTrackPercentOfDuration(32_268L, 357_000L)
         val pctB = TransitionCurveMath.computeTrackPercentOfDuration(32_268L, 308_000L)
@@ -279,8 +279,8 @@ class TransitionCurveMathTest {
         assertEquals(35_000L, bounds.maxTransitionWindowMs)
         assertEquals(55_000L, bounds.maxScrollZoneAMs)
         assertEquals(55_000L, bounds.maxScrollZoneBMs)
-        assertEquals(178_500L, bounds.targetMaxScrollZoneAMs)
-        assertEquals(154_000L, bounds.targetMaxScrollZoneBMs)
+        assertEquals(142_800L, bounds.targetMaxScrollZoneAMs)
+        assertEquals(123_200L, bounds.targetMaxScrollZoneBMs)
     }
 
     @Test
