@@ -5,6 +5,7 @@ import com.spofy.app.data.db.RecentHistoryRow
 import com.spofy.app.data.db.SourceType
 import com.spofy.app.data.db.TrackEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -200,5 +201,72 @@ class VerifiedBugRegressionTest {
             sessionSeed = 7L
         )
         assertEquals(listOf("tr:a2"), recs.map { it.id })
+    }
+
+    @Test
+    fun seekGuardDoesNotLeakPreviousTrackTargetAfterTrackSwitch() {
+        val resolved = PlaybackPositionGuard.resolveSeekAwarePositionMs(
+            rawPosMs = 0L,
+            maxKnownDurationMs = 254_000L,
+            activeTrackId = "ytm:robbers",
+            lastSeekTrackId = "ytm:about_you",
+            nowElapsedMs = 10_500L,
+            lastSeekWallMs = 10_000L,
+            lastSeekTargetMs = 305_000L
+        )
+        assertEquals(0L, resolved)
+        assertFalse(
+            PlaybackPositionGuard.isUserSeekGuardActive(
+                activeTrackId = "ytm:robbers",
+                lastSeekTrackId = "ytm:about_you",
+                nowElapsedMs = 10_500L,
+                lastSeekWallMs = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun seekGuardHoldsSameTrackTargetUntilWindowExpiresAndClampsToDuration() {
+        val held = PlaybackPositionGuard.resolveSeekAwarePositionMs(
+            rawPosMs = 20_000L,
+            maxKnownDurationMs = 326_000L,
+            activeTrackId = "ytm:about_you",
+            lastSeekTrackId = "ytm:about_you",
+            nowElapsedMs = 10_600L,
+            lastSeekWallMs = 10_000L,
+            lastSeekTargetMs = 305_000L
+        )
+        assertEquals(305_000L, held)
+
+        val clamped = PlaybackPositionGuard.resolveSeekAwarePositionMs(
+            rawPosMs = 10_000L,
+            maxKnownDurationMs = 254_000L,
+            activeTrackId = "ytm:about_you",
+            lastSeekTrackId = "ytm:about_you",
+            nowElapsedMs = 10_400L,
+            lastSeekWallMs = 10_000L,
+            lastSeekTargetMs = 305_000L
+        )
+        assertEquals(254_000L, clamped)
+
+        val expired = PlaybackPositionGuard.resolveSeekAwarePositionMs(
+            rawPosMs = 1_000L,
+            maxKnownDurationMs = 254_000L,
+            activeTrackId = "ytm:about_you",
+            lastSeekTrackId = "ytm:about_you",
+            nowElapsedMs = 11_200L,
+            lastSeekWallMs = 10_000L,
+            lastSeekTargetMs = 305_000L
+        )
+        assertEquals(1_000L, expired)
+
+        assertFalse(
+            PlaybackPositionGuard.isUserSeekGuardActive(
+                activeTrackId = "ytm:about_you",
+                lastSeekTrackId = "ytm:about_you",
+                nowElapsedMs = 9_900L,
+                lastSeekWallMs = 10_000L
+            )
+        )
     }
 }

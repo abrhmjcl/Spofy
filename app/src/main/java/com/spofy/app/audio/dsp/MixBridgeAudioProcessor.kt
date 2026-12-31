@@ -109,6 +109,9 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     var useExternalBridgeSink: Boolean = false
 
     private var pendingBridgeHandoff: BridgeHandoff? = null
+    // Preserves the handed-off edgeKey after ContinuousBridgeAudioSink consumes pendingBridgeHandoff
+    // so ExoPlayer's delayed onMediaItemTransition(AUTO) still applies clipStartBMs instead of resetting to 0.
+    private var lastExternalBridgeEdgeKey: MixEdgeKey? = null
 
     // Guarded by lock when transitioning; read/updated on audio thread in steady state.
     private var anchorFrameOffset: Long = 0L
@@ -142,6 +145,9 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     fun takeBridgeHandoff(): BridgeHandoff? = synchronized(lock) {
         val h = pendingBridgeHandoff
         pendingBridgeHandoff = null
+        if (h != null) {
+            lastExternalBridgeEdgeKey = h.plan.edgeKey
+        }
         h
     }
 
@@ -162,6 +168,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             }
             activePlan = plan
             phase = SplicePhase.ARMED
+            lastExternalBridgeEdgeKey = null
             awaitingNextItem = false
             safetyExhaustedLogged = false
             srcPos44k = 0.0
@@ -199,6 +206,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
             val had = activePlan != null || phase != SplicePhase.IDLE
             activePlan = null
             phase = SplicePhase.IDLE
+            lastExternalBridgeEdgeKey = null
             awaitingNextItem = false
             srcPos44k = 0.0
             xfadeFramesDone = 0
@@ -263,14 +271,26 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
     /**
      * Called when ExoPlayer reports an automatic boundary transition into `MediaItem[1]`.
      * Keeps any tail overshoot or 10 ms micro-crossfade running seamlessly.
-     * Returns `true` only when the transition was actively spliced/overflowing/micro-xfading;
+     * Returns `true` only when the transition was actively spliced/overflowing/micro-xfading
+     * (or already handed off to the external bridge sink for [expectedEdgeKey]);
      * returns `false` if aborted from [SplicePhase.ARMED] or [SplicePhase.IDLE].
      */
-    fun onAutoTransitionIntoNextItem(): Boolean {
+    fun onAutoTransitionIntoNextItem(expectedEdgeKey: MixEdgeKey? = null): Boolean {
         var earlyEofDiag: String? = null
         val wasSpliced: Boolean
         synchronized(lock) {
-            val p = activePlan ?: return false
+            val p = activePlan
+            if (p == null) {
+                val bridgedMatch = expectedEdgeKey != null && (
+                    lastExternalBridgeEdgeKey == expectedEdgeKey ||
+                        pendingBridgeHandoff?.plan?.edgeKey == expectedEdgeKey
+                    )
+                if (bridgedMatch) {
+                    lastExternalBridgeEdgeKey = null
+                    return true
+                }
+                return false
+            }
             pendingAnchorPosMs = null
             when (phase) {
                 SplicePhase.SPLICING_A -> {
@@ -300,7 +320,8 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                 }
                 SplicePhase.ARMED -> {
                     // Song A ended before our frame counter hit trigger (e.g. shortened stream).
-                    wasSpliced = pendingBridgeHandoff != null
+                    wasSpliced = pendingBridgeHandoff != null || (expectedEdgeKey != null && lastExternalBridgeEdgeKey == expectedEdgeKey)
+                    if (wasSpliced) lastExternalBridgeEdgeKey = null
                     activePlan = null
                     phase = SplicePhase.IDLE
                     awaitingNextItem = false
@@ -309,7 +330,8 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                     framesProcessedSinceAnchor = 0L
                 }
                 SplicePhase.IDLE -> {
-                    wasSpliced = pendingBridgeHandoff != null
+                    wasSpliced = pendingBridgeHandoff != null || (expectedEdgeKey != null && lastExternalBridgeEdgeKey == expectedEdgeKey)
+                    if (wasSpliced) lastExternalBridgeEdgeKey = null
                 }
             }
         }
@@ -616,6 +638,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
                         earlyEofDiag = "pairKey=${p.edgeKey.pairKey} remainingMixFrames=${remainingMix.toInt()}"
                     }
                     pendingBridgeHandoff = BridgeHandoff(p, srcPos44k)
+                    lastExternalBridgeEdgeKey = p.edgeKey
                     activePlan = null
                     phase = SplicePhase.IDLE
                     awaitingNextItem = false
@@ -727,6 +750,7 @@ class MixBridgeAudioProcessor : BaseAudioProcessor() {
 class MixBridgeCoordinator(val processor: MixBridgeAudioProcessor) {
     @Volatile var armedPlan: MixSplicePlan? = null
     @Volatile var activeClipOffsetMs: Long = 0L
+    @Volatile var lastExternalSeekMediaId: String? = null
     @Volatile var lastExternalSeekWallMs: Long = 0L
 
     @Volatile var onArmRequested: ((MixSplicePlan) -> Boolean)? = null

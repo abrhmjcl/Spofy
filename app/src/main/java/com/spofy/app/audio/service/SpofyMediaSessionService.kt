@@ -480,7 +480,7 @@ class SpofyMediaSessionService : MediaSessionService() {
                     mediaItem?.mediaId == plan.toTrack.id
                 ) {
                     coordinator.armedPlan = null
-                    val wasSpliced = mixProcessor.onAutoTransitionIntoNextItem()
+                    val wasSpliced = mixProcessor.onAutoTransitionIntoNextItem(plan.edgeKey)
                     if (wasSpliced) {
                         coordinator.activeClipOffsetMs = plan.clipStartBMs
                         Log.d(
@@ -788,6 +788,7 @@ class SpofyMediaSessionService : MediaSessionService() {
             override fun hasPreviousMediaItem(): Boolean = container.canSkipPrevious
 
             override fun seekTo(positionMs: Long) {
+                coordinator.lastExternalSeekMediaId = exoPlayer.currentMediaItem?.mediaId
                 coordinator.lastExternalSeekWallMs = android.os.SystemClock.elapsedRealtime()
                 bridgeSink.cancelBridge()
                 val cancelled = mixProcessor.onUserSeek(positionMs, isSameItem = true)
@@ -799,6 +800,12 @@ class SpofyMediaSessionService : MediaSessionService() {
             }
 
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                val targetMediaId = if (mediaItemIndex in 0 until exoPlayer.mediaItemCount) {
+                    exoPlayer.getMediaItemAt(mediaItemIndex).mediaId
+                } else {
+                    exoPlayer.currentMediaItem?.mediaId
+                }
+                coordinator.lastExternalSeekMediaId = targetMediaId
                 coordinator.lastExternalSeekWallMs = android.os.SystemClock.elapsedRealtime()
                 bridgeSink.cancelBridge()
                 val sameItem = mediaItemIndex == exoPlayer.currentMediaItemIndex
@@ -814,6 +821,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(0L)
                 super.setMediaItem(mediaItem)
             }
@@ -822,6 +831,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(startPositionMs)
                 super.setMediaItem(mediaItem, startPositionMs)
             }
@@ -830,6 +841,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(if (resetPosition) 0L else exoPlayer.currentPosition)
                 super.setMediaItem(mediaItem, resetPosition)
             }
@@ -838,6 +851,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(0L)
                 super.setMediaItems(mediaItems)
             }
@@ -846,6 +861,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(if (resetPosition) 0L else exoPlayer.currentPosition)
                 super.setMediaItems(mediaItems, resetPosition)
             }
@@ -858,6 +875,8 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bridgeSink.cancelBridge()
                 coordinator.armedPlan = null
                 coordinator.activeClipOffsetMs = 0L
+                coordinator.lastExternalSeekMediaId = null
+                coordinator.lastExternalSeekWallMs = 0L
                 mixProcessor.onNewMediaItem(startPositionMs)
                 super.setMediaItems(mediaItems, startIndex, startPositionMs)
             }

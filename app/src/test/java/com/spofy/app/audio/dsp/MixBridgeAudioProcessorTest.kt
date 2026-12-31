@@ -549,4 +549,33 @@ class MixBridgeAudioProcessorTest {
         )
         assertEquals("Silent audio must fall back cleanly to 0.62f", 0.62f, silentFrac, 0.001f)
     }
+
+    @Test
+    fun externalBridgeHandoffKeepsAutoTransitionRecognizedAfterSinkConsumesHandoff() {
+        val proc = MixBridgeAudioProcessor()
+        proc.useExternalBridgeSink = true
+        val fmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        val plan = makePlan(
+            mixTotalFrames44k = 4_000,
+            totalFrames44k = 6_000,
+            triggerPosAMs = 0L,
+            fullDurAMs = 100L,
+            overshootMs = 0L
+        )
+        proc.armPlan(plan)
+        proc.queueInput(pcm16Buffer(3_500, 0))
+        proc.output
+        proc.queueEndOfStream()
+
+        // ContinuousBridgeAudioSink consumes the handoff BEFORE ExoPlayer posts onMediaItemTransition(AUTO).
+        val handoff = proc.takeBridgeHandoff()
+        assertTrue("Expected pending bridge handoff", handoff != null)
+        assertTrue("Must recognize completed bridge handoff for matching edgeKey", proc.onAutoTransitionIntoNextItem(plan.edgeKey))
+        // Second call or mismatched edge must return false (single-use consumption).
+        assertFalse("Already-consumed handoff must not match twice", proc.onAutoTransitionIntoNextItem(plan.edgeKey))
+        assertFalse("Unarmed abort without bridge handoff must stay false", proc.onAutoTransitionIntoNextItem(MixEdgeKey("pl", "other", "b")))
+    }
 }

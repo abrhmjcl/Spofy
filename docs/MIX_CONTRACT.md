@@ -23,7 +23,7 @@ ExoPlayer Decoder (input sr, e.g. 44.1 kHz AAC or 48 kHz Opus)
 - `clipStartFrame44k = wrapFrames - overshootFrames` = start of live Song B item (`clipStartBMs`).
 - **Join gate:** `joinReadyFrame44k = max(clipStartFrame44k, mixTotalFrames44k)`. `XFADE_TO_LIVE` must NOT start before `bridgeSrcPos44k >= joinReadyFrame44k`.
 - **Dry safety tail:** `renderPlaylistTransitionSplice` appends dry Song B frames past `mixTotalFrames44k` (`2.5–3.0 s` when available, including when `overshootMs > 0`) so lag alignment compares **dry Song B vs dry Song B**.
-- `MixBridgeAudioProcessor.onAutoTransitionIntoNextItem()` returns `Boolean`: `false` if aborted from `ARMED`/`IDLE` (never shift `activeClipOffsetMs` or log `singleSinkAutoTransition` on an aborted splice).
+- `MixBridgeAudioProcessor.onAutoTransitionIntoNextItem(expectedEdgeKey)` returns `Boolean`: `false` if aborted from `ARMED`/`IDLE` (never shift `activeClipOffsetMs` or log `singleSinkAutoTransition` on an aborted splice). External bridge handoffs preserve `lastExternalBridgeEdgeKey` across `onQueueEndOfStream()` -> `takeBridgeHandoff()` so delayed `onMediaItemTransition(AUTO)` still commits `clipStartBMs` instead of resetting `activeClipOffsetMs` to `0`.
 
 ## 3. Lag Alignment & Threading Rules
 

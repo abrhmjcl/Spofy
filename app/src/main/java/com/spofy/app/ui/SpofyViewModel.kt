@@ -157,6 +157,46 @@ data class MoreLikeArtistSection(
     val items: List<HomeRecommendationItem>
 )
 
+internal object PlaybackPositionGuard {
+    const val USER_SEEK_GUARD_WINDOW_MS = 1_200L
+    const val SEEK_TARGET_TOLERANCE_MS = 2_000L
+
+    fun isUserSeekGuardActive(
+        activeTrackId: String?,
+        lastSeekTrackId: String?,
+        nowElapsedMs: Long,
+        lastSeekWallMs: Long
+    ): Boolean = activeTrackId != null &&
+        lastSeekTrackId == activeTrackId &&
+        lastSeekWallMs > 0L &&
+        (nowElapsedMs - lastSeekWallMs) in 0L until USER_SEEK_GUARD_WINDOW_MS
+
+    fun resolveSeekAwarePositionMs(
+        rawPosMs: Long,
+        maxKnownDurationMs: Long,
+        activeTrackId: String?,
+        lastSeekTrackId: String?,
+        nowElapsedMs: Long,
+        lastSeekWallMs: Long,
+        lastSeekTargetMs: Long
+    ): Long {
+        val safeRaw = rawPosMs.coerceAtLeast(0L)
+        if (!isUserSeekGuardActive(activeTrackId, lastSeekTrackId, nowElapsedMs, lastSeekWallMs)) {
+            return safeRaw
+        }
+        val clampedTarget = if (maxKnownDurationMs > 0L && maxKnownDurationMs < Long.MAX_VALUE) {
+            lastSeekTargetMs.coerceIn(0L, maxKnownDurationMs)
+        } else {
+            lastSeekTargetMs.coerceAtLeast(0L)
+        }
+        return if (kotlin.math.abs(safeRaw - clampedTarget) > SEEK_TARGET_TOLERANCE_MS) {
+            clampedTarget
+        } else {
+            safeRaw
+        }
+    }
+}
+
 internal object QueueReorderHelper {
     fun moveQueueItem(
         queue: List<TrackEntity>,
@@ -938,8 +978,17 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
     private val detailBackStack = ArrayDeque<SearchUiState>()
     @Volatile private var pendingResumeTrackId: String? = null
     @Volatile private var pendingResumePositionMs: Long? = null
+    private var lastUserSeekTrackId: String? = null
     private var lastUserSeekWallMs: Long = 0L
     private var lastUserSeekTargetMs: Long = 0L
+
+    private fun clearSeekGuard() {
+        lastUserSeekTrackId = null
+        lastUserSeekWallMs = 0L
+        lastUserSeekTargetMs = 0L
+        container.mixBridgeCoordinator.lastExternalSeekMediaId = null
+        container.mixBridgeCoordinator.lastExternalSeekWallMs = 0L
+    }
     @Volatile private var shouldPlayAfterSeek: Boolean = false
     @Volatile private var restoredFromDiskOnly: Boolean = false
     private var isClearing: Boolean = false
@@ -1081,6 +1130,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                     autoQueuedIds.remove(plan.toTrack.id)
                     lastSpliceUiTrackId = plan.toTrack.id
                     lastSpliceUiPosBMs = safePosB
+                    clearSeekGuard()
                     // Always update position before activeTrack so Compose never flashes Song A's timestamp clamped to Song B's duration.
                     _playbackPositionMs.value = safePosB
                     _activeTrack.value = plan.toTrack
@@ -1133,6 +1183,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                 lastPolledProgressMs = livePosB
                 lastPolledProgressWallMs = SystemClock.elapsedRealtime()
                 suspectJumpCount = 0
+                clearSeekGuard()
                 _playbackPositionMs.value = livePosB
                 if (!alreadySwitched) {
                     trackPlayStartedWallMs = System.currentTimeMillis()
@@ -1352,6 +1403,21 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                                 refreshSignalPath()
                             }
                             Player.STATE_ENDED -> {
+                                val endedMediaId = ctrl.currentMediaItem?.mediaId
+                                val activeId = _activeTrack.value?.id
+                                if (activeId != null && endedMediaId != null && endedMediaId != activeId) {
+                                    Log.w(
+                                        "SpofyPosAudit",
+                                        "ignoredStaleStateEnded activeId=$activeId mediaId=$endedMediaId pos=${ctrl.currentPosition} dur=${ctrl.duration}"
+                                    )
+                                    return
+                                }
+                                Log.d(
+                                    "SpofyPosAudit",
+                                    "stateEnded id=$activeId pos=${ctrl.currentPosition} dur=${ctrl.duration} " +
+                                        "clipOff=${container.mixBridgeCoordinator.activeClipOffsetMs} " +
+                                        "seekAgeMs=${if (lastUserSeekWallMs > 0L) SystemClock.elapsedRealtime() - lastUserSeekWallMs else -1L}"
+                                )
                                 if (isStudioPreviewContinuingOnExo) {
                                     isStudioPreviewContinuingOnExo = false
                                     playbackStore.dispatch(PlaybackEvent.Pause)
@@ -2536,6 +2602,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         lastSpliceUiTrackId = null
         lastSpliceUiPosBMs = -1L
         lastSpliceUiPosAMs = -1L
+        lastPolledProgressTrackId = null
+        lastPolledProgressMs = -1L
+        lastPolledProgressWallMs = 0L
+        suspectJumpCount = 0
+        clearSeekGuard()
         autoRecoveredTrackId = null
         autoRecoverAttempts = 0
         autoRecoverAnchorPosMs = -1L
@@ -2943,6 +3014,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         lastSpliceUiTrackId = null
         lastSpliceUiPosBMs = -1L
         lastSpliceUiPosAMs = -1L
+        lastUserSeekTrackId = _activeTrack.value?.id
         lastUserSeekTargetMs = safeTarget
         lastUserSeekWallMs = SystemClock.elapsedRealtime()
         lastPolledProgressTrackId = _activeTrack.value?.id
@@ -3184,6 +3256,11 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
         lastSpliceUiTrackId = null
         lastSpliceUiPosBMs = -1L
         lastSpliceUiPosAMs = -1L
+        lastPolledProgressTrackId = null
+        lastPolledProgressMs = -1L
+        lastPolledProgressWallMs = 0L
+        suspectJumpCount = 0
+        clearSeekGuard()
         if (!fromCompletion) {
             _playbackPositionMs.value = 0L
             abortPlaylistMixBridge("manual_next")
@@ -3717,10 +3794,12 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         if (overlapActive) {
                             val clampedProg = spliceSnap.mixProgress.coerceIn(0f, 1f)
                             val curMix = _mixArtworkState.value
+                            val crossedPromote = (curMix.progress < sp.artworkPromoteFrac) != (clampedProg < sp.artworkPromoteFrac)
                             if (!curMix.isActive ||
                                 curMix.fromTrackId != sp.fromTrackId ||
                                 curMix.toTrack?.id != sp.toTrack.id ||
-                                abs(clampedProg - curMix.progress) >= 0.005f ||
+                                crossedPromote ||
+                                abs(clampedProg - curMix.progress) >= 0.04f ||
                                 curMix.promoteThresholdFrac != sp.artworkPromoteFrac
                             ) {
                                 _mixArtworkState.value = MixArtworkState(
@@ -3753,6 +3832,7 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                             autoQueuedIds.remove(sp.toTrack.id)
                             lastSpliceUiTrackId = sp.toTrack.id
                             lastSpliceUiPosBMs = safePosB
+                            clearSeekGuard()
                             _playbackPositionMs.value = safePosB
                             _activeTrack.value = sp.toTrack
                             persistLastPlayed(sp.toTrack.id, safePosB, force = true)
@@ -3809,18 +3889,32 @@ class SpofyViewModel(application: Application) : AndroidViewModel(application) {
                         clipOffset + rawCtrlPos
                     }
                     val nowElapsed = SystemClock.elapsedRealtime()
-                    val justUserSeeked = (nowElapsed - lastUserSeekWallMs) < 1_200L
-                    val justExternalSeeked = (nowElapsed - container.mixBridgeCoordinator.lastExternalSeekWallMs) < 1_200L
-                    val justSeeked = justUserSeeked || justExternalSeeked
-                    val rawOrSeekPos = if (justUserSeeked && abs(rawPos - lastUserSeekTargetMs) > 2_000L) {
-                        lastUserSeekTargetMs
-                    } else {
-                        rawPos
-                    }
-                    // Guard backward buffer lag, post-handoff EOF spikes (4.5s window), and impossible non-seek forward spikes.
-                    val floorMs = lastHandoffMonotonicFloorMs
                     val maxKnownDur = (ctrlDur.takeIf { it > 0L }?.let { clipOffset + it } ?: model.durationMs)
                         .takeIf { it > 0L } ?: Long.MAX_VALUE
+                    val justUserSeeked = PlaybackPositionGuard.isUserSeekGuardActive(
+                        activeTrackId = activeTrackId,
+                        lastSeekTrackId = lastUserSeekTrackId,
+                        nowElapsedMs = nowElapsed,
+                        lastSeekWallMs = lastUserSeekWallMs
+                    )
+                    val justExternalSeeked = PlaybackPositionGuard.isUserSeekGuardActive(
+                        activeTrackId = activeTrackId,
+                        lastSeekTrackId = container.mixBridgeCoordinator.lastExternalSeekMediaId,
+                        nowElapsedMs = nowElapsed,
+                        lastSeekWallMs = container.mixBridgeCoordinator.lastExternalSeekWallMs
+                    )
+                    val justSeeked = justUserSeeked || justExternalSeeked
+                    val rawOrSeekPos = PlaybackPositionGuard.resolveSeekAwarePositionMs(
+                        rawPosMs = rawPos,
+                        maxKnownDurationMs = maxKnownDur,
+                        activeTrackId = activeTrackId,
+                        lastSeekTrackId = lastUserSeekTrackId,
+                        nowElapsedMs = nowElapsed,
+                        lastSeekWallMs = lastUserSeekWallMs,
+                        lastSeekTargetMs = lastUserSeekTargetMs
+                    )
+                    // Guard backward buffer lag, post-handoff EOF spikes (4.5s window), and impossible non-seek forward spikes.
+                    val floorMs = lastHandoffMonotonicFloorMs
                     val candidatePos = if (floorMs >= 0L && _activeTrack.value?.id == lastHandoffMonotonicTrackId) {
                         val ageMs = (nowElapsed - lastHandoffMonotonicWallMs).coerceAtLeast(0L)
                         val maxPlausiblePos = floorMs + ageMs + 1_500L
