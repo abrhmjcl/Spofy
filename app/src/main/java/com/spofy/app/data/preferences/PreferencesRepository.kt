@@ -68,8 +68,16 @@ data class UserPreferences(
     val savedAlbums: List<SavedAlbum> = emptyList(),
     val offlineTrackOrder: List<String> = emptyList(),
     val lastPlayedTrackId: String? = null,
-    val lastPlayedPositionMs: Long = 0L
-)
+    val lastPlayedPositionMs: Long = 0L,
+    val lastPlayedPlaylistId: String? = null,
+    val lastPlayedAutomixPlaylistId: String? = null,
+    val navbarStyle: Int = NAVBAR_STYLE_CLASSIC
+) {
+    companion object {
+        const val NAVBAR_STYLE_CLASSIC = 0
+        const val NAVBAR_STYLE_COMPACT_DOCK = 1
+    }
+}
 
 class PreferencesRepository(private val context: Context) {
     private object Keys {
@@ -97,6 +105,9 @@ class PreferencesRepository(private val context: Context) {
         val OFFLINE_TRACK_ORDER = stringPreferencesKey("offline_track_order_json")
         val LAST_PLAYED_TRACK_ID = stringPreferencesKey("last_played_track_id")
         val LAST_PLAYED_POSITION_MS = longPreferencesKey("last_played_position_ms")
+        val LAST_PLAYED_PLAYLIST_ID = stringPreferencesKey("last_played_playlist_id")
+        val LAST_PLAYED_AUTOMIX_PLAYLIST_ID = stringPreferencesKey("last_played_automix_playlist_id")
+        val NAVBAR_STYLE = intPreferencesKey("navbar_style")
     }
 
     val preferences: Flow<UserPreferences> = context.spofyDataStore.data
@@ -141,7 +152,12 @@ class PreferencesRepository(private val context: Context) {
             savedAlbums = decodeSavedAlbums(prefs[Keys.SAVED_ALBUMS]),
             offlineTrackOrder = decodeStringList(prefs[Keys.OFFLINE_TRACK_ORDER]),
             lastPlayedTrackId = prefs[Keys.LAST_PLAYED_TRACK_ID]?.trim()?.takeIf { it.isNotBlank() },
-            lastPlayedPositionMs = (prefs[Keys.LAST_PLAYED_POSITION_MS] ?: 0L).coerceAtLeast(0L)
+            lastPlayedPositionMs = (prefs[Keys.LAST_PLAYED_POSITION_MS] ?: 0L).coerceAtLeast(0L),
+            lastPlayedPlaylistId = prefs[Keys.LAST_PLAYED_PLAYLIST_ID]?.trim()?.takeIf { it.isNotBlank() },
+            lastPlayedAutomixPlaylistId = prefs[Keys.LAST_PLAYED_AUTOMIX_PLAYLIST_ID]?.trim()?.takeIf { it.isNotBlank() },
+            navbarStyle = (prefs[Keys.NAVBAR_STYLE] ?: UserPreferences.NAVBAR_STYLE_CLASSIC)
+                .takeIf { it == UserPreferences.NAVBAR_STYLE_CLASSIC || it == UserPreferences.NAVBAR_STYLE_COMPACT_DOCK }
+                ?: UserPreferences.NAVBAR_STYLE_CLASSIC
         )
     }
 
@@ -208,21 +224,10 @@ class PreferencesRepository(private val context: Context) {
         context.spofyDataStore.edit { it[Keys.CACHE_QUOTA_BYTES] = safe }
     }
 
-    suspend fun setAutomix(enabled: Boolean, blendSec: Int) {
-        context.spofyDataStore.edit {
-            it[Keys.AUTOMIX_ENABLED] = enabled
-            it[Keys.AUTOMIX_BLEND_SEC] = blendSec.coerceIn(4, 24)
-        }
-    }
-
     suspend fun setPlaylistAutoplay(enabled: Boolean) {
         context.spofyDataStore.edit {
             it[Keys.PLAYLIST_AUTOPLAY_ENABLED] = enabled
         }
-    }
-
-    suspend fun setCrossfadeCurve(curve: CrossfadeCurve) {
-        context.spofyDataStore.edit { it[Keys.CROSSFADE_CURVE] = curve.name }
     }
 
     suspend fun setVocalReductionPercent(percent: Int) {
@@ -375,14 +380,40 @@ class PreferencesRepository(private val context: Context) {
         context.spofyDataStore.edit { it[Keys.OFFLINE_TRACK_ORDER] = arr.toString() }
     }
 
-    suspend fun saveLastPlayedState(trackId: String, positionMs: Long) {
+    suspend fun saveLastPlayedState(
+        trackId: String,
+        positionMs: Long,
+        playlistId: String? = null,
+        automixPlaylistId: String? = null
+    ) {
         val cleanId = trackId.trim().take(128)
         if (cleanId.isBlank()) return
         val safePos = positionMs.coerceAtLeast(0L)
+        val cleanPlId = playlistId?.trim()?.takeIf { it.isNotBlank() }?.take(128)
+        val cleanMixId = automixPlaylistId?.trim()?.takeIf { it.isNotBlank() }?.take(128)
         context.spofyDataStore.edit {
             it[Keys.LAST_PLAYED_TRACK_ID] = cleanId
             it[Keys.LAST_PLAYED_POSITION_MS] = safePos
+            if (cleanPlId != null) {
+                it[Keys.LAST_PLAYED_PLAYLIST_ID] = cleanPlId
+            } else {
+                it.remove(Keys.LAST_PLAYED_PLAYLIST_ID)
+            }
+            if (cleanMixId != null) {
+                it[Keys.LAST_PLAYED_AUTOMIX_PLAYLIST_ID] = cleanMixId
+            } else {
+                it.remove(Keys.LAST_PLAYED_AUTOMIX_PLAYLIST_ID)
+            }
         }
+    }
+
+    suspend fun setNavbarStyle(style: Int) {
+        val safe = if (style == UserPreferences.NAVBAR_STYLE_COMPACT_DOCK) {
+            UserPreferences.NAVBAR_STYLE_COMPACT_DOCK
+        } else {
+            UserPreferences.NAVBAR_STYLE_CLASSIC
+        }
+        context.spofyDataStore.edit { it[Keys.NAVBAR_STYLE] = safe }
     }
 
     private fun decodeStringList(raw: String?): List<String> {

@@ -2587,6 +2587,7 @@ fun PlaylistDetailOverlay(
     bottomReserve: Dp,
     profileName: String = "Spofy",
     transitionsMap: Map<String, PlaylistTransitionEntity> = emptyMap(),
+    isMixContextActive: Boolean = false,
     onlineAddResults: List<TrackEntity> = emptyList(),
     onlineAddLoading: Boolean = false,
     recommendedTracks: List<TrackEntity> = emptyList(),
@@ -2595,6 +2596,7 @@ fun PlaylistDetailOverlay(
     onClearOnlineSearch: () -> Unit = {},
     onLoadRecommendations: (Boolean) -> Unit = {},
     onToggleMixMode: (String) -> Unit = {},
+    onEnsurePlaylistMixActive: (String, List<TrackEntity>, Int) -> Unit = { _, _, _ -> },
     onSortByBpmKey: (String) -> Unit = {},
     onOpenTransitionEditor: (
         playlistId: String,
@@ -3428,8 +3430,20 @@ fun PlaylistDetailOverlay(
                         size = 56.dp,
                         onClick = {
                             if (tracksList.isNotEmpty()) {
-                                if (isPlaylistActive) onTogglePlayPause()
-                                else onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec, playlistId)
+                                when (
+                                    com.spofy.app.core.queue.PlaylistPlaybackHelper.resolveMixedFabAction(
+                                        isPlaylistActive = isPlaylistActive,
+                                        isMixModeEnabled = isMixedMode,
+                                        isMixContextActive = isMixContextActive
+                                    )
+                                ) {
+                                    com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.TOGGLE_PLAY_PAUSE ->
+                                        onTogglePlayPause()
+                                    com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.ATTACH_MIX_LIVE ->
+                                        onEnsurePlaylistMixActive(playlistId, tracksList, blendSec)
+                                    com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.PLAY_FROM_START ->
+                                        onPlayTrack(tracksList.first(), tracksList, playlistId, blendSec, playlistId)
+                                }
                             }
                         }
                     )

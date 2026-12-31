@@ -269,4 +269,80 @@ class VerifiedBugRegressionTest {
             )
         )
     }
+
+    @Test
+    fun userPreferencesDefaultsToClassicNavbarAndNullablePlaylistContext() {
+        val prefs = com.spofy.app.data.preferences.UserPreferences()
+        assertEquals(com.spofy.app.data.preferences.UserPreferences.NAVBAR_STYLE_CLASSIC, prefs.navbarStyle)
+        assertEquals(0, com.spofy.app.data.preferences.UserPreferences.NAVBAR_STYLE_CLASSIC)
+        assertEquals(1, com.spofy.app.data.preferences.UserPreferences.NAVBAR_STYLE_COMPACT_DOCK)
+        assertEquals(null, prefs.lastPlayedPlaylistId)
+        assertEquals(null, prefs.lastPlayedAutomixPlaylistId)
+    }
+
+    @Test
+    fun mixedFabAttachesMixLiveWhenActiveSongIsUnbound() {
+        assertEquals(
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.PLAY_FROM_START,
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.resolveMixedFabAction(
+                isPlaylistActive = false,
+                isMixModeEnabled = true,
+                isMixContextActive = false
+            )
+        )
+        assertEquals(
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.ATTACH_MIX_LIVE,
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.resolveMixedFabAction(
+                isPlaylistActive = true,
+                isMixModeEnabled = true,
+                isMixContextActive = false
+            )
+        )
+        assertEquals(
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.TOGGLE_PLAY_PAUSE,
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.resolveMixedFabAction(
+                isPlaylistActive = true,
+                isMixModeEnabled = true,
+                isMixContextActive = true
+            )
+        )
+        assertEquals(
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.MixedFabAction.TOGGLE_PLAY_PAUSE,
+            com.spofy.app.core.queue.PlaylistPlaybackHelper.resolveMixedFabAction(
+                isPlaylistActive = true,
+                isMixModeEnabled = false,
+                isMixContextActive = false
+            )
+        )
+    }
+
+    @Test
+    fun compactDockMotionSlidesHomeAndSearchMonotonicallyBetweenSlots() {
+        val fullW = 380f
+        val circle = 62f
+        val pad = 6f
+        val exp = com.spofy.app.core.design.CompactDockMotion.evaluate(1f, fullW, circle, pad)
+        val midIcons = com.spofy.app.core.design.CompactDockMotion.evaluate(0.70f, fullW, circle, pad)
+        val seated = com.spofy.app.core.design.CompactDockMotion.evaluate(0.44f, fullW, circle, pad)
+        val col = com.spofy.app.core.design.CompactDockMotion.evaluate(0f, fullW, circle, pad)
+
+        // Expanded endpoints match 3-tab navbar centers; collapsed endpoints match 62dp side circles.
+        assertEquals(pad + (fullW - pad * 2f) / 6f, exp.homeCenterX, 0.01f)
+        assertEquals(fullW / 2f, exp.searchCenterX, 0.01f)
+        assertEquals(circle / 2f, col.homeCenterX, 0.01f)
+        assertEquals(fullW - circle / 2f, col.searchCenterX, 0.01f)
+
+        // Home glides monotonically left and Search glides monotonically right ahead of mini-player drop.
+        assertTrue(exp.homeCenterX > midIcons.homeCenterX && midIcons.homeCenterX > seated.homeCenterX)
+        assertTrue(exp.searchCenterX < midIcons.searchCenterX && midIcons.searchCenterX < seated.searchCenterX)
+        assertEquals(col.homeCenterX, seated.homeCenterX, 0.01f)
+        assertEquals(col.searchCenterX, seated.searchCenterX, 0.01f)
+
+        // Koleksi/labels exit early and side circles don't collide with mini-player descent.
+        assertEquals(1f, exp.earlyOutAlpha, 0.001f)
+        assertEquals(0f, midIcons.earlyOutAlpha, 0.001f)
+        assertEquals(0f, exp.miniCollapseT, 0.001f)
+        assertTrue(seated.miniCollapseT < 0.25f)
+        assertEquals(1f, col.miniCollapseT, 0.001f)
+    }
 }

@@ -337,7 +337,14 @@ class SpofyMediaSessionService : MediaSessionService() {
                             exoPlayer.play()
                             container.activePlaybackContext = liveCtx.copy(activeTrackId = resolved.track.id)
                             withContext(Dispatchers.IO) {
-                                runCatching { container.preferences.saveLastPlayedState(resolved.track.id, 0L) }
+                                runCatching {
+                                    container.preferences.saveLastPlayedState(
+                                        trackId = resolved.track.id,
+                                        positionMs = 0L,
+                                        playlistId = liveCtx.playlistId,
+                                        automixPlaylistId = liveCtx.automixPlaylistId
+                                    )
+                                }
                             }
                             Log.d("SpofyMixAudit", "bgTrackSwitch to=${resolved.track.id} attempt=$attempts")
                             return@launch
@@ -392,7 +399,14 @@ class SpofyMediaSessionService : MediaSessionService() {
                 bgErrorRetriedTrackId = null
                 val posB = plan.clipStartBMs.coerceAtLeast(0L)
                 serviceScope.launch(Dispatchers.IO) {
-                    runCatching { container.preferences.saveLastPlayedState(plan.toTrack.id, posB) }
+                    runCatching {
+                        container.preferences.saveLastPlayedState(
+                            trackId = plan.toTrack.id,
+                            positionMs = posB,
+                            playlistId = ctx.playlistId,
+                            automixPlaylistId = ctx.automixPlaylistId
+                        )
+                    }
                 }
                 Log.d(
                     "SpofyMixAudit",

@@ -49,13 +49,6 @@ object DspMathEngine {
         }
     }
 
-    /** BR-05: Clamp 5-band EQ gains to [-12.0, +12.0] dB */
-    fun clampEqBands(gainsDb: FloatArray): FloatArray =
-        FloatArray(5) { i ->
-            val v = gainsDb.getOrElse(i) { 0f }
-            (if (v.isFinite()) v else 0f).coerceIn(-12f, 12f)
-        }
-
     /** BR-06: Smooth soft-knee tanh limiter C1-continuous through threshold, bounded <= -0.3 dBFS (0.966f) */
     fun applySoftLimiter(sample: Float): Float {
         if (!sample.isFinite()) return 0f

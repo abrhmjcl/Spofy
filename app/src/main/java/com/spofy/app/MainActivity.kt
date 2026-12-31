@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +48,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -83,6 +85,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -91,6 +95,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -154,9 +160,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.spofy.app.core.design.CompactDockMotion
 import com.spofy.app.core.design.LocalIsOverlayCoveringMainContent
 import com.spofy.app.core.design.LocalIsPlaybackPlaying
 import com.spofy.app.core.design.LocalReduceMotion
@@ -167,6 +175,7 @@ import com.spofy.app.core.state.PlaybackLifecycleState
 import com.spofy.app.core.state.PlaybackSessionModel
 import com.spofy.app.data.db.OfflineStatus
 import com.spofy.app.data.db.TrackEntity
+import com.spofy.app.data.preferences.UserPreferences
 import com.spofy.app.ui.LyricsUiState
 import com.spofy.app.ui.PlaylistAddPolicy
 import com.spofy.app.ui.SpofyViewModel
@@ -441,6 +450,8 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                     isDrawerOpen = drawerState.targetValue == DrawerValue.Open || drawerState.currentValue == DrawerValue.Open,
                     profileName = prefs.profileName,
                     profileAvatarPath = prefs.profileAvatarPath,
+                    navbarStyle = prefs.navbarStyle,
+                    onSelectNavbarStyle = viewModel::setNavbarStyle,
                     onViewProfile = {
                         scope.launch { drawerState.close() }
                         showProfileOverlay = true
@@ -1062,6 +1073,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                         val renderPlaylistId = selectedPlaylistId ?: if (showPlaylistNow) lastOverlayPlaylistId else null
                         if (showPlaylistNow && renderPlaylistId != null) {
                             val selectedPlaylistTransitions by viewModel.selectedPlaylistTransitions.collectAsStateWithLifecycle()
+                            val activeMixPlaylistIdOverlay by viewModel.activePlaylistAutomixId.collectAsStateWithLifecycle()
                             val studioSearchResults by viewModel.studioSearchResults.collectAsStateWithLifecycle()
                             val studioSearchLoading by viewModel.studioSearchLoading.collectAsStateWithLifecycle()
                             val playlistRecommendations by viewModel.playlistRecommendations.collectAsStateWithLifecycle()
@@ -1076,6 +1088,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                 bottomReserve = bottomReserve,
                                 profileName = prefs.profileName,
                                 transitionsMap = selectedPlaylistTransitions,
+                                isMixContextActive = activeMixPlaylistIdOverlay == renderPlaylistId,
                                 onlineAddResults = studioSearchResults,
                                 onlineAddLoading = studioSearchLoading,
                                 recommendedTracks = playlistRecommendations,
@@ -1092,6 +1105,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     )
                                 },
                                 onToggleMixMode = viewModel::togglePlaylistMixMode,
+                                onEnsurePlaylistMixActive = viewModel::ensurePlaylistMixActive,
                                 onSortByBpmKey = viewModel::sortPlaylistByBpmKey,
                                 onOpenTransitionEditor = viewModel::openPlaylistTransitionEditor,
                                 onShowMessage = viewModel::showBanner,
@@ -1220,6 +1234,7 @@ private fun SpofyAppShell(viewModel: SpofyViewModel) {
                                     positionMsFlow = viewModel.playbackPositionMs,
                                     lyricsState = lyricsState,
                                     bluetoothOffsetMs = bluetoothOffsetMs,
+                                    navbarStyle = prefs.navbarStyle,
                                     reduceMotion = reduceMotion,
                                     tickersActive = dockTickersActive,
                                     expandProgressState = dockExpandAnim.asState(),
@@ -2104,6 +2119,8 @@ private fun SpofyDrawerContent(
     isDrawerOpen: Boolean,
     profileName: String,
     profileAvatarPath: String? = null,
+    navbarStyle: Int = UserPreferences.NAVBAR_STYLE_CLASSIC,
+    onSelectNavbarStyle: (Int) -> Unit = {},
     onViewProfile: () -> Unit,
     onRecentPlayed: () -> Unit,
     onOpenStats: () -> Unit,
@@ -2190,6 +2207,113 @@ private fun SpofyDrawerContent(
         DrawerActionRow(0, drawerProgress.asState(), reduceMotion, Icons.Rounded.History, "Baru Diputar", onRecentPlayed)
         DrawerActionRow(1, drawerProgress.asState(), reduceMotion, Icons.AutoMirrored.Rounded.TrendingUp, "Statistik Mendengarkan", onOpenStats)
         DrawerActionRow(2, drawerProgress.asState(), reduceMotion, Icons.Rounded.Settings, "Pengaturan", onOpenSettings)
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = colors.divider,
+            modifier = Modifier
+                .padding(vertical = 10.dp)
+                .graphicsLayer {
+                    alpha = (drawerProgress.value / 0.45f).coerceIn(0f, 1f)
+                }
+        )
+
+        Text(
+            text = "Gaya Navigasi",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textSecondary,
+            modifier = Modifier
+                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .graphicsLayer {
+                    alpha = (drawerProgress.value / 0.55f).coerceIn(0f, 1f)
+                }
+        )
+
+        Column(modifier = Modifier.selectableGroup()) {
+            DrawerNavbarRadioRow(
+                orderIndex = 3,
+                progress = drawerProgress.asState(),
+                reduceMotion = reduceMotion,
+                title = "Klasik (Piringan)",
+                subtitle = "Navbar geser dan piringan album berputar",
+                selected = navbarStyle == UserPreferences.NAVBAR_STYLE_CLASSIC,
+                onClick = { onSelectNavbarStyle(UserPreferences.NAVBAR_STYLE_CLASSIC) }
+            )
+            DrawerNavbarRadioRow(
+                orderIndex = 4,
+                progress = drawerProgress.asState(),
+                reduceMotion = reduceMotion,
+                title = "Ringkas (Dock)",
+                subtitle = "Home, mini-player, dan Cari satu baris",
+                selected = navbarStyle == UserPreferences.NAVBAR_STYLE_COMPACT_DOCK,
+                onClick = { onSelectNavbarStyle(UserPreferences.NAVBAR_STYLE_COMPACT_DOCK) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerNavbarRadioRow(
+    orderIndex: Int,
+    progress: androidx.compose.runtime.State<Float>,
+    reduceMotion: Boolean,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .graphicsLayer {
+                if (reduceMotion) {
+                    alpha = 1f
+                    translationX = 0f
+                } else {
+                    val start = (0.07f * orderIndex).coerceAtMost(0.35f)
+                    val p = ((progress.value - start) / 0.50f).coerceIn(0f, 1f)
+                    val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+                    alpha = eased
+                    translationX = -(1f - eased) * 28.dp.toPx()
+                }
+            }
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = Role.RadioButton
+            )
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = colors.accentPrimary,
+                unselectedColor = colors.textSecondary
+            )
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -2248,6 +2372,7 @@ private fun LiquidMorphingBottomDock(
     positionMsFlow: StateFlow<Long>,
     lyricsState: LyricsUiState,
     bluetoothOffsetMs: Int,
+    navbarStyle: Int = UserPreferences.NAVBAR_STYLE_CLASSIC,
     reduceMotion: Boolean,
     tickersActive: Boolean,
     expandProgressState: androidx.compose.runtime.State<Float>,
@@ -2261,9 +2386,7 @@ private fun LiquidMorphingBottomDock(
 ) {
     val colors = LocalSpofyColors.current
     val density = LocalDensity.current
-    val navHeightPx = with(density) { 64.dp.roundToPx() }
-    val gapPx = with(density) { 8.dp.roundToPx() }
-    val puckSizePx = with(density) { 64.dp.roundToPx() }
+    val isCompactDockStyle = navbarStyle == UserPreferences.NAVBAR_STYLE_COMPACT_DOCK
     val hasTrack = activeTrack != null
 
     val duration = if (activeTrack != null) {
@@ -2275,8 +2398,8 @@ private fun LiquidMorphingBottomDock(
 
     // Continuous vinyl rotation for collapsed circular puck; freezes at exact angle when paused
     // and preserves angle across scroll expand/collapse and recompositions.
-    val isPuckCollapsed by remember {
-        derivedStateOf { expandProgressState.value < 0.35f }
+    val isPuckCollapsed by remember(isCompactDockStyle) {
+        derivedStateOf { !isCompactDockStyle && expandProgressState.value < 0.35f }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, artworkRotationState, isPlaying, hasTrack, tickersActive, reduceMotion, isPuckCollapsed) {
@@ -2321,35 +2444,72 @@ private fun LiquidMorphingBottomDock(
         derivedStateOf { tickersActive && expandProgressState.value > 0.92f }
     }
 
+    if (isCompactDockStyle && activeTrack != null) {
+        CompactMorphingBottomDockContent(
+            selectedTab = selectedTab,
+            activeTrack = activeTrack,
+            playbackState = playbackState,
+            positionMsFlow = positionMsFlow,
+            lyricsState = lyricsState,
+            bluetoothOffsetMs = bluetoothOffsetMs,
+            reduceMotion = reduceMotion,
+            tickersActive = tickersActive,
+            expandProgressState = expandProgressState,
+            hazeState = hazeState,
+            onSelectTab = onSelectTab,
+            onOpenNowPlaying = onOpenNowPlaying,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipPrev = onSkipPrev,
+            onSkipNext = onSkipNext
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (hasTrack) 136.dp else 64.dp)
     ) {
         val compactReservePx = with(density) { 72.dp.roundToPx() }
-        // Single navbar instance shrinks smoothly in layout phase (zero double-tab ghosting or flicker).
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val p = if (hasActiveTrack) expandProgressState.value.coerceIn(0f, 1f) else 1f
-                    val endTrimPx = (compactReservePx * (1f - p)).roundToInt().coerceIn(0, compactReservePx)
-                    val navWidth = (constraints.maxWidth - endTrimPx).coerceAtLeast(1)
-                    val placeable = measurable.measure(
-                        constraints.copy(minWidth = navWidth, maxWidth = navWidth)
-                    )
-                    layout(constraints.maxWidth, placeable.height) {
-                        placeable.placeRelative(0, 0)
+        // Single navbar instance: shrinks horizontally in Classic mode, fades smoothly into compact row in Compact Dock mode.
+        val isExpandedNavVisible by remember(isCompactDockStyle, hasActiveTrack) {
+            derivedStateOf { !isCompactDockStyle || !hasActiveTrack || expandProgressState.value > 0.01f }
+        }
+        if (isExpandedNavVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val p = if (hasActiveTrack && !isCompactDockStyle) expandProgressState.value.coerceIn(0f, 1f) else 1f
+                        val endTrimPx = (compactReservePx * (1f - p)).roundToInt().coerceIn(0, compactReservePx)
+                        val navWidth = (constraints.maxWidth - endTrimPx).coerceAtLeast(1)
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = navWidth, maxWidth = navWidth)
+                        )
+                        layout(constraints.maxWidth, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
                     }
-                }
-        ) {
-            FloatingGlassBottomNavBar(
-                selectedTab = selectedTab,
-                reduceMotion = reduceMotion,
-                hazeState = hazeState,
-                onSelectTab = onSelectTab
-            )
+                    .graphicsLayer {
+                        if (isCompactDockStyle && hasActiveTrack) {
+                            val p = expandProgressState.value.coerceIn(0f, 1f)
+                            val a = ((p - 0.15f) / 0.55f).coerceIn(0f, 1f)
+                            alpha = a
+                            translationY = (1f - a) * 14.dp.toPx()
+                            val s = 0.94f + 0.06f * a
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+            ) {
+                FloatingGlassBottomNavBar(
+                    selectedTab = selectedTab,
+                    reduceMotion = reduceMotion,
+                    hazeState = hazeState,
+                    onSelectTab = onSelectTab
+                )
+            }
         }
 
         if (activeTrack != null) {
@@ -2514,8 +2674,8 @@ private fun LiquidMorphingBottomDock(
                 }
             }
 
-            // Fixed-size 64dp spinning vinyl puck with progress ring beside compact navbar
-            if (isPuckVisible) {
+            if (!isCompactDockStyle && isPuckVisible) {
+                // Fixed-size 64dp spinning vinyl puck with progress ring beside compact navbar
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -2580,6 +2740,558 @@ private fun LiquidMorphingBottomDock(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Option 2 (Compact Dock) single-layer morph: Home and Search icons physically glide between
+ * the expanded 3-tab navbar slots and the collapsed left/right circular dock buttons while the
+ * single mini-player capsule descends between them. Zero duplicate icons or fade ghosting.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun CompactMorphingBottomDockContent(
+    selectedTab: SpofyTab,
+    activeTrack: TrackEntity,
+    playbackState: PlaybackSessionModel,
+    positionMsFlow: StateFlow<Long>,
+    lyricsState: LyricsUiState,
+    bluetoothOffsetMs: Int,
+    reduceMotion: Boolean,
+    tickersActive: Boolean,
+    expandProgressState: androidx.compose.runtime.State<Float>,
+    hazeState: HazeState?,
+    onSelectTab: (SpofyTab) -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit
+) {
+    val colors = LocalSpofyColors.current
+    val density = LocalDensity.current
+    val glassHazeStyle = rememberLiquidGlassHazeStyle(colors)
+    val capsuleShape = remember { RoundedCornerShape(32.dp) }
+    val tabs = SpofyTab.entries
+    val animatedIdxState = animateFloatAsState(
+        targetValue = selectedTab.ordinal.toFloat(),
+        animationSpec = if (reduceMotion) tween(1) else tween(
+            durationMillis = 175,
+            easing = FastOutSlowInEasing
+        ),
+        label = "CompactNavDropletIndex"
+    )
+
+    val duration = playbackState.durationMs.coerceAtLeast(activeTrack.durationMs).coerceAtLeast(1L)
+    val isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING
+    val isBuffering = playbackState.state == PlaybackLifecycleState.BUFFERING
+    val isError = playbackState.state == PlaybackLifecycleState.ERROR
+
+    val showExpandedPill by remember {
+        derivedStateOf { expandProgressState.value > 0.54f }
+    }
+    val showSideCircles by remember {
+        derivedStateOf { expandProgressState.value < 0.64f }
+    }
+    val showLibraryTab by remember {
+        derivedStateOf { expandProgressState.value > 0.70f }
+    }
+    val showSkipControls by remember {
+        derivedStateOf { expandProgressState.value > 0.38f }
+    }
+    val marqueeActive by remember(tickersActive) {
+        derivedStateOf { tickersActive && expandProgressState.value > 0.96f }
+    }
+
+    val circlePx = with(density) { 62.dp.toPx() }
+    val navPadXPx = with(density) { 6.dp.toPx() }
+    val gapPx = with(density) { 8.dp.toPx() }
+    val totalHeightPx = with(density) { 136.dp.toPx() }
+    val miniCollapsedHeightPx = with(density) { 62.dp.toPx() }
+    val miniExpandedHeightPx = with(density) { 64.dp.toPx() }
+    val miniTopCollapsedPx = totalHeightPx - miniCollapsedHeightPx
+    val skipBtnWidthPx = with(density) { 36.dp.toPx() }
+    val labelLiftPx = with(density) { 8.dp.toPx() }
+    val labelDropPx = with(density) { 12.dp.toPx() }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(136.dp)
+    ) {
+        val fullW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val innerNavW = (fullW - navPadXPx * 2f).coerceAtLeast(1f)
+        val tabW = innerNavW / 3f
+        val tabWDp = with(density) { tabW.toDp() }
+        val expandedLibraryLeftPx = navPadXPx + tabW * 2f
+        val homeSelected = selectedTab == SpofyTab.HOME
+        val searchSelected = selectedTab == SpofyTab.SEARCH
+        val librarySelected = selectedTab == SpofyTab.LIBRARY
+
+        // Layer 1a: Expanded full-width navbar glass shell (dissolves cleanly as Home/Search split out).
+        if (showExpandedPill) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .graphicsLayer {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        alpha = f.navPillAlpha
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (hazeState != null) {
+                            Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                                inputScale = HazeInputScale.Fixed(0.25f)
+                            }
+                        } else {
+                            Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
+                        }
+                    )
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                SoftLiquidDroplet(
+                    accentStart = colors.accentPrimary,
+                    accentEnd = colors.accentPrimary,
+                    modifier = Modifier
+                        .fillMaxWidth(1f / tabs.size.toFloat())
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                            translationX = size.width * animatedIdxState.value
+                            alpha = f.earlyOutAlpha
+                            val s = 0.88f + 0.12f * f.earlyOutAlpha
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
+        }
+
+        // Layer 1b: Individual circular glass shells tracking the sliding Home and Search buttons via layout offset.
+        if (showSideCircles) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(62.dp)
+                    .offset {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        IntOffset((f.homeCenterX - circlePx * 0.5f).roundToInt(), 0)
+                    }
+                    .graphicsLayer {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        alpha = f.sideCircleAlpha
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (hazeState != null) {
+                            Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                                inputScale = HazeInputScale.Fixed(0.25f)
+                            }
+                        } else {
+                            Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
+                        }
+                    )
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(62.dp)
+                    .offset {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        IntOffset((f.searchCenterX - circlePx * 0.5f).roundToInt(), 0)
+                    }
+                    .graphicsLayer {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        alpha = f.sideCircleAlpha
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (hazeState != null) {
+                            Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                                inputScale = HazeInputScale.Fixed(0.25f)
+                            }
+                        } else {
+                            Modifier.liquidGlassContainer(colors = colors, shape = CircleShape)
+                        }
+                    )
+            )
+        }
+
+        // Layer 2: Single mini-player capsule gliding down and narrowing between Home and Search circles.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .layout { measurable, constraints ->
+                    val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                    val sidePadPx = ((circlePx + gapPx) * f.miniCollapseT).roundToInt()
+                    val capW = (constraints.maxWidth - sidePadPx * 2).coerceAtLeast(1)
+                    val capH = (miniExpandedHeightPx + (miniCollapsedHeightPx - miniExpandedHeightPx) * f.miniCollapseT)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    val placeable = measurable.measure(
+                        constraints.copy(minWidth = capW, maxWidth = capW, minHeight = capH, maxHeight = capH)
+                    )
+                    layout(constraints.maxWidth, capH) {
+                        placeable.placeRelative(sidePadPx, 0)
+                    }
+                }
+                .graphicsLayer {
+                    val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                    translationY = miniTopCollapsedPx * f.miniCollapseT
+                }
+                .clip(capsuleShape)
+                .then(
+                    if (hazeState != null) {
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                            inputScale = HazeInputScale.Fixed(0.25f)
+                        }
+                    } else {
+                        Modifier.liquidGlassContainer(colors = colors, shape = capsuleShape)
+                    }
+                )
+                .clickable(onClick = onOpenNowPlaying)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 11.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceMuted),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!activeTrack.artworkUri.isNullOrBlank()) {
+                        SpofyArtworkImage(
+                            uri = activeTrack.artworkUri,
+                            contentDescription = activeTrack.title,
+                            sizeDp = 40.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeTrack.title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (marqueeActive && !reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                    )
+                    // Fixed 16.dp height prevents vertical title flicker when switching between artist and lyric strip.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(16.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (tickersActive) {
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx).earlyOutAlpha
+                                }
+                            ) {
+                                MiniPlayerLyricStrip(
+                                    artist = activeTrack.artist,
+                                    isBuffering = isBuffering,
+                                    isError = isError,
+                                    isPlaying = isPlaying,
+                                    positionMsFlow = positionMsFlow,
+                                    lyricsState = lyricsState,
+                                    bluetoothOffsetMs = bluetoothOffsetMs,
+                                    reduceMotion = reduceMotion
+                                )
+                            }
+                        }
+                        Text(
+                            text = activeTrack.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = if (tickersActive) {
+                                    1f - CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx).earlyOutAlpha
+                                } else {
+                                    1f
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (showSkipControls) {
+                    IconButton(
+                        onClick = onSkipPrev,
+                        enabled = expandProgressState.value > 0.70f,
+                        modifier = Modifier
+                            .layout { measurable, constraints ->
+                                val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                                val w = (skipBtnWidthPx * f.skipButtonsAlpha).roundToInt().coerceAtLeast(0)
+                                val h = skipBtnWidthPx.roundToInt().coerceAtLeast(1)
+                                val p = measurable.measure(constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h))
+                                layout(w, h) { p.placeRelative(0, 0) }
+                            }
+                            .graphicsLayer {
+                                val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                                alpha = f.skipButtonsAlpha
+                            }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Lagu sebelumnya",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    when {
+                        isBuffering -> CircularProgressIndicator(
+                            modifier = Modifier.size(19.dp),
+                            color = colors.accentPrimary,
+                            strokeWidth = 2.3.dp
+                        )
+                        isPlaying -> Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = "Jeda",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                if (showSkipControls) {
+                    IconButton(
+                        onClick = onSkipNext,
+                        enabled = expandProgressState.value > 0.70f,
+                        modifier = Modifier
+                            .layout { measurable, constraints ->
+                                val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                                val w = (skipBtnWidthPx * f.skipButtonsAlpha).roundToInt().coerceAtLeast(0)
+                                val h = skipBtnWidthPx.roundToInt().coerceAtLeast(1)
+                                val p = measurable.measure(constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h))
+                                layout(w, h) { p.placeRelative(0, 0) }
+                            }
+                            .graphicsLayer {
+                                val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                                alpha = f.skipButtonsAlpha
+                            }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Lagu berikutnya",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            }
+
+            if (tickersActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    MiniPlayerProgressBar(
+                        positionMsFlow = positionMsFlow,
+                        durationMs = duration,
+                        isPlaying = isPlaying && tickersActive,
+                        color = colors.accentPrimary,
+                        trackColor = colors.surfaceMuted
+                    )
+                }
+            }
+        }
+
+        // Layer 3: Single sliding Home icon button (always mounted, zero fade ghosting).
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(62.dp)
+                .offset {
+                    val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                    IntOffset((f.homeCenterX - circlePx * 0.5f).roundToInt(), 0)
+                }
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onSelectTab(SpofyTab.HOME) }
+                .semantics {
+                    role = Role.Tab
+                    selected = homeSelected
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            val overlapHome = (1f - abs(animatedIdxState.value - SpofyTab.HOME.ordinal.toFloat())).coerceIn(0f, 1f)
+            val frameHome = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+            val expandedFgHome = lerp(colors.textPrimary.copy(alpha = 0.78f), colors.onAccent, overlapHome)
+            val collapsedFgHome = if (homeSelected) colors.accentPrimary else colors.textPrimary.copy(alpha = 0.88f)
+            val tintHome = lerp(collapsedFgHome, expandedFgHome, frameHome.earlyOutAlpha)
+            val iconScaleHome = 1.18f - 0.18f * frameHome.earlyOutAlpha
+            Icon(
+                imageVector = SpofyTab.HOME.icon,
+                contentDescription = SpofyTab.HOME.navLabel,
+                tint = tintHome,
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer {
+                        scaleX = iconScaleHome
+                        scaleY = iconScaleHome
+                        translationY = -labelLiftPx * frameHome.earlyOutAlpha
+                    }
+            )
+            if (showLibraryTab) {
+                Text(
+                    text = SpofyTab.HOME.navLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (homeSelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = expandedFgHome,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        translationY = labelDropPx
+                        alpha = frameHome.earlyOutAlpha
+                    }
+                )
+            }
+        }
+
+        // Single sliding Search icon button (glides horizontally from center tab to right circle).
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(62.dp)
+                .offset {
+                    val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                    IntOffset((f.searchCenterX - circlePx * 0.5f).roundToInt(), 0)
+                }
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onSelectTab(SpofyTab.SEARCH) }
+                .semantics {
+                    role = Role.Tab
+                    selected = searchSelected
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            val overlapSearch = (1f - abs(animatedIdxState.value - SpofyTab.SEARCH.ordinal.toFloat())).coerceIn(0f, 1f)
+            val frameSearch = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+            val expandedFgSearch = lerp(colors.textPrimary.copy(alpha = 0.78f), colors.onAccent, overlapSearch)
+            val collapsedFgSearch = if (searchSelected) colors.accentPrimary else colors.textPrimary.copy(alpha = 0.88f)
+            val tintSearch = lerp(collapsedFgSearch, expandedFgSearch, frameSearch.earlyOutAlpha)
+            val iconScaleSearch = 1.18f - 0.18f * frameSearch.earlyOutAlpha
+            Icon(
+                imageVector = SpofyTab.SEARCH.icon,
+                contentDescription = SpofyTab.SEARCH.navLabel,
+                tint = tintSearch,
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer {
+                        scaleX = iconScaleSearch
+                        scaleY = iconScaleSearch
+                        translationY = -labelLiftPx * frameSearch.earlyOutAlpha
+                    }
+            )
+            if (showLibraryTab) {
+                Text(
+                    text = SpofyTab.SEARCH.navLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (searchSelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = expandedFgSearch,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        translationY = labelDropPx
+                        alpha = frameSearch.earlyOutAlpha
+                    }
+                )
+            }
+        }
+
+        // Koleksi tab tucks cleanly out early so Search glides smoothly across the right half.
+        if (showLibraryTab) {
+            val overlapLib = (1f - abs(animatedIdxState.value - SpofyTab.LIBRARY.ordinal.toFloat())).coerceIn(0f, 1f)
+            val fgLib = lerp(colors.textPrimary.copy(alpha = 0.78f), colors.onAccent, overlapLib)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .width(tabWDp)
+                    .height(64.dp)
+                    .graphicsLayer {
+                        val f = CompactDockMotion.evaluate(expandProgressState.value, fullW, circlePx, navPadXPx)
+                        translationX = expandedLibraryLeftPx
+                        translationY = (1f - f.earlyOutAlpha) * 10.dp.toPx()
+                        val s = 0.90f + 0.10f * f.earlyOutAlpha
+                        scaleX = s
+                        scaleY = s
+                        alpha = f.earlyOutAlpha
+                    }
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = expandProgressState.value > 0.65f,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelectTab(SpofyTab.LIBRARY) }
+                    .semantics {
+                        role = Role.Tab
+                        selected = librarySelected
+                    }
+            ) {
+                Icon(
+                    imageVector = SpofyTab.LIBRARY.icon,
+                    contentDescription = SpofyTab.LIBRARY.navLabel,
+                    tint = fgLib,
+                    modifier = Modifier.size(21.dp)
+                )
+                Text(
+                    text = SpofyTab.LIBRARY.navLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (librarySelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = fgLib,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

@@ -55,6 +55,22 @@ object PlaylistPlaybackHelper {
     fun shouldResetCompletedEdgesOnWrap(curIdx: Int, nextIdx: Int): Boolean =
         curIdx >= 0 && nextIdx in 0..curIdx
 
+    enum class MixedFabAction {
+        TOGGLE_PLAY_PAUSE,
+        ATTACH_MIX_LIVE,
+        PLAY_FROM_START
+    }
+
+    fun resolveMixedFabAction(
+        isPlaylistActive: Boolean,
+        isMixModeEnabled: Boolean,
+        isMixContextActive: Boolean
+    ): MixedFabAction = when {
+        !isPlaylistActive -> MixedFabAction.PLAY_FROM_START
+        isMixModeEnabled && !isMixContextActive -> MixedFabAction.ATTACH_MIX_LIVE
+        else -> MixedFabAction.TOGGLE_PLAY_PAUSE
+    }
+
     fun filterQueueToPlaylist(
         currentQueue: List<TrackEntity>,
         playlistTracks: List<TrackEntity>,

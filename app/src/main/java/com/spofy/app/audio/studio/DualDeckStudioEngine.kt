@@ -100,12 +100,6 @@ enum class LoopTarget(val label: String) {
     INTRO_B("Intro (Lagu 2)")
 }
 
-enum class MixPlaybackMode {
-    AUDITION_ONCE,
-    AUDITION_LOOP,
-    PLAYLIST_PLAYBACK
-}
-
 internal enum class AuditionStepAction {
     CONTINUE,
     LOOP_WRAP,
@@ -1634,16 +1628,6 @@ class DualDeckStudioEngine(
         return File(studioMediaDir, "$safeName.media")
     }
 
-    fun getCachedStudioMediaFile(externalId: String): File? = synchronized(studioMediaLock) {
-        val f = studioMediaFileFor(externalId)
-        if (f.exists() && f.length() >= 4_096L) {
-            f.setLastModified(System.currentTimeMillis())
-            f
-        } else {
-            null
-        }
-    }
-
     fun getAndPinStudioMediaFile(externalId: String, isPreload: Boolean): File? = synchronized(studioMediaLock) {
         val f = studioMediaFileFor(externalId)
         if (f.exists() && f.length() >= 4_096L) {
@@ -2029,10 +2013,6 @@ class DualDeckStudioEngine(
         }
     }
 
-    fun applyPreset(preset: TransitionPreset) {
-        selectPreset(preset)
-    }
-
     fun setTransitionBars(bars: Int) {
         if (bars !in TransitionCurveMath.ALL_BAR_OPTIONS) return
         val frac: Float
@@ -2094,12 +2074,6 @@ class DualDeckStudioEngine(
                 onPreviewRestartRequested?.invoke()
             }
         }
-    }
-
-    fun cycleTransitionBars() {
-        val options = TransitionCurveMath.allowedTransitionBars(_state.value, deckABuffer, deckBBuffer)
-        val idx = options.indexOf(_state.value.transitionBars)
-        setTransitionBars(options[(idx + 1) % options.size])
     }
 
     fun selectVolumeStyle(style: VolumeTransitionStyle) {
