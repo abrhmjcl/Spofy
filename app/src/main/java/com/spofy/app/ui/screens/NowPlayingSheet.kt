@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -133,10 +134,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,8 +146,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -414,12 +411,13 @@ fun NowPlayingPane(
     val trailColorA2State = animateColorAsState(Color(resolvedTrailArgb[1]), tween(420), label = "TrailA2")
     val trailColorB1State = animateColorAsState(Color(resolvedTrailArgb[2]), tween(420), label = "TrailB1")
     val trailColorB2State = animateColorAsState(Color(resolvedTrailArgb[3]), tween(420), label = "TrailB2")
-    val mixPairSeed = remember(effectiveMixArtworkState.fromTrack?.id, effectiveMixArtworkState.toTrack?.id) {
-        "${effectiveMixArtworkState.fromTrack?.id.orEmpty()}->${effectiveMixArtworkState.toTrack?.id.orEmpty()}".hashCode()
-    }
     val mixDualBackdropAlphaState = animateFloatAsState(
         targetValue = if (mixDualBackdropActive) 1f else 0f,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        animationSpec = if (mixDualBackdropActive) {
+            tween(680, easing = FastOutSlowInEasing)
+        } else {
+            tween(880, easing = FastOutSlowInEasing)
+        },
         label = "MixDualBackdropAlpha"
     )
     val lyricsHazeState = remember { HazeState() }
@@ -693,7 +691,7 @@ fun NowPlayingPane(
                 trailColorB2State = trailColorB2State,
                 mixBlendAlphaState = mixDualBackdropAlphaState,
                 mixProgress = effectiveMixArtworkState.progress,
-                mixPairSeed = mixPairSeed,
+                isPlaying = playbackState.state == PlaybackLifecycleState.PLAYING,
                 reduceMotion = reduceMotion,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1326,11 +1324,11 @@ private fun DualMixArtworkStage(
                         launch { l1SlideFraction.animateTo(2f, mixSpring) }
                         launch { l1Scale.animateTo(0.42f, mixSpring) }
                         launch { l1RotY.animateTo(24f, mixSpring) }
-                        launch { l1Alpha.animateTo(0.0f, tween(260, easing = FastOutSlowInEasing)) }
+                        launch { l1Alpha.animateTo(0.0f, tween(480, easing = FastOutSlowInEasing)) }
                         launch { l2SlideFraction.animateTo(2f, mixSpring) }
                         launch { l2Scale.animateTo(1.0f, mixSpring) }
                         launch { l2RotY.animateTo(0f, mixSpring) }
-                        launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
+                        launch { l2Alpha.animateTo(1.0f, tween(320, easing = FastOutSlowInEasing)) }
                     }
                     // Atomic double-buffer flip: landed slot becomes the front slot with zero AsyncImage re-bind.
                     frontIsSlotA = !frontIsSlotA
@@ -1374,12 +1372,12 @@ private fun DualMixArtworkStage(
                     launch { l1RotY.animateTo(13f, mixSpring) }
                     launch {
                         val targetA1 = if (mixArtworkState.progress >= promoteThresholdFrac * 0.85f) 0.82f else 0.96f
-                        l1Alpha.animateTo(targetA1, tween(240, easing = FastOutSlowInEasing))
+                        l1Alpha.animateTo(targetA1, tween(420, easing = FastOutSlowInEasing))
                     }
                     launch { l2SlideFraction.animateTo(1f, mixSpring) }
                     launch { l2Scale.animateTo(0.47f, mixSpring) }
                     launch { l2RotY.animateTo(-13f, mixSpring) }
-                    launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
+                    launch { l2Alpha.animateTo(1.0f, tween(460, easing = FastOutSlowInEasing)) }
                 }
             }
             stageMode == 1 -> {
@@ -1394,11 +1392,11 @@ private fun DualMixArtworkStage(
                         launch { l1SlideFraction.animateTo(2f, mixSpring) }
                         launch { l1Scale.animateTo(0.42f, mixSpring) }
                         launch { l1RotY.animateTo(24f, mixSpring) }
-                        launch { l1Alpha.animateTo(0.0f, tween(260, easing = FastOutSlowInEasing)) }
+                        launch { l1Alpha.animateTo(0.0f, tween(480, easing = FastOutSlowInEasing)) }
                         launch { l2SlideFraction.animateTo(2f, mixSpring) }
                         launch { l2Scale.animateTo(1.0f, mixSpring) }
                         launch { l2RotY.animateTo(0f, mixSpring) }
-                        launch { l2Alpha.animateTo(1.0f, tween(180, easing = FastOutSlowInEasing)) }
+                        launch { l2Alpha.animateTo(1.0f, tween(320, easing = FastOutSlowInEasing)) }
                     }
                     frontIsSlotA = !frontIsSlotA
                     l1SlideFraction.snapTo(0f)
@@ -1415,11 +1413,11 @@ private fun DualMixArtworkStage(
                         launch { l1SlideFraction.animateTo(0f, mixSpring) }
                         launch { l1Scale.animateTo(1.0f, mixSpring) }
                         launch { l1RotY.animateTo(0f, mixSpring) }
-                        launch { l1Alpha.animateTo(1.0f, tween(220, easing = FastOutSlowInEasing)) }
+                        launch { l1Alpha.animateTo(1.0f, tween(380, easing = FastOutSlowInEasing)) }
                         launch { l2SlideFraction.animateTo(0f, mixSpring) }
                         launch { l2Scale.animateTo(0.48f, mixSpring) }
                         launch { l2RotY.animateTo(-22f, mixSpring) }
-                        launch { l2Alpha.animateTo(0.0f, tween(200, easing = FastOutSlowInEasing)) }
+                        launch { l2Alpha.animateTo(0.0f, tween(360, easing = FastOutSlowInEasing)) }
                     }
                     stageMode = 0
                 } else {
@@ -4591,82 +4589,6 @@ private suspend fun extractAmbientAndTrailPalette(
     }
 }
 
-private fun buildTaperedTrailRibbon(
-    outPath: Path,
-    px: FloatArray,
-    py: FloatArray,
-    count: Int,
-    headHalfWidthPx: Float,
-    tailHalfWidthPx: Float,
-    leftX: FloatArray,
-    leftY: FloatArray,
-    rightX: FloatArray,
-    rightY: FloatArray
-) {
-    outPath.reset()
-    if (count < 3) return
-    val last = count - 1
-    for (k in 0..last) {
-        val kPrev = if (k > 0) k - 1 else 0
-        val kNext = if (k < last) k + 1 else last
-        var tx = px[kNext] - px[kPrev]
-        var ty = py[kNext] - py[kPrev]
-        val len = sqrt(tx * tx + ty * ty)
-        if (len > 1e-4f) {
-            tx /= len
-            ty /= len
-        } else {
-            tx = 1f
-            ty = 0f
-        }
-        val nx = -ty
-        val ny = tx
-        val frac = k.toFloat() / last.toFloat()
-        val halfW = tailHalfWidthPx + (headHalfWidthPx - tailHalfWidthPx) * taperFraction(frac)
-        leftX[k] = px[k] + nx * halfW
-        leftY[k] = py[k] + ny * halfW
-        rightX[k] = px[k] - nx * halfW
-        rightY[k] = py[k] - ny * halfW
-    }
-
-    // Left edge (tail -> head) with quadratic midpoint smoothing so curves stay silky with zero kinks.
-    outPath.moveTo(leftX[0], leftY[0])
-    for (k in 1 until last) {
-        val mx = (leftX[k] + leftX[k + 1]) * 0.5f
-        val my = (leftY[k] + leftY[k + 1]) * 0.5f
-        outPath.quadraticTo(leftX[k], leftY[k], mx, my)
-    }
-    outPath.lineTo(leftX[last], leftY[last])
-    outPath.lineTo(rightX[last], rightY[last])
-
-    // Right edge (head -> tail).
-    for (k in last - 1 downTo 1) {
-        val mx = (rightX[k] + rightX[k - 1]) * 0.5f
-        val my = (rightY[k] + rightY[k - 1]) * 0.5f
-        outPath.quadraticTo(rightX[k], rightY[k], mx, my)
-    }
-    outPath.lineTo(rightX[0], rightY[0])
-    outPath.close()
-}
-
-private fun buildSmoothedCenterPath(
-    outPath: Path,
-    px: FloatArray,
-    py: FloatArray,
-    count: Int
-) {
-    outPath.reset()
-    if (count < 3) return
-    val last = count - 1
-    outPath.moveTo(px[0], py[0])
-    for (k in 1 until last) {
-        val mx = (px[k] + px[k + 1]) * 0.5f
-        val my = (py[k] + py[k + 1]) * 0.5f
-        outPath.quadraticTo(px[k], py[k], mx, my)
-    }
-    outPath.lineTo(px[last], py[last])
-}
-
 @Composable
 private fun AmbientBackdropLayer(
     topColorState: State<Color>,
@@ -4679,246 +4601,376 @@ private fun AmbientBackdropLayer(
     trailColorB2State: State<Color>,
     mixBlendAlphaState: State<Float>,
     mixProgress: Float,
-    mixPairSeed: Int,
+    isPlaying: Boolean = true,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val flowActive by remember(reduceMotion, mixBlendAlphaState) {
-        derivedStateOf { !reduceMotion && mixBlendAlphaState.value > 0.01f }
+    val overlayActive by remember(reduceMotion, mixBlendAlphaState) {
+        derivedStateOf { !reduceMotion && mixBlendAlphaState.value > 0.005f }
     }
-    val dancerEngine = remember { MixTrailDancerEngine(0) }
-    var frameTick by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(flowActive, mixPairSeed) {
-        if (!flowActive) return@LaunchedEffect
-        dancerEngine.reset(mixPairSeed)
+    val ambientMotionActive = !reduceMotion && isPlaying
+    // Read driftPhaseState strictly inside graphicsLayer so cached brushes animate smoothly with zero per-frame allocations.
+    val driftPhaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(ambientMotionActive) {
+        if (!ambientMotionActive) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             val now = withFrameNanos { it }
             if (lastNanos != 0L) {
-                val dtSec = (now - lastNanos) / 1_000_000_000f
-                dancerEngine.step(dtSec)
-                frameTick = now
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                driftPhaseState.floatValue += dt
             }
             lastNanos = now
         }
     }
 
-    val outerPath = remember { Path() }
-    val midPath = remember { Path() }
-    val corePath = remember { Path() }
-    val pxBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
-    val pyBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
-    val leftXBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
-    val leftYBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
-    val rightXBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
-    val rightYBuf = remember { FloatArray(MixTrailDancerEngine.TRAIL_CAPACITY) }
+    val topA = topColorState.value
+    val midA = midColorState.value
+    val topB = mixSecondTopState.value
+    val midB = mixSecondMidState.value
+    val glowA = trailColorA1State.value
+    val glowA2 = trailColorA2State.value
+    val glowB = trailColorB1State.value
+    val glowB2 = trailColorB2State.value
 
-    Spacer(
-        modifier = modifier.drawBehind {
-            val topA = topColorState.value
-            val midA = midColorState.value
-            val blend = mixBlendAlphaState.value.coerceIn(0f, 1f)
-            if (blend <= 0.005f) {
-                drawRect(
-                    brush = Brush.verticalGradient(
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        val wPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val hPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val orbLargeDp = maxWidth * 1.90f
+        val orbMidDp = maxWidth * 1.45f
+        val orbBeamDp = maxWidth * 1.35f
+
+        // Brighter single-album ambient base (cached brushes, GPU-only motion, zero edge seams).
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val baseGrad = Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to topA,
-                            0.46f to midA,
-                            1.0f to Color(0xFF090A0C)
+                            0.0f to lerp(topA, glowA, 0.24f),
+                            0.58f to lerp(midA, topA, 0.26f),
+                            1.0f to Color(0xFF0C0E12)
                         )
                     )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(topA.copy(alpha = 0.36f), Color.Transparent),
-                        center = Offset(size.width * 0.32f, size.height * 0.16f),
-                        radius = (size.maxDimension * 0.62f).coerceAtLeast(1f)
-                    )
-                )
-                return@drawBehind
-            }
-
-            // Read frameTick strictly inside draw phase to animate at 60/120 Hz without recomposing NowPlayingPane.
-            @Suppress("UNUSED_EXPRESSION")
-            frameTick
-
-            val topB = mixSecondTopState.value
-            val midB = mixSecondMidState.value
-            val mixShift = (mixProgress.coerceIn(0f, 1f)) * blend
-            val baseTop = lerp(topA, topB, mixShift)
-            val baseMid = lerp(midA, midB, mixShift)
-            val deepTop = lerp(baseTop, Color(0xFF0A0B0E), 0.38f * blend)
-            val deepMid = lerp(baseMid, Color(0xFF08090C), 0.45f * blend)
-            val cornerRadius = (size.maxDimension * 0.78f).coerceAtLeast(1f)
-
-            // 1. Deep OLED-friendly dual-album wash so the 4 dancing pure-color trails pop clearly.
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to deepTop,
-                        0.50f to deepMid,
-                        1.0f to Color(0xFF07080A)
-                    )
-                )
-            )
-            if (blend < 0.995f) {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(topA.copy(alpha = 0.36f * (1f - blend)), Color.Transparent),
-                        center = Offset(size.width * 0.32f, size.height * 0.16f),
-                        radius = (size.maxDimension * 0.62f).coerceAtLeast(1f)
-                    )
-                )
-            }
-            // Subtle corner aura anchored to Album A (left) and Album B (right).
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(topA.copy(alpha = 0.30f * blend), Color.Transparent),
-                    center = Offset(size.width * 0.14f, size.height * 0.24f),
-                    radius = cornerRadius
-                )
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(topB.copy(alpha = 0.30f * blend), Color.Transparent),
-                    center = Offset(size.width * 0.86f, size.height * 0.24f),
-                    radius = cornerRadius
-                )
-            )
-
-            // 2. Four pure album-colored dancing trails (zero particles, zero dots, zero merging sphere).
-            val outerHeadHalfPx = 18.dp.toPx()
-            val outerTailHalfPx = 0.8.dp.toPx()
-            val mainHeadHalfPx = 9.5.dp.toPx()
-            val mainTailHalfPx = 0.4.dp.toPx()
-            val coreStroke = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round)
-            val orbAuraRadiusPx = 26.dp.toPx()
-            val orbCoreRadiusPx = 10.5.dp.toPx()
-            val w = size.width
-            val h = size.height
-
-            val dancerColors = arrayOf(
-                trailColorA1State.value,
-                trailColorA2State.value,
-                trailColorB1State.value,
-                trailColorB2State.value
-            )
-
-            for (i in 0 until MixTrailDancerEngine.DANCER_COUNT) {
-                val d = dancerEngine.dancers[i]
-                val count = d.trailCount
-                if (count < 1) continue
-                val color = dancerColors[i]
-                val filamentColor = lerp(color, Color.White, 0.35f)
-                val headCoreColor = lerp(color, Color.White, 0.45f)
-
-                for (k in 0 until count) {
-                    pxBuf[k] = d.getTrailX(k) * w
-                    pyBuf[k] = d.getTrailY(k) * h
+                    onDrawBehind {
+                        drawRect(brush = baseGrad)
+                    }
                 }
-                val headX = pxBuf[count - 1]
-                val headY = pyBuf[count - 1]
-                val tailX = pxBuf[0]
-                val tailY = pyBuf[0]
-                val hasSpan = count >= 3 && hypot(headX - tailX, headY - tailY) > 2f
+        )
 
-                if (hasSpan) {
-                    val startOff = Offset(tailX, tailY)
-                    val endOff = Offset(headX, headY)
-
-                    // Layer A: wide soft atmospheric glow ribbon
-                    buildTaperedTrailRibbon(
-                        outerPath, pxBuf, pyBuf, count,
-                        outerHeadHalfPx, outerTailHalfPx,
-                        leftXBuf, leftYBuf, rightXBuf, rightYBuf
-                    )
-                    drawPath(
-                        path = outerPath,
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.45f to color.copy(alpha = 0.14f * blend),
-                                1.0f to color.copy(alpha = 0.28f * blend)
-                            ),
-                            start = startOff,
-                            end = endOff
-                        )
-                    )
-
-                    // Layer B: pure-color silky tapered trail body
-                    buildTaperedTrailRibbon(
-                        midPath, pxBuf, pyBuf, count,
-                        mainHeadHalfPx, mainTailHalfPx,
-                        leftXBuf, leftYBuf, rightXBuf, rightYBuf
-                    )
-                    drawPath(
-                        path = midPath,
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.40f to color.copy(alpha = 0.30f * blend),
-                                1.0f to color.copy(alpha = 0.64f * blend)
-                            ),
-                            start = startOff,
-                            end = endOff
-                        )
-                    )
-
-                    // Layer C: luminous inner filament curve
-                    buildSmoothedCenterPath(corePath, pxBuf, pyBuf, count)
-                    drawPath(
-                        path = corePath,
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.45f to filamentColor.copy(alpha = 0.36f * blend),
-                                1.0f to filamentColor.copy(alpha = 0.86f * blend)
-                            ),
-                            start = startOff,
-                            end = endOff
-                        ),
-                        style = coreStroke
-                    )
+        // Self-contained circular orbs hit pure transparent at their square boundary so transforms never show seams.
+        Spacer(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .requiredSize(orbLargeDp)
+                .graphicsLayer {
+                    val p = driftPhaseState.floatValue
+                    val breathe = 1.0f + 0.08f * sin(p * 0.48f)
+                    scaleX = breathe
+                    scaleY = breathe
+                    translationX = -wPx * 0.08f + sin(p * 0.34f) * 28.dp.toPx()
+                    translationY = -hPx * 0.14f + cos(p * 0.27f) * 20.dp.toPx()
+                    alpha = 0.84f + 0.16f * sin(p * 0.56f)
                 }
-
-                // Soft glowing leading orb for this pure color stream
-                val headCenter = Offset(headX, headY)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = 0.42f * blend), Color.Transparent),
-                        center = headCenter,
-                        radius = orbAuraRadiusPx
-                    ),
-                    radius = orbAuraRadiusPx,
-                    center = headCenter
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
+                .drawWithCache {
+                    val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                    val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                    val softTopGlow = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to headCoreColor.copy(alpha = 0.92f * blend),
-                            0.52f to color.copy(alpha = 0.72f * blend),
+                            0.0f to lerp(topA, glowA, 0.42f).copy(alpha = 0.64f),
+                            0.46f to lerp(topA, glowA, 0.24f).copy(alpha = 0.30f),
+                            0.78f to topA.copy(alpha = 0.08f),
                             1.0f to Color.Transparent
                         ),
-                        center = headCenter,
-                        radius = orbCoreRadiusPx
-                    ),
-                    radius = orbCoreRadiusPx,
-                    center = headCenter
+                        center = c,
+                        radius = r
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = softTopGlow, radius = r, center = c)
+                    }
+                }
+        )
+
+        Spacer(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .requiredSize(orbMidDp)
+                .graphicsLayer {
+                    val p = driftPhaseState.floatValue
+                    val breathe = 1.0f + 0.09f * cos(p * 0.42f)
+                    scaleX = breathe
+                    scaleY = breathe
+                    translationX = wPx * 0.14f + cos(p * 0.30f) * 32.dp.toPx()
+                    translationY = hPx * 0.04f + sin(p * 0.24f) * 22.dp.toPx()
+                    alpha = 0.78f + 0.20f * cos(p * 0.50f)
+                }
+                .drawWithCache {
+                    val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                    val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                    val softAccentGlow = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to lerp(glowA2, Color.White, 0.14f).copy(alpha = 0.42f),
+                            0.48f to glowA2.copy(alpha = 0.18f),
+                            1.0f to Color.Transparent
+                        ),
+                        center = c,
+                        radius = r
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = softAccentGlow, radius = r, center = c)
+                    }
+                }
+        )
+
+        // Mix transition dual-album moving ambience: brighter, seam-free circular orbs + smooth fade-in / fade-out.
+        if (overlayActive) {
+            val mixShift = mixProgress.coerceIn(0f, 1f)
+            val brightTop = lerp(lerp(topA, topB, mixShift), lerp(glowA, glowB, mixShift), 0.22f)
+            val brightMid = lerp(lerp(midA, midB, mixShift), lerp(topA, topB, mixShift), 0.24f)
+            val bridgeColor = lerp(glowA, glowB, 0.5f)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = mixBlendAlphaState.value.coerceIn(0f, 1f)
+                    }
+            ) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val dualGrad = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to brightTop,
+                                    0.58f to brightMid,
+                                    1.0f to Color(0xFF0A0B0F)
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(brush = dualGrad)
+                            }
+                        }
+                )
+
+                // Seam-free drifting left album halo orb.
+                Spacer(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .requiredSize(orbLargeDp)
+                        .graphicsLayer {
+                            val p = driftPhaseState.floatValue
+                            val breathe = 1.0f + 0.08f * sin(p * 0.52f)
+                            scaleX = breathe
+                            scaleY = breathe
+                            translationX = -wPx * 0.34f + sin(p * 0.38f) * 26.dp.toPx()
+                            translationY = -hPx * 0.14f + cos(p * 0.32f) * 18.dp.toPx()
+                            alpha = 0.84f + 0.16f * sin(p * 0.58f)
+                        }
+                        .drawWithCache {
+                            val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val leftHalo = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to lerp(topA, glowA, 0.44f).copy(alpha = 0.68f),
+                                    0.48f to lerp(topA, glowA, 0.22f).copy(alpha = 0.30f),
+                                    0.80f to topA.copy(alpha = 0.08f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = r
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = leftHalo, radius = r, center = c)
+                            }
+                        }
+                )
+
+                // Seam-free drifting right album halo orb.
+                Spacer(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .requiredSize(orbLargeDp)
+                        .graphicsLayer {
+                            val p = driftPhaseState.floatValue
+                            val breathe = 1.0f + 0.08f * cos(p * 0.48f)
+                            scaleX = breathe
+                            scaleY = breathe
+                            translationX = wPx * 0.34f + cos(p * 0.36f) * 26.dp.toPx()
+                            translationY = -hPx * 0.13f + sin(p * 0.30f) * 18.dp.toPx()
+                            alpha = 0.82f + 0.18f * cos(p * 0.54f)
+                        }
+                        .drawWithCache {
+                            val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val rightHalo = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to lerp(topB, glowB, 0.44f).copy(alpha = 0.66f),
+                                    0.48f to lerp(topB, glowB, 0.22f).copy(alpha = 0.28f),
+                                    0.80f to topB.copy(alpha = 0.08f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = r
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = rightHalo, radius = r, center = c)
+                            }
+                        }
+                )
+
+                // Feathered left diagonal glow orb (strictly circular gradient, zero clipped rectangle edges).
+                Spacer(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .requiredSize(orbBeamDp)
+                        .graphicsLayer {
+                            val p = driftPhaseState.floatValue
+                            rotationZ = -25f + 5.5f * sin(p * 0.34f)
+                            scaleX = 1.85f
+                            scaleY = 0.72f
+                            translationX = -wPx * 0.22f + sin(p * 0.44f) * 26.dp.toPx()
+                            translationY = hPx * 0.04f + cos(p * 0.34f) * 14.dp.toPx()
+                            alpha = 0.76f + 0.22f * sin(p * 0.64f)
+                        }
+                        .drawWithCache {
+                            val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val softRayLeft = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to lerp(glowA, Color.White, 0.24f).copy(alpha = 0.40f),
+                                    0.45f to glowA.copy(alpha = 0.18f),
+                                    0.80f to glowA2.copy(alpha = 0.05f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = r
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = softRayLeft, radius = r, center = c)
+                            }
+                        }
+                )
+
+                // Feathered right diagonal glow orb swaying in opposing phase.
+                Spacer(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .requiredSize(orbBeamDp)
+                        .graphicsLayer {
+                            val p = driftPhaseState.floatValue
+                            rotationZ = 25f - 5.5f * cos(p * 0.32f)
+                            scaleX = 1.85f
+                            scaleY = 0.72f
+                            translationX = wPx * 0.22f + cos(p * 0.40f) * 26.dp.toPx()
+                            translationY = hPx * 0.05f + sin(p * 0.32f) * 14.dp.toPx()
+                            alpha = 0.74f + 0.24f * cos(p * 0.60f)
+                        }
+                        .drawWithCache {
+                            val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val softRayRight = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to lerp(glowB, Color.White, 0.24f).copy(alpha = 0.38f),
+                                    0.45f to glowB.copy(alpha = 0.17f),
+                                    0.80f to glowB2.copy(alpha = 0.05f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = r
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = softRayRight, radius = r, center = c)
+                            }
+                        }
+                )
+
+                // Bright soft central bridge bloom behind the cover pair.
+                Spacer(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .requiredSize(orbMidDp)
+                        .graphicsLayer {
+                            val p = driftPhaseState.floatValue
+                            val breathe = 0.94f + 0.12f * sin(p * 0.58f)
+                            scaleX = breathe
+                            scaleY = breathe
+                            translationY = hPx * 0.04f + cos(p * 0.38f) * 12.dp.toPx()
+                            alpha = 0.78f + 0.22f * sin(p * 0.58f)
+                        }
+                        .drawWithCache {
+                            val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val centerBloom = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to lerp(bridgeColor, Color.White, 0.28f).copy(alpha = 0.40f),
+                                    0.48f to bridgeColor.copy(alpha = 0.16f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = r
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = centerBloom, radius = r, center = c)
+                            }
+                        }
+                )
+
+                // Gentle top scrim keeps white header text crisp over brighter album glows.
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val topScrim = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0xFF0A0B0E).copy(alpha = 0.34f),
+                                    0.18f to Color.Transparent,
+                                    1.0f to Color.Transparent
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(brush = topScrim)
+                            }
+                        }
+                )
+
+                // Smooth bottom vignette keeps title, progress bar, and controls crisp over the glow.
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val bottomVignette = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.56f to Color.Transparent,
+                                    0.80f to Color(0xFF090A0C).copy(alpha = 0.74f),
+                                    1.0f to Color(0xFF090A0C).copy(alpha = 0.94f)
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(brush = bottomVignette)
+                            }
+                        }
                 )
             }
-
-            // 3. Smooth full-screen bottom vignette so lyrics/controls stay crisp over OLED dark.
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Transparent,
-                        0.56f to Color.Transparent,
-                        0.82f to Color(0xFF090A0C).copy(alpha = 0.76f * blend),
-                        1.0f to Color(0xFF090A0C).copy(alpha = 0.96f * blend)
-                    )
-                )
+        } else {
+            // Subtle top scrim keeps white header text legible when single-album glow is bright.
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val topScrim = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0xFF0A0B0E).copy(alpha = 0.28f),
+                                0.18f to Color.Transparent,
+                                1.0f to Color.Transparent
+                            )
+                        )
+                        onDrawBehind {
+                            drawRect(brush = topScrim)
+                        }
+                    }
             )
         }
-    )
+    }
 }
